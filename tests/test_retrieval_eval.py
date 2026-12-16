@@ -68,3 +68,16 @@ def test_cli_fails_on_regression_against_a_stricter_baseline(tmp_path: Path, cap
 
     assert code == 1
     assert "regressions=mrr" in capsys.readouterr().out
+
+
+def test_cli_json_output_stays_parseable_with_baseline(tmp_path: Path, capsys) -> None:
+    strict = tmp_path / "strict.json"
+    strict.write_text(json.dumps({"mrr": 1.0}), encoding="utf-8")
+
+    code = main(["eval-retrieval", "--corpus", str(CORPUS), "--repeats", "1", "--baseline", str(strict), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["baseline_comparison"]["regressions"] == ["mrr"]
+    assert payload["baseline_comparison"]["deltas"]["mrr"]["baseline"] == 1.0
+
