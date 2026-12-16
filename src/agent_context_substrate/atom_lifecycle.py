@@ -56,6 +56,10 @@ class AtomRevisionEvent:
     reason: str
     new_key: str = ""
     new_text: str = ""
+    # Snapshot of the target at proposal time, so replaying an approved event still works
+    # after re-extraction drops or rewords the original atom rows.
+    target_text: str = ""
+    target_atom_ids: list[str] = field(default_factory=list)
 
     def to_record(self) -> dict[str, Any]:
         return {"record": "proposal", **asdict(self)}
@@ -75,6 +79,8 @@ class AtomRevisionEvent:
             reason=str(payload.get("reason") or ""),
             new_key=str(payload.get("new_key") or ""),
             new_text=str(payload.get("new_text") or ""),
+            target_text=str(payload.get("target_text") or ""),
+            target_atom_ids=[str(item) for item in payload.get("target_atom_ids", []) or []],
         )
 
 
@@ -90,6 +96,35 @@ class AtomStateEntry:
     superseded_by: str = ""
     last_event_time: str = ""
     events: list[str] = field(default_factory=list)
+    # First approved revise that named this statement as its replacement.
+    introduced_by: str = ""
+
+    def node_ids(self) -> list[str]:
+        """Graph nodes for this statement: extracted atoms, or the synthetic revision node."""
+
+        if self.atom_ids:
+            return [f"{self.kind}:{atom_id}" for atom_id in self.atom_ids]
+        if self.introduced_by:
+            return [revision_node_id(self.kind, self.introduced_by)]
+        return []
+
+    def ref_ids(self) -> list[str]:
+        """Every ref this statement may appear under, for lifecycle filtering.
+
+        Includes the synthetic revision node even after an atom with the same content
+        was extracted, because topic maps built earlier still contain that node.
+        """
+
+        refs = self.node_ids()
+        if self.introduced_by:
+            alias = revision_node_id(self.kind, self.introduced_by)
+            if alias not in refs:
+                refs.append(alias)
+        return refs
+
+
+def revision_node_id(kind: str, event_id: str) -> str:
+    return f"{kind}-revision:{event_id}"
 
 
 @dataclass(frozen=True)
@@ -187,7 +222,19 @@ def fold_lifecycle(
         if record.get("decision") == "rejected":
             event_status[event_id] = "rejected"
             continue
-        event_status[event_id] = _apply(atoms, events[event_id])
+        event = events[event_id]
+        if event.target_key not in atoms:
+            # The extraction that produced the target was regenerated; a reviewed approval
+            # must not be undone by that, so restore the target from the proposal snapshot.
+            # Atom ids re-used by the new extraction belong to that statement now.
+            live_ids = {atom_id for entry in atoms.values() for atom_id in entry.atom_ids}
+            atoms[event.target_key] = AtomStateEntry(
+                content_key=event.target_key,
+                kind=event.target_kind,
+                text=event.target_text,
+                atom_ids=[atom_id for atom_id in event.target_atom_ids if atom_id not in live_ids],
+            )
+        event_status[event_id] = _apply(atoms, event)
         if record.get("forced_weak_evidence"):
             weak_approvals.add(event_id)
     return AtomLifecycleState(
@@ -231,6 +278,8 @@ def _apply(atoms: dict[str, AtomStateEntry], event: AtomRevisionEvent) -> str:
         if not successor.last_event_time or _parse_time(event.event_time) > _parse_time(successor.last_event_time):
             successor.last_event_time = event.event_time
         successor.events.append(event.event_id)
+        if not successor.introduced_by:
+            successor.introduced_by = event.event_id
     elif event.kind == "retract":
         target.status = "retracted"
     else:
@@ -243,17 +292,33 @@ def compute_atom_state(paths: HarnessPaths, *, as_of: str | None = None) -> Atom
 
 
 def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[str]:
-    """``claim:<atom_id>`` / ``decision:<atom_id>`` refs hidden from default retrieval and promotion."""
+    """Refs hidden from default retrieval and promotion.
+
+    ``claim:<atom_id>`` / ``decision:<atom_id>`` for extracted atoms and
+    ``<kind>-revision:<event_id>`` for statements that exist only in the ledger. With
+    ``as_of``, statements introduced by revisions approved after that time are hidden too.
+    """
 
     if not lifecycle_ledger_path(paths).exists():
         return set()
     state = compute_atom_state(paths, as_of=as_of)
-    return {
-        f"{entry.kind}:{atom_id}"
+    refs = {
+        node_id
         for entry in state.atoms.values()
         if entry.status in INACTIVE_ATOM_STATUSES
-        for atom_id in entry.atom_ids
+        for node_id in entry.ref_ids()
     }
+    if as_of:
+        # Statements introduced by revisions approved after the cutoff did not exist yet.
+        existing = {node_id for entry in state.atoms.values() for node_id in entry.ref_ids()}
+        current = compute_atom_state(paths)
+        refs |= {
+            node_id
+            for entry in current.atoms.values()
+            for node_id in entry.ref_ids()
+            if node_id not in existing
+        }
+    return refs
 
 
 def materialize_atom_state(paths: HarnessPaths) -> tuple[Path, AtomLifecycleState]:
@@ -318,6 +383,8 @@ def propose_atom_revision(
             reason=reason.strip(),
             new_key=new_key,
             new_text=clean_text,
+            target_text=target_entry.text,
+            target_atom_ids=list(target_entry.atom_ids),
         )
         _append_record(paths, event.to_record())
         return event, True

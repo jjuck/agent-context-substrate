@@ -83,7 +83,7 @@ def search_knowledge(
     hits.extend(_search_wiki(terms, wiki_root))
     hits.extend(_search_packets(terms, project_root))
     hits.extend(_search_topic_map(terms, project_root))
-    hits.extend(_search_promotions(terms, project_root))
+    hits.extend(_search_promotions(terms, project_root, include_history=include_history))
     hits.extend(_search_wiki_patches(terms, project_root))
     if include_raw:
         hits.extend(_search_raw_messages(terms, project_root))

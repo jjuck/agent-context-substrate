@@ -200,7 +200,11 @@ def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
         evidence_refs = [ref for _, event in chain for ref in event.evidence_refs]
         last_event_id = chain[-1][0] if chain else ""
         for original in originals:
-            candidate_id = f"{REVISION_PROMOTIONS_ID}-{original.get('candidate_id')}-{terminal.content_key}"
+            # The last approved event is part of the identity: retiring a statement that an
+            # earlier (already applied) correction introduced is a new change needing review.
+            candidate_id = (
+                f"{REVISION_PROMOTIONS_ID}-{original.get('candidate_id')}-{terminal.content_key}-{last_event_id}"
+            )
             candidates.append(
                 PromotionCandidate(
                     candidate_id=candidate_id,
@@ -213,7 +217,7 @@ def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
                         "Review the page before applying."
                     ),
                     evidence=[*event_refs, *dict.fromkeys(evidence_refs), f"supersedes-claim:{atom_id}"],
-                    proposed_change=terminal.text if revised else f"Remove or correct: {state.atoms[start_key].text}",
+                    proposed_change=terminal.text if revised else f"Remove or correct: {terminal.text}",
                     proposed_action="update_existing" if revised else "review_required",
                     confidence=0.8,
                     status=str(previous.get(candidate_id, {}).get("status") or "pending"),
