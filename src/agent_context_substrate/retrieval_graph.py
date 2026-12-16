@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from .retrieval_ids import encode_hit_id
@@ -9,7 +10,46 @@ from .retrieval_types import RetrievalHit
 from .safe_paths import is_safe_project_artifact_path
 
 
-def search_topic_map(terms: list[str], project_root: Path, *, graph_depth: int = 0) -> list[RetrievalHit]:
+GRAPH_DIRECTIONS = ("both", "out", "in")
+DEFAULT_HUB_LIMIT = 50
+DEFAULT_GRAPH_BUDGET = 200
+
+
+@dataclass(frozen=True)
+class GraphFilter:
+    """Traversal limits for graph search.
+
+    ``edge_types``: follow/return only these edge types (None = all).
+    ``direction``: follow edges out of, into, or both ways from the current node.
+    ``include_history``: also follow edges marked ``historical`` (touching revised atoms).
+    ``hub_limit``: do not expand through nodes with more allowed edges than this.
+    ``budget``: maximum hits added by neighbor expansion.
+    """
+
+    edge_types: frozenset[str] | None = None
+    direction: str = "both"
+    include_history: bool = False
+    hub_limit: int | None = DEFAULT_HUB_LIMIT
+    budget: int = DEFAULT_GRAPH_BUDGET
+
+    def allows(self, edge: dict[str, object]) -> bool:
+        if self.edge_types is not None and str(edge.get("type", "")) not in self.edge_types:
+            return False
+        metadata = edge.get("metadata")
+        status = str(metadata.get("status", "active")) if isinstance(metadata, dict) else "active"
+        return self.include_history or status != "historical"
+
+
+def search_topic_map(
+    terms: list[str],
+    project_root: Path,
+    *,
+    graph_depth: int = 0,
+    graph_filter: GraphFilter | None = None,
+) -> list[RetrievalHit]:
+    graph_filter = graph_filter or GraphFilter()
+    if graph_filter.direction not in GRAPH_DIRECTIONS:
+        raise ValueError(f"Unsupported graph direction: {graph_filter.direction!r}")
     index_dir = project_root / "data" / "index"
     if not index_dir.exists():
         return []
@@ -22,7 +62,7 @@ def search_topic_map(terms: list[str], project_root: Path, *, graph_depth: int =
             continue
         rel_path = path.relative_to(project_root).as_posix()
         nodes = [node for node in payload.get("nodes", []) if isinstance(node, dict)]
-        edges = [edge for edge in payload.get("edges", []) if isinstance(edge, dict)]
+        edges = [edge for edge in payload.get("edges", []) if isinstance(edge, dict) and graph_filter.allows(edge)]
         nodes_by_id = {str(node.get("node_id", "")): node for node in nodes if str(node.get("node_id", ""))}
         seed_node_ids: set[str] = set()
 
@@ -56,6 +96,9 @@ def search_topic_map(terms: list[str], project_root: Path, *, graph_depth: int =
                 rel_path=rel_path,
                 terms=terms,
                 depth=graph_depth,
+                direction=graph_filter.direction,
+                hub_limit=graph_filter.hub_limit,
+                budget=graph_filter.budget,
             )
     return list(hits_by_provenance.values())
 
@@ -133,7 +176,25 @@ def add_topic_map_neighbors(
     rel_path: str,
     terms: list[str],
     depth: int,
+    direction: str = "both",
+    hub_limit: int | None = None,
+    budget: int | None = None,
 ) -> None:
+    degree: dict[str, int] = {}
+    for edge in edges:
+        for endpoint in (str(edge.get("source", "")), str(edge.get("target", ""))):
+            degree[endpoint] = degree.get(endpoint, 0) + 1
+    remaining = [budget if budget is not None else -1]
+
+    def add(hit: RetrievalHit) -> bool:
+        if remaining[0] == 0:
+            return False
+        key = hit.provenance[0] if hit.provenance else hit.hit_id
+        if key not in hits_by_provenance:
+            remaining[0] -= 1
+        add_hit_once(hits_by_provenance, hit)
+        return True
+
     visited = {node_id for node_id in seed_node_ids if node_id}
     frontier: list[tuple[str, list[str], list[dict[str, object]]]] = [
         (node_id, [node_id], []) for node_id in sorted(visited)
@@ -149,16 +210,16 @@ def add_topic_map_neighbors(
                 edge_type = str(edge.get("type", ""))
                 if not source or not target or not edge_type:
                     continue
-                if source == current_node_id:
+                if source == current_node_id and direction in {"both", "out"}:
                     next_node_id = target
-                elif target == current_node_id:
+                elif target == current_node_id and direction in {"both", "in"}:
                     next_node_id = source
                 else:
                     continue
 
                 edge_hit = topic_map_edge_hit(edge, rel_path=rel_path, terms=terms, score=neighbor_score)
-                if edge_hit is not None:
-                    add_hit_once(hits_by_provenance, edge_hit)
+                if edge_hit is not None and not add(edge_hit):
+                    return
                 for node_id in (source, target):
                     if node_id in nodes_by_id:
                         node_hit = topic_map_node_hit(
@@ -167,7 +228,8 @@ def add_topic_map_neighbors(
                             terms=terms,
                             score=neighbor_score,
                         )
-                        add_hit_once(hits_by_provenance, node_hit)
+                        if not add(node_hit):
+                            return
 
                 if next_node_id in path_nodes:
                     continue
@@ -181,8 +243,10 @@ def add_topic_map_neighbors(
                         rel_path=rel_path,
                         score=path_score + len(next_path_edges) * 0.001,
                     )
-                    add_hit_once(hits_by_provenance, path_hit)
-                if next_node_id not in visited:
+                    if not add(path_hit):
+                        return
+                is_hub = hub_limit is not None and degree.get(next_node_id, 0) > hub_limit
+                if next_node_id not in visited and not is_hub:
                     next_frontier.append((next_node_id, next_path_nodes, next_path_edges))
                     visited.add(next_node_id)
         frontier = next_frontier

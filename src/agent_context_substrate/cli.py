@@ -836,6 +836,15 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")
     search_parser.add_argument("--graph-depth", type=int, default=0)
     search_parser.add_argument(
+        "--edge-type",
+        action="append",
+        default=None,
+        help="Graph mode: only follow this edge type (repeatable, e.g. supersedes, contradicts, derived_from)",
+    )
+    search_parser.add_argument("--direction", choices=["both", "out", "in"], default="both", help="Graph mode edge direction")
+    search_parser.add_argument("--hub-limit", type=int, default=50, help="Graph mode: do not expand nodes with more edges")
+    search_parser.add_argument("--graph-budget", type=int, default=200, help="Graph mode: max neighbor hits")
+    search_parser.add_argument(
         "--include-history",
         action="store_true",
         help="Also return atoms that approved revisions superseded, retracted or tombstoned",

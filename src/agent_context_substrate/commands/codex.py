@@ -22,6 +22,7 @@ from ..codex_source import (
     resolve_codex_home,
 )
 from ..retrieval import expand_hit, search_knowledge
+from ..retrieval_graph import GraphFilter
 from ..search_index import fts5_trigram_available, index_status, rebuild_search_index
 from ..summarizer_backends import LLMInputSafetyOptions
 from ..codex_worker import (
@@ -329,6 +330,13 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         include_history=getattr(args, "include_history", False),
         as_of=getattr(args, "as_of", None),
         backend=getattr(args, "backend", "auto"),
+        graph_filter=GraphFilter(
+            edge_types=frozenset(args.edge_type) if getattr(args, "edge_type", None) else None,
+            direction=getattr(args, "direction", "both"),
+            include_history=getattr(args, "include_history", False),
+            hub_limit=getattr(args, "hub_limit", 50),
+            budget=getattr(args, "graph_budget", 200),
+        ),
     )
     if args.json:
         print(json.dumps([hit.to_dict() for hit in hits], ensure_ascii=False, indent=2))
