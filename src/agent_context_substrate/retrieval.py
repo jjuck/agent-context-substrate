@@ -115,6 +115,8 @@ def _hit_atom_refs(hit: RetrievalHit) -> set[str]:
         elif item.startswith("topic-map-edge:"):
             endpoints = item.removeprefix("topic-map-edge:").rsplit(":", 1)[0]
             refs.update(endpoints.split("->", 1))
+        elif item.startswith("topic-map-path:"):
+            refs.update(item.removeprefix("topic-map-path:").split("->"))
         else:
             refs.add(item)
     return refs

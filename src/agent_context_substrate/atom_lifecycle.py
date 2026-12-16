@@ -203,6 +203,16 @@ def _apply(atoms: dict[str, AtomStateEntry], event: AtomRevisionEvent) -> str:
         return "conflict"
     if target.last_event_time and _parse_time(event.event_time) < _parse_time(target.last_event_time):
         return "stale"
+    if event.kind == "revise":
+        existing = atoms.get(event.new_key)
+        if (
+            existing is not None
+            and existing.status in INACTIVE_ATOM_STATUSES
+            and existing.last_event_time
+            and _parse_time(event.event_time) < _parse_time(existing.last_event_time)
+        ):
+            # Older evidence must not resurrect a statement retired by a newer event.
+            return "stale"
     target.revision += 1
     target.last_event_time = event.event_time
     target.events.append(event.event_id)
