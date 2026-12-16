@@ -99,7 +99,7 @@ def _graph(paths: HarnessPaths, query: str, depth: int = 1, **filter_kwargs) -> 
     include_history = filter_kwargs.get("include_history", False)
     hits = search_knowledge(
         query, project_root=paths.project_root, wiki_root=paths.project_root / "wiki", mode="graph", graph_depth=depth,
-        limit=200, include_history=include_history, graph_filter=GraphFilter(**filter_kwargs),
+        limit=200, include_history=include_history, as_of=filter_kwargs.get("as_of"), graph_filter=GraphFilter(**filter_kwargs),
     )
     return {hit.provenance[0] for hit in hits}
 
@@ -120,9 +120,11 @@ def test_graph_filters_edge_type_direction_budget_and_hubs(tmp_path: Path) -> No
 
     # Two hops: c-perf -> packet:p2 -> decision:d-1. packet:p2 is a hub (many edges).
     assert "topic-map-node:decision:d-1" in _graph(paths, "50ms", depth=2)
-    hub_limited = _graph(paths, "50ms", depth=2, hub_limit=1)
+    hub_limited = _graph(paths, "50ms", depth=2, hub_limit=3)  # c-perf has 3 edges, packet:p2 more
     assert "topic-map-node:packet:p2" in hub_limited  # the hub itself is still returned
     assert "topic-map-node:decision:d-1" not in hub_limited  # but not expanded through
+    # A seed that is itself a hub is not expanded either.
+    assert _graph(paths, "50ms", hub_limit=1) == {"topic-map-node:claim:c-perf"}
 
 
 def test_historical_edges_need_history_flag(tmp_path: Path) -> None:
@@ -151,3 +153,61 @@ def test_legacy_v1_topic_map_without_edge_metadata_still_searches(tmp_path: Path
     hits = search_knowledge("legacy storage", project_root=tmp_path, wiki_root=tmp_path / "wiki", mode="graph", graph_depth=1)
 
     assert {"topic-map-node:claim:a", "topic-map-node:packet:p"} <= {hit.provenance[0] for hit in hits}
+
+
+def _approve(paths: HarnessPaths, target: str, new_text: str, day: int) -> str:
+    event, _ = propose_atom_revision(
+        paths=paths, kind="revise", target=target, new_text=new_text,
+        evidence_refs=[f"codex-thread:t#messages={day}"], event_time=f"2026-12-{day:02d}T00:00:00+00:00", reason="r",
+    )
+    review_atom_revision(paths=paths, event_id=event.event_id, decision="approved",
+                         now=datetime(2026, 12, day, 12, tzinfo=timezone.utc))
+    return event.event_id
+
+
+def test_successive_ledger_only_revisions_chain_and_retire(tmp_path: Path) -> None:
+    from agent_context_substrate.atoms import atom_content_key
+
+    paths = _setup(tmp_path)
+    first = _approve(paths, "c-perf", "Index storage must answer under 20ms", 3)
+    second = _approve(paths, atom_content_key("claim", "Index storage must answer under 20ms"),
+                      "Index storage must answer under 10ms", 5)
+
+    topic_map = build_topic_map(project_root=paths.project_root, wiki_root=paths.project_root / "wiki")
+    edges = {(e.source, e.target, e.type): e.metadata for e in topic_map.edges}
+    nodes = {n.node_id: n.metadata for n in topic_map.nodes}
+    b, c = f"claim-revision:{first}", f"claim-revision:{second}"
+
+    assert edges[(b, "claim:c-perf", "supersedes")]["event_id"] == first
+    assert edges[(c, b, "supersedes")]["event_id"] == second
+    assert nodes[b]["lifecycle_status"] == "superseded"
+    assert nodes[c]["lifecycle_status"] == "active"
+
+    found = _graph(paths, "answer under")
+    assert f"topic-map-node:{c}" in found
+    assert f"topic-map-node:{b}" not in found
+    assert f"topic-map-node:{b}" in _graph(paths, "answer under", include_history=True)
+
+
+def test_ledger_evidence_upgrades_an_inferred_supersedes_edge(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    claims = paths.project_root / "data" / "atoms" / "claims.jsonl"
+    rows = [json.loads(line) for line in claims.read_text(encoding="utf-8").splitlines()]
+    rows[1]["supersedes"] = ["c-old"]
+    _write_jsonl(claims, rows)
+    assert _edges(paths)[("claim:c-new", "claim:c-old", "supersedes")]["basis"] == "inferred"
+
+    event_id = _approve(paths, "c-old", "Index storage uses SQLite FTS5", 2)
+
+    edge = _edges(paths)[("claim:c-new", "claim:c-old", "supersedes")]
+    assert edge["basis"] == "evidence" and edge["event_id"] == event_id
+
+
+def test_as_of_follows_edges_of_atoms_active_at_that_time(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _approve(paths, "c-old", "Index storage uses SQLite FTS5", 10)
+    evidence = "topic-map-node:evidence:packet:p1#micro-1"
+
+    assert evidence not in _graph(paths, "JSON files")  # c-old is superseded today
+    assert evidence in _graph(paths, "JSON files", as_of="2026-12-05T00:00:00+00:00")
+

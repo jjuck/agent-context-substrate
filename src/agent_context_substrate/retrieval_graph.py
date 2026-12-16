@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .atom_lifecycle import inactive_atom_refs
+from .paths import HarnessPaths
 from .retrieval_ids import encode_hit_id
 from .retrieval_scoring import make_snippet, score_text
 from .retrieval_sources import json_search_text, load_json_object
@@ -22,6 +24,8 @@ class GraphFilter:
     ``edge_types``: follow/return only these edge types (None = all).
     ``direction``: follow edges out of, into, or both ways from the current node.
     ``include_history``: also follow edges marked ``historical`` (touching revised atoms).
+    ``as_of``: judge "historical" at this time instead of by the stored edge status, so
+    edges of atoms that were still active then are followed.
     ``hub_limit``: do not expand through nodes with more allowed edges than this.
     ``budget``: maximum hits added by neighbor expansion.
     """
@@ -29,12 +33,17 @@ class GraphFilter:
     edge_types: frozenset[str] | None = None
     direction: str = "both"
     include_history: bool = False
+    as_of: str | None = None
     hub_limit: int | None = DEFAULT_HUB_LIMIT
     budget: int = DEFAULT_GRAPH_BUDGET
 
-    def allows(self, edge: dict[str, object]) -> bool:
+    def allows(self, edge: dict[str, object], inactive_at_cutoff: set[str] | None = None) -> bool:
         if self.edge_types is not None and str(edge.get("type", "")) not in self.edge_types:
             return False
+        if self.include_history:
+            return True
+        if inactive_at_cutoff is not None:
+            return not {str(edge.get("source", "")), str(edge.get("target", ""))} & inactive_at_cutoff
         metadata = edge.get("metadata")
         status = str(metadata.get("status", "active")) if isinstance(metadata, dict) else "active"
         return self.include_history or status != "historical"
@@ -50,6 +59,11 @@ def search_topic_map(
     graph_filter = graph_filter or GraphFilter()
     if graph_filter.direction not in GRAPH_DIRECTIONS:
         raise ValueError(f"Unsupported graph direction: {graph_filter.direction!r}")
+    inactive_at_cutoff = (
+        inactive_atom_refs(HarnessPaths(project_root=project_root), as_of=graph_filter.as_of)
+        if graph_filter.as_of and not graph_filter.include_history
+        else None
+    )
     index_dir = project_root / "data" / "index"
     if not index_dir.exists():
         return []
@@ -62,7 +76,11 @@ def search_topic_map(
             continue
         rel_path = path.relative_to(project_root).as_posix()
         nodes = [node for node in payload.get("nodes", []) if isinstance(node, dict)]
-        edges = [edge for edge in payload.get("edges", []) if isinstance(edge, dict) and graph_filter.allows(edge)]
+        edges = [
+            edge
+            for edge in payload.get("edges", [])
+            if isinstance(edge, dict) and graph_filter.allows(edge, inactive_at_cutoff)
+        ]
         nodes_by_id = {str(node.get("node_id", "")): node for node in nodes if str(node.get("node_id", ""))}
         seed_node_ids: set[str] = set()
 
@@ -204,6 +222,8 @@ def add_topic_map_neighbors(
     for _step in range(max(0, depth)):
         next_frontier: list[tuple[str, list[str], list[dict[str, object]]]] = []
         for current_node_id, path_nodes, path_edges in frontier:
+            if hub_limit is not None and degree.get(current_node_id, 0) > hub_limit:
+                continue  # hubs (seeds included) are returned but not expanded
             for edge in edges:
                 source = str(edge.get("source", ""))
                 target = str(edge.get("target", ""))

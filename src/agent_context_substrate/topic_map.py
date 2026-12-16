@@ -167,11 +167,18 @@ class _TopicMapBuilder:
         type: str,
         *,
         metadata: dict[str, object] | None = None,
+        override: bool = False,
     ) -> None:
+        """Add an edge once; with ``override`` an existing edge's metadata is updated (stronger evidence)."""
         if not source or not target:
             return
         key = (source, target, type)
         if key in self._edges:
+            if override:
+                existing = self._edges[key]
+                self._edges[key] = TopicMapEdge(
+                    source=source, target=target, type=type, metadata={**existing.metadata, **(metadata or {})}
+                )
             return
         edge_metadata = {"basis": "evidence", "status": "active", **(metadata or {})}
         self._edges[key] = TopicMapEdge(source=source, target=target, type=type, metadata=edge_metadata)
@@ -470,34 +477,34 @@ def _add_revision_edges(builder: _TopicMapBuilder, project_root: Path) -> None:
     if not lifecycle_ledger_path(paths).exists():
         return
     state = compute_atom_state(paths)
-    for event_id, event in sorted(state.events.items()):
+    # Statements that exist only in the ledger get one node, named after the revision that
+    # introduced them, so later revisions of them (A -> B -> C) chain through it.
+    for entry in state.atoms.values():
+        if not entry.atom_ids and entry.events:
+            builder.add_node(
+                entry.node_ids()[0],
+                entry.kind,
+                entry.text,
+                source_path="data/atoms/lifecycle.jsonl",
+                metadata={"content_key": entry.content_key, "revision_event": entry.events[0]},
+            )
+    for event_id, event in state.events.items():  # ledger order
         if state.event_status.get(event_id) != "approved" or event.kind != "revise" or not event.new_key:
             continue
         old = state.atoms.get(event.target_key)
         new = state.atoms.get(event.new_key)
         if old is None or new is None:
             continue
-        if new.atom_ids:
-            new_nodes = [f"{new.kind}:{atom_id}" for atom_id in new.atom_ids]
-        else:
-            new_node = f"{new.kind}-revision:{event_id}"
-            builder.add_node(
-                new_node,
-                new.kind,
-                new.text,
-                source_path="data/atoms/lifecycle.jsonl",
-                metadata={"content_key": new.content_key, "revision_event": event_id},
-            )
-            new_nodes = [new_node]
-        for new_node in new_nodes:
-            for atom_id in old.atom_ids:
-                old_node = f"{old.kind}:{atom_id}"
-                if builder.has_node(old_node):
+        for new_node in new.node_ids():
+            for old_node in old.node_ids():
+                if builder.has_node(old_node) and old_node != new_node:
+                    # Ledger approval outranks an inferred relation recorded on the atom row.
                     builder.add_edge(
                         new_node,
                         old_node,
                         "supersedes",
                         metadata={"basis": "evidence", "event_id": event_id, "evidence_refs": list(event.evidence_refs)},
+                        override=True,
                     )
 
 
@@ -534,8 +541,7 @@ def _apply_lifecycle_status(builder: _TopicMapBuilder, project_root: Path) -> No
     state = compute_atom_state(paths)
     inactive: set[str] = set()
     for entry in state.atoms.values():
-        for atom_id in entry.atom_ids:
-            node_id = f"{entry.kind}:{atom_id}"
+        for node_id in entry.node_ids():
             builder.update_node_metadata(
                 node_id, lifecycle_status=entry.status, content_key=entry.content_key, revision=entry.revision
             )

@@ -89,9 +89,11 @@ def search_knowledge(
 
     hits: list[RetrievalHit] = []
     if normalized_mode == "graph":
-        graph_filter = graph_filter or GraphFilter()
-        if include_history and not graph_filter.include_history:
-            graph_filter = replace(graph_filter, include_history=True)
+        graph_filter = replace(
+            graph_filter or GraphFilter(),
+            include_history=include_history or (graph_filter.include_history if graph_filter else False),
+            as_of=as_of or (graph_filter.as_of if graph_filter else None),
+        )
         hits.extend(_search_topic_map(terms, project_root, graph_depth=graph_depth, graph_filter=graph_filter))
         hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
         return rank_hits(hits)[: max(0, limit)]
@@ -106,7 +108,9 @@ def search_knowledge(
     hits.extend(atom_hits)
     hits.extend(
         _without_atom_duplicates(
-            _search_topic_map(terms, project_root, graph_filter=GraphFilter(include_history=include_history)), atom_hits
+            _search_topic_map(
+                terms, project_root, graph_filter=GraphFilter(include_history=include_history, as_of=as_of)
+            ), atom_hits
         )
     )
     hits.extend(_search_promotions(terms, project_root))

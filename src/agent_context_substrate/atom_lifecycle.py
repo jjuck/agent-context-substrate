@@ -91,6 +91,19 @@ class AtomStateEntry:
     last_event_time: str = ""
     events: list[str] = field(default_factory=list)
 
+    def node_ids(self) -> list[str]:
+        """Graph/retrieval refs: extracted atoms, or the synthetic node of the revision that introduced it."""
+
+        if self.atom_ids:
+            return [f"{self.kind}:{atom_id}" for atom_id in self.atom_ids]
+        if self.events:
+            return [revision_node_id(self.kind, self.events[0])]
+        return []
+
+
+def revision_node_id(kind: str, event_id: str) -> str:
+    return f"{kind}-revision:{event_id}"
+
 
 @dataclass(frozen=True)
 class AtomLifecycleState:
@@ -233,16 +246,20 @@ def compute_atom_state(paths: HarnessPaths, *, as_of: str | None = None) -> Atom
 
 
 def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[str]:
-    """``claim:<atom_id>`` / ``decision:<atom_id>`` refs hidden from default retrieval and promotion."""
+    """Refs hidden from default retrieval and promotion.
+
+    ``claim:<atom_id>`` / ``decision:<atom_id>`` for extracted atoms and
+    ``<kind>-revision:<event_id>`` for statements that exist only in the ledger.
+    """
 
     if not lifecycle_ledger_path(paths).exists():
         return set()
     state = compute_atom_state(paths, as_of=as_of)
     return {
-        f"{entry.kind}:{atom_id}"
+        node_id
         for entry in state.atoms.values()
         if entry.status in INACTIVE_ATOM_STATUSES
-        for atom_id in entry.atom_ids
+        for node_id in entry.node_ids()
     }
 
 
