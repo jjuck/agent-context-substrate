@@ -112,6 +112,16 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 
 모든 atom에는 식별·출처 필드가 붙습니다. `atom_id`는 packet 안의 순번이라 재요약하면 바뀌므로, 같은 의미를 가리키는 안정적 키로 `content_key`(atom 종류 + NFKC·소문자·공백 정규화 본문의 해시)를 씁니다. 정확히 일치할 때만 같은 키이며, 표현이 다른 문장은 유사도로 합치지 않습니다. `evidence_message_ids`는 항목 단위 근거 메시지(없으면 micro 범위)이고, `source_kind`는 그 메시지의 role 중 가장 강한 출처(`user` > `tool` > `assistant`, 원본을 못 찾으면 `unknown`)입니다. role은 Codex/Claude raw export(`data/exports/raw/`) 또는 Hermes `state.db`에서 읽습니다. 이 필드가 없는 기존 JSONL도 그대로 읽힙니다.
 
+### Atom 정정 원장 (`atom-revisions`)
+
+claim/decision atom의 정정은 추가만 하는 원장 `data/atoms/lifecycle.jsonl`에 기록하고, 현재 상태는 `data/atoms/state.json`으로 다시 계산합니다(`atom-revisions state`). 추출된 atom JSONL과 원본 세션은 바꾸지 않습니다.
+
+- `propose --kind revise|retract|tombstone --target <content_key|atom_id> --evidence <ref> --event-time <ISO> --reason <text>`: 근거 ref가 하나 이상 필요하고, 대상은 이 프로젝트의 atom이어야 합니다. 같은 내용의 제안은 다시 기록되지 않습니다. `event_time`(원본에서 일어난 시각)과 `ingested_at`(기록 시각)을 따로 저장합니다.
+- 제안만으로는 아무것도 바뀌지 않습니다. `approve`/`reject`로 검토하며, 승인은 검토 순서대로 적용됩니다.
+- 승인 시점에 대상의 revision이 제안의 `base_revision`과 다르면 `conflict`, 대상이 이미 더 최근 근거를 반영했으면 `stale`로 남고 적용되지 않습니다. 오래된 근거를 늦게 처리해도 승인된 정정을 되돌리지 못합니다.
+- decision 정정은 근거의 `source_kind`가 `user` 또는 `tool`이어야 승인됩니다. assistant 발화만 근거면 `--allow-weak-evidence`로 명시해야 합니다.
+- 상태: atom은 `active`/`superseded`/`retracted`/`tombstoned`, 사건은 `proposed`/`approved`/`rejected`/`conflict`/`stale`. `tombstoned`는 파생 지식에서 숨기는 것이며 원본 삭제가 아닙니다.
+
 후보 생성과 patch 계획은 project artifact만 쓰며 wiki를 수정하지 않습니다. `review-promotion`의 accept/reject/supersede/apply는 후보 상태 기록입니다. `apply` 상태 기록과 실제 wiki 쓰기는 별개입니다. 후보 accepted 상태가 모든 patch apply의 필수 승인 gate라고 가정하면 안 됩니다.
 
 `apply-wiki-patch`는 `--apply`가 없으면 dry-run입니다. 지원 write operations는 `create_page`, `insert_claim_block`, `append_section`, `append_managed_section`입니다. proposed operation status, 안전한 wiki target, 지원 operation, create/managed-block conflict를 검사합니다. `add_link`, `mark_stale` 등 지원 밖 operation은 skip합니다. skipped reasons를 확인해야 합니다. 수동 `apply-wiki-patch --apply`와 자동 flexible apply의 non-dry-run은 recoverable transaction 안에서 실행됩니다(page, index, log, promotion 상태, applied log를 snapshot하고 `prepared` → `committed`, 일반 실패는 snapshot 복원 후 `rolled_back`, 중단된 `prepared`는 다음 apply 전에 복구).
@@ -159,6 +169,7 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 | summary cache | `data/cache/summaries/<cache_key>.json` | cache on |
 | judge verdict | `data/exports/evals/<packet_id>-summary-judge.json` | judge opt-in |
 | atoms | `data/atoms/claims.jsonl`, `decisions.jsonl`, `entities.jsonl`, `concepts.jsonl`, `questions.jsonl` | extract-atoms |
+| atom lifecycle | `data/atoms/lifecycle.jsonl`(원장), `data/atoms/state.json`(재계산 가능한 현재 상태) | atom-revisions |
 | promotion candidates | `data/promotions/<packet_id>.json`, `.md` | propose-promotions |
 | wiki patch proposal | `data/wiki_patches/<packet_id>.json`, `.md` | plan-wiki-patches |
 | applied patch log | `data/wiki_patches/applied.jsonl` | 실제 적용된 operation |
