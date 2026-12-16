@@ -167,6 +167,26 @@ def test_claude_config_follows_canonical_path(tmp_path: Path) -> None:
     assert load_claude_runtime_config(tmp_path / "missing.json") == {}
 
 
+def test_claude_management_commands_honor_acs_claude_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """claude-status/jobs/worker must read the same config the Stop hook reads."""
+    from argparse import Namespace
+
+    from agent_context_substrate.commands.claude import _config_path
+
+    env_config = tmp_path / "custom" / "local_config.json"
+    explicit = tmp_path / "explicit.json"
+    home = tmp_path / "claude-home"
+    monkeypatch.setenv("ACS_CLAUDE_CONFIG", str(env_config))
+
+    assert _config_path(Namespace(config=None, claude_home=None)) == env_config.resolve(strict=False)
+    assert _config_path(Namespace(config=str(explicit), claude_home=None)) == explicit.resolve(strict=False)
+    assert _config_path(Namespace(config=None, claude_home=str(home))) == (
+        home / "agent-context-substrate" / "local_config.json"
+    ).resolve(strict=False)
+
+
 def test_stop_hook_active_does_nothing(env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     _write_config(env["config_path"], project_root=env["project_root"], wiki_root=env["wiki_root"], claude_home=env["claude_home"])
     monkeypatch.setattr(claude_hook, "_start_claude_worker", lambda **_kwargs: pytest.fail("worker started"))

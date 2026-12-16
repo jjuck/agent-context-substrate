@@ -8,7 +8,11 @@ import sys
 
 from ..claude_hook import default_claude_jobs_path
 from ..claude_integration import run_claude_session_finalize_pipeline
-from ..claude_runtime_config import default_claude_config_path, load_claude_runtime_config
+from ..claude_runtime_config import (
+    default_claude_config_path,
+    load_claude_runtime_config,
+    resolve_claude_config_path,
+)
 from ..claude_source import claude_transcript_fingerprint, discover_claude_sessions, resolve_claude_home
 from ..claude_worker import read_claude_worker_status, run_claude_worker
 from ..codex_jobs import CodexJobQueue
@@ -248,7 +252,11 @@ def handle_setup_claude_command(*, args: Any) -> int:
 
 
 def _config_path(args: Any) -> Path:
+    """Pick the config the Stop hook uses: --config, then --claude-home, then ACS_CLAUDE_CONFIG/default."""
     value = getattr(args, "config", None)
     if value:
         return Path(value).expanduser().resolve(strict=False)
-    return default_claude_config_path(getattr(args, "claude_home", None)).resolve(strict=False)
+    claude_home = getattr(args, "claude_home", None)
+    if claude_home:
+        return default_claude_config_path(claude_home).resolve(strict=False)
+    return resolve_claude_config_path()
