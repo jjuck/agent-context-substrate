@@ -7,6 +7,7 @@ import sqlite3
 
 from .atom_lifecycle import inactive_atom_refs
 from .retrieval_atoms import find_atom_rows, search_atoms
+from .search_index import fuse_rankings, index_status, query_search_index
 from .paths import HarnessPaths
 from .retrieval_graph import (
     find_topic_map_edge as _find_topic_map_edge,
@@ -40,6 +41,10 @@ from .safe_paths import is_safe_wiki_page_path
 from .wiki_pages import collect_durable_wiki_pages
 
 
+SEARCH_BACKENDS = ("auto", "hybrid", "lexical")
+DEFAULT_BACKEND = "auto"
+
+
 def search_knowledge(
     query: str,
     *,
@@ -51,6 +56,7 @@ def search_knowledge(
     graph_depth: int = 0,
     include_history: bool = False,
     as_of: str | None = None,
+    backend: str = DEFAULT_BACKEND,
 ) -> list[RetrievalHit]:
     """Search durable wiki, packet artifacts, summaries, topic map, and optionally raw messages.
 
@@ -60,7 +66,14 @@ def search_knowledge(
 
     Atoms that an approved revision superseded, retracted or tombstoned are left out
     unless ``include_history`` is set; ``as_of`` evaluates that lifecycle at a past time.
+
+    ``backend`` applies to knowledge mode: ``lexical`` scores files directly; ``hybrid``
+    fuses that ranking with the SQLite FTS5 index (``rebuild-search-index``) by
+    reciprocal rank, and falls back to lexical when the index is missing or stale;
+    ``auto`` is ``hybrid`` when a fresh index exists.
     """
+    if backend not in SEARCH_BACKENDS:
+        raise ValueError(f"Unsupported retrieval backend: {backend!r}")
     project_root = Path(project_root)
     wiki_root = Path(wiki_root)
     terms = _tokenize(query)
@@ -92,7 +105,14 @@ def search_knowledge(
         hits.extend(_search_raw_messages(terms, project_root))
 
     hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
-    return rank_hits(hits)[: max(0, limit)]
+    ranked = rank_hits(hits)
+    if backend != "lexical" and index_status(project_root, wiki_root) == "fresh":
+        index_hits = [
+            _drop_inactive_atom_hits(ranking, project_root, include_history=include_history, as_of=as_of)
+            for ranking in query_search_index(project_root, terms)
+        ]
+        ranked = fuse_rankings([ranked, *index_hits])
+    return ranked[: max(0, limit)]
 
 
 def _without_atom_duplicates(graph_hits: list[RetrievalHit], atom_hits: list[RetrievalHit]) -> list[RetrievalHit]:

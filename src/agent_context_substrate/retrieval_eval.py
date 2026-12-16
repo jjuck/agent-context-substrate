@@ -32,6 +32,7 @@ import time
 
 from .retrieval import search_knowledge
 from .retrieval_types import RetrievalHit
+from .search_index import rebuild_search_index
 from .topic_map import build_topic_map, export_topic_map
 
 SearchFn = Callable[..., list[RetrievalHit]]
@@ -97,14 +98,21 @@ def run_retrieval_eval(
     search: SearchFn = search_knowledge,
     ks: tuple[int, ...] = DEFAULT_KS,
     repeats: int = 3,
+    backend: str | None = None,
 ) -> dict[str, Any]:
     corpus = Path(corpus_dir)
     queries = load_eval_queries(corpus / "queries.jsonl")
     max_k = max(ks)
     with tempfile.TemporaryDirectory(prefix="acs-retrieval-eval-") as scratch:
         project_root, wiki_root = _stage_corpus(corpus, Path(scratch))
+        if backend in {"auto", "hybrid"}:
+            rebuild_search_index(project_root, wiki_root)
+        extra = {"backend": backend} if backend else {}
         results = [
-            _run_query(query, search=search, project_root=project_root, wiki_root=wiki_root, limit=max_k, repeats=repeats)
+            _run_query(
+                query, search=search, project_root=project_root, wiki_root=wiki_root, limit=max_k, repeats=repeats,
+                extra=extra,
+            )
             for query in queries
         ]
     return _report(results, ks=ks)
@@ -124,7 +132,14 @@ def _stage_corpus(corpus: Path, scratch: Path) -> tuple[Path, Path]:
 
 
 def _run_query(
-    query: EvalQuery, *, search: SearchFn, project_root: Path, wiki_root: Path, limit: int, repeats: int
+    query: EvalQuery,
+    *,
+    search: SearchFn,
+    project_root: Path,
+    wiki_root: Path,
+    limit: int,
+    repeats: int,
+    extra: dict[str, Any],
 ) -> dict[str, Any]:
     timings: list[float] = []
     hits: list[RetrievalHit] = []
@@ -139,6 +154,7 @@ def _run_query(
             graph_depth=query.graph_depth,
             include_history=query.include_history,
             as_of=query.as_of,
+            **extra,
         )
         timings.append((time.perf_counter() - started) * 1000)
     ranked_ids = [hit_ids(hit) for hit in hits]

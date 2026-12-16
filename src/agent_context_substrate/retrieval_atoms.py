@@ -107,31 +107,37 @@ def _searchable_text(row: dict[str, Any], text: str) -> str:
     return " ".join(part for part in [text, *extra, *aliases] if part)
 
 
-def _group_hit(group: _AtomGroup, *, terms: list[str], score: float) -> RetrievalHit:
+def atom_group_document(group: _AtomGroup) -> tuple[dict[str, Any], str]:
+    """The expandable hit payload of an atom group and the text indexed for it."""
+
     atom_refs = [f"{group.kind}:{atom_id}" for atom_id in group.atom_ids]
-    provenance = [*atom_refs, *group.source_refs]
-    sessions = len(group.atom_ids)
-    title = f"{group.kind}: {group.text[:80]}"
-    preview = ", ".join(group.source_refs[:EVIDENCE_PREVIEW])
-    if len(group.source_refs) > EVIDENCE_PREVIEW:
-        preview += f", +{len(group.source_refs) - EVIDENCE_PREVIEW} more"
-    snippet = make_snippet(group.text, terms)
-    snippet += f" [evidence: {preview or 'none'}; seen {sessions}x]"
     payload = {
         "source_type": "atom",
         "source_path": ATOM_SOURCE_PATHS[group.kind],
         "atom_kind": group.kind,
         "content_key": group.content_key,
         "atom_ids": group.atom_ids,
-        "title": title,
-        "provenance": provenance,
+        "title": f"{group.kind}: {group.text[:80]}",
+        "provenance": [*atom_refs, *group.source_refs],
     }
+    return payload, group.searchable
+
+
+def atom_group_snippet(group_text: str, source_refs: list[str], occurrences: int, terms: list[str]) -> str:
+    preview = ", ".join(source_refs[:EVIDENCE_PREVIEW])
+    if len(source_refs) > EVIDENCE_PREVIEW:
+        preview += f", +{len(source_refs) - EVIDENCE_PREVIEW} more"
+    return f"{make_snippet(group_text, terms)} [evidence: {preview or 'none'}; seen {occurrences}x]"
+
+
+def _group_hit(group: _AtomGroup, *, terms: list[str], score: float) -> RetrievalHit:
+    payload, _ = atom_group_document(group)
     return RetrievalHit(
         hit_id=encode_hit_id(payload),
         source_type="atom",
-        source_path=ATOM_SOURCE_PATHS[group.kind],
-        title=title,
-        snippet=snippet,
+        source_path=payload["source_path"],
+        title=payload["title"],
+        snippet=atom_group_snippet(group.text, group.source_refs, len(group.atom_ids), terms),
         score=score,
-        provenance=provenance,
+        provenance=payload["provenance"],
     )

@@ -1,0 +1,231 @@
+"""SQLite FTS5 search index for knowledge-mode retrieval (issue #11, B2).
+
+``data/index/search.sqlite`` holds wiki pages and atom groups in two FTS5 tables:
+
+- ``trigram``: substring matching, so Korean particles/inflections and partial
+  identifiers (``codex_cli_unavailable`` inside ``fallback_reason=...``) still match.
+- ``word`` (unicode61): whole-word and prefix matching with BM25 ranking.
+
+The index is derived data. It is rebuilt atomically (``rebuild-search-index``) and
+records a fingerprint of its sources; when the fingerprint no longer matches the wiki
+and atom files, ``search_knowledge`` ignores the index and stays purely lexical, so a
+stale index can never hide new knowledge.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+import contextlib
+import hashlib
+import json
+import os
+import sqlite3
+
+from .retrieval_atoms import ATOM_SOURCES, atom_group_document, atom_group_snippet, load_atom_groups
+from .retrieval_ids import encode_hit_id
+from .retrieval_scoring import make_snippet
+from .retrieval_types import RetrievalHit
+from .wiki_pages import collect_durable_wiki_pages
+
+SCHEMA_VERSION = 1
+RRF_K = 60
+TRIGRAM_MIN_TERM = 3
+MAX_CANDIDATES = 50
+
+
+def search_index_path(project_root: Path) -> Path:
+    return Path(project_root) / "data" / "index" / "search.sqlite"
+
+
+@dataclass(frozen=True)
+class SearchIndexStats:
+    path: Path
+    documents: int
+    fingerprint: str
+
+
+def fts5_trigram_available() -> bool:
+    try:
+        with contextlib.closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute("CREATE VIRTUAL TABLE probe USING fts5(body, tokenize='trigram')")
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
+def source_fingerprint(project_root: Path, wiki_root: Path) -> str:
+    digest = hashlib.sha256()
+    wiki_root = Path(wiki_root)
+    for path in collect_durable_wiki_pages(wiki_root):
+        stat = path.stat()
+        digest.update(f"wiki\x1f{path.relative_to(wiki_root).as_posix()}\x1f{stat.st_mtime_ns}\x1f{stat.st_size}\n".encode())
+    for filename, _, _ in ATOM_SOURCES:
+        path = Path(project_root) / "data" / "atoms" / filename
+        if path.exists():
+            stat = path.stat()
+            digest.update(f"atom\x1f{filename}\x1f{stat.st_mtime_ns}\x1f{stat.st_size}\n".encode())
+    return digest.hexdigest()
+
+
+def rebuild_search_index(project_root: Path | str, wiki_root: Path | str) -> SearchIndexStats:
+    project_root = Path(project_root)
+    wiki_root = Path(wiki_root)
+    target = search_index_path(project_root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fingerprint = source_fingerprint(project_root, wiki_root)
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    temporary.unlink(missing_ok=True)
+    documents = list(_documents(project_root, wiki_root))
+    try:
+        with contextlib.closing(sqlite3.connect(temporary)) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE documents (
+                    doc_id INTEGER PRIMARY KEY,
+                    key TEXT NOT NULL UNIQUE,
+                    source_type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    extra TEXT NOT NULL
+                );
+                CREATE VIRTUAL TABLE trigram USING fts5(title, body, tokenize='trigram');
+                CREATE VIRTUAL TABLE word USING fts5(title, body, tokenize='unicode61 remove_diacritics 2');
+                """
+            )
+            for doc_id, (payload, body, extra) in enumerate(documents, start=1):
+                connection.execute(
+                    "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?)",
+                    (doc_id, payload["provenance"][0], payload["source_type"], json.dumps(payload, ensure_ascii=False),
+                     body, json.dumps(extra, ensure_ascii=False)),
+                )
+                for table in ("trigram", "word"):
+                    connection.execute(
+                        f"INSERT INTO {table}(rowid, title, body) VALUES (?, ?, ?)", (doc_id, payload["title"], body)
+                    )
+            connection.executemany(
+                "INSERT INTO meta VALUES (?, ?)",
+                [("schema_version", str(SCHEMA_VERSION)), ("fingerprint", fingerprint), ("documents", str(len(documents)))],
+            )
+            connection.commit()
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return SearchIndexStats(path=target, documents=len(documents), fingerprint=fingerprint)
+
+
+def index_status(project_root: Path | str, wiki_root: Path | str) -> str:
+    """``missing``, ``incompatible`` (old schema), ``stale`` (sources changed) or ``fresh``."""
+
+    path = search_index_path(Path(project_root))
+    if not path.exists():
+        return "missing"
+    meta = _read_meta(path)
+    if meta is None or meta.get("schema_version") != str(SCHEMA_VERSION):
+        return "incompatible"
+    if meta.get("fingerprint") != source_fingerprint(Path(project_root), Path(wiki_root)):
+        return "stale"
+    return "fresh"
+
+
+def query_search_index(project_root: Path, terms: list[str], *, limit: int = MAX_CANDIDATES) -> list[list[RetrievalHit]]:
+    """Ranked candidate lists, one per FTS table, for reciprocal-rank fusion."""
+
+    path = search_index_path(project_root)
+    rankings: list[list[RetrievalHit]] = []
+    with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as connection:
+        for table, match in (("trigram", _trigram_query(terms)), ("word", _word_query(terms))):
+            if not match:
+                continue
+            rows = connection.execute(
+                f"""
+                SELECT d.payload, d.body, d.extra FROM {table} JOIN documents d ON d.doc_id = {table}.rowid
+                WHERE {table} MATCH ? ORDER BY bm25({table}, 2.0, 1.0) LIMIT ?
+                """,
+                (match, limit),
+            ).fetchall()
+            rankings.append([_row_hit(row, terms, rank) for rank, row in enumerate(rows, start=1)])
+    return rankings
+
+
+def fuse_rankings(rankings: list[list[RetrievalHit]], *, k: int = RRF_K) -> list[RetrievalHit]:
+    """Reciprocal-rank fusion keyed by the hit's primary provenance.
+
+    Each list contributes 1/(k + rank); the hit object kept is the first one seen, so
+    lexical hits (passed first) keep their snippet and expandable payload.
+    """
+
+    scores: dict[str, float] = {}
+    first: dict[str, RetrievalHit] = {}
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking, start=1):
+            key = hit.provenance[0] if hit.provenance else hit.hit_id
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+            first.setdefault(key, hit)
+    fused = [
+        RetrievalHit(
+            hit_id=hit.hit_id,
+            source_type=hit.source_type,
+            source_path=hit.source_path,
+            title=hit.title,
+            snippet=hit.snippet,
+            score=round(scores[key], 6),
+            provenance=hit.provenance,
+        )
+        for key, hit in first.items()
+    ]
+    return sorted(fused, key=lambda hit: (-hit.score, hit.title, hit.hit_id))
+
+
+def _documents(project_root: Path, wiki_root: Path):
+    for path in collect_durable_wiki_pages(wiki_root):
+        content = path.read_text(encoding="utf-8", errors="replace")
+        rel_path = path.relative_to(wiki_root).as_posix()
+        title = next(
+            (line.strip()[2:].strip() for line in content.splitlines() if line.strip().startswith("# ")), path.stem
+        )
+        payload = {"source_type": "wiki", "source_path": rel_path, "title": title, "provenance": [f"wiki:{rel_path}"]}
+        yield payload, content, {}
+    for group in load_atom_groups(project_root).values():
+        payload, body = atom_group_document(group)
+        yield payload, body, {"text": group.text, "source_refs": group.source_refs, "occurrences": len(group.atom_ids)}
+
+
+def _row_hit(row: tuple[str, str, str], terms: list[str], rank: int) -> RetrievalHit:
+    payload: dict[str, Any] = json.loads(row[0])
+    extra: dict[str, Any] = json.loads(row[2])
+    if payload["source_type"] == "atom":
+        snippet = atom_group_snippet(extra["text"], extra["source_refs"], extra["occurrences"], terms)
+    else:
+        snippet = make_snippet(row[1], terms)
+    return RetrievalHit(
+        hit_id=encode_hit_id(payload),
+        source_type=str(payload["source_type"]),
+        source_path=str(payload.get("source_path", "")),
+        title=str(payload.get("title", "")),
+        snippet=snippet,
+        score=1.0 / rank,
+        provenance=[str(item) for item in payload.get("provenance", [])],
+    )
+
+
+def _quote(term: str) -> str:
+    return '"' + term.replace('"', '""') + '"'
+
+
+def _trigram_query(terms: list[str]) -> str:
+    return " OR ".join(_quote(term) for term in terms if len(term) >= TRIGRAM_MIN_TERM)
+
+
+def _word_query(terms: list[str]) -> str:
+    return " OR ".join(f"{_quote(term)}*" for term in terms)
+
+
+def _read_meta(path: Path) -> dict[str, str] | None:
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as connection:
+            return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+    except sqlite3.DatabaseError:
+        return None

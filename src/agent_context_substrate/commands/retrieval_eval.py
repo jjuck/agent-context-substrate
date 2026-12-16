@@ -22,6 +22,12 @@ def register_retrieval_eval_command(subparsers: argparse._SubParsersAction[argpa
         ),
     )
     parser.add_argument("--corpus", required=True, help="Corpus directory (see retrieval_eval.py for the layout)")
+    parser.add_argument(
+        "--backend",
+        choices=["lexical", "hybrid", "auto"],
+        default=None,
+        help="Search backend to evaluate (hybrid builds the FTS index in the temporary copy)",
+    )
     parser.add_argument("--repeats", type=int, default=3, help="Runs per query; latency uses the median")
     parser.add_argument("--baseline", default=None, help="Baseline metrics JSON to compare against")
     parser.add_argument("--write-baseline", default=None, help="Write the quality metrics (no latency) to this file")
@@ -30,7 +36,7 @@ def register_retrieval_eval_command(subparsers: argparse._SubParsersAction[argpa
 
 
 def handle_eval_retrieval_command(*, args: Any) -> int:
-    report = run_retrieval_eval(Path(args.corpus), repeats=args.repeats)
+    report = run_retrieval_eval(Path(args.corpus), repeats=args.repeats, backend=args.backend)
     if args.write_baseline:
         Path(args.write_baseline).write_text(
             json.dumps(quality_metrics(report), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
