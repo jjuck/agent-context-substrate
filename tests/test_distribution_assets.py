@@ -91,8 +91,9 @@ def test_codex_plugin_bundles_default_stop_hook_without_manifest_hooks() -> None
     assert stop_handlers[0]["type"] == "command"
     assert "codex_stop_finalize.py" in stop_handlers[0]["command"]
     assert "commandWindows" in stop_handlers[0]
-    assert stop_handlers[0]["commandWindows"].startswith("cmd /c ")
-    assert "%PLUGIN_ROOT%" in stop_handlers[0]["commandWindows"]
+    # Shell-neutral launcher: PowerShell and cmd both run it without %VAR% expansion.
+    assert "runpy.run_path" in stop_handlers[0]["commandWindows"]
+    assert "os.environ['PLUGIN_ROOT']" in stop_handlers[0]["commandWindows"]
 
 
 def test_user_plugin_registers_single_wiki_language_command() -> None:

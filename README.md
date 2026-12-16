@@ -1,293 +1,134 @@
+https://github.com/user-attachments/assets/80d7ef10-3f25-4326-b252-558b0b4d26e5
+
 # Agent Context Substrate
 
-**Turn Hermes and Codex sessions into recoverable context, searchable artifacts, and an evidence-backed living Markdown wiki.**
+**Keep decisions, progress, and source evidence from Hermes, Codex, and Claude Code conversations so the next task can resume with useful context.**
 
-[한국어 README](./README.ko.md) | [Documentation map](./docs/README.md) | [User guide](./docs/USER_GUIDE.en.md) | [Windows Codex setup](./docs/WINDOWS_CODEX_APP_SETUP.md)
+![Status](https://img.shields.io/badge/status-alpha-orange) ![Python](https://img.shields.io/badge/python-3.11%2B-blue) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## What ACS Does
+[한국어](README.ko.md) · [Quick start](#quick-start) · [User guide](docs/USER_GUIDE.en.md) · [Claude Code](docs/CLAUDE_CODE_SETUP.md) · [Interactive architecture](https://jjuck.github.io/agent-context-substrate/site/)
 
-Agent Context Substrate reads local agent session stores without modifying them and creates a durable context layer:
+ACS is a local Python package and CLI. It reads Hermes `state.db`, Codex thread metadata and rollout JSONL, or Claude Code transcripts, then writes reusable context packets and recovery briefs. Codex source files are read-only inputs; generated artifacts stay under the configured project's `data/` directory.
 
-- raw session exports with provenance;
-- compact context packets and recovery briefs;
-- evidence-backed V2 summaries with deterministic fallback;
-- claim atoms and promotion candidates;
-- guarded LLM Wiki patch proposals and write decisions;
-- read-only knowledge, recovery, and graph retrieval;
-- lint, ledger, and hook event artifacts for auditability.
+## Architecture
 
-Packaged adapters currently support Hermes Agent, the Windows Codex app, and Claude Code (CLI and desktop Code tab). The core pipeline is source-neutral after each adapter produces a typed `SessionBundle`.
+[![ACS architecture: session capture, local artifacts, search and recovery](docs/site/preview.png)](https://jjuck.github.io/agent-context-substrate/site/)
 
-## Default Codex Behavior
+**Click the image to explore the diagram.** Nodes link to source evidence; the viewer supports zoom, themes, and export. The diagram reflects source revision [`ea83152`](https://github.com/jjuck/agent-context-substrate/commit/ea83152d01dccecf359164971de8e592cad577f3). It is a static architecture snapshot, not a live runtime monitor.
 
-New Codex installs use:
+## What it does
 
-```text
-trigger_strategy=hook-enqueue
-summary_mode=auto
-wiki_auto_mode=apply-flexible
-wiki_write_judge_mode=auto
-wiki_auto_min_score=0.85
-workspace_scope=all
-```
+- Exports sessions with provenance and builds rule-based summaries, `ContextPacket` JSON/Markdown, and recovery briefs.
+- Provides read-only lexical retrieval over wiki pages, packets, recovery artifacts, and topic maps. Raw-message retrieval is optional.
+- Integrates with Codex through a non-MCP plugin. The Stop hook only enqueues a durable job (`trigger_strategy=hook-enqueue`, SQLite queue under `data/index/`); a singleton `codex-worker` finalizes it with retries, dead-letter state, and rollout-fingerprint checks. `codex-watch` remains an explicit recovery/backfill tool.
+- Integrates with Claude Code through a plugin Stop hook, the same durable queue and worker flow (`claude-status`, `claude-jobs`, `claude-worker`); see the [Claude Code setup](docs/CLAUDE_CODE_SETUP.md).
+- New Codex installs summarize with an isolated `codex exec` (`summary_mode=auto`, heuristic fallback) and apply judge-gated flexible wiki writes (`wiki_auto_mode=apply-flexible`, root-level `<Title>.md` pages); a failed or low-confidence judge leaves a review-required proposal instead of writing.
+- Integrates with Hermes through session-finalize hooks and a context engine for recovery loading and request-time search tools.
+- Offers optional V2 summaries, structured atoms, promotion review, and wiki patch proposals.
 
-When an eligible Codex thread stops, the hook records a durable job in
-`data/index/codex_jobs.sqlite3`, starts an opportunistic singleton worker, and
-returns quickly. The worker, rather than the hook process, runs the expensive
-finalize pipeline:
+For Hermes and standalone commands the default is **`packet-only`**: generated artifacts remain outside the human-facing Obsidian wiki, and wiki writes require explicit promotion or patch application. New Codex installs opt into judge-gated `apply-flexible` writes as described above. V2/LLM summarization is opt-in; the standalone CLI rejects `agent-llm`/`hybrid`; these modes require an injected router through a host integration or core API.
 
-```text
-Stop event -> durable SQLite queue -> singleton worker
-                                      |
-Codex rollout <-----------------------+
-  -> typed SessionBundle
-  -> context packet + evidence-backed summary
-  -> atoms + promotion candidates
-  -> flexible wiki patch proposal
-  -> write-judge decision and candidate selection
-  -> guarded transaction or review artifact
-  -> lint + recovery + ledger
-```
+## Quick start
 
-Queued jobs are latest-wins per thread. The worker serializes finalization and
-wiki apply across processes, verifies the rollout fingerprint before processing
-and again before writing, and retries transient failures with backoff before
-moving exhausted jobs to dead-letter state. The queue contains only new Stop
-events; it does not backfill historical rollouts automatically.
+Requires **Python 3.11+** and Git. This is alpha software; consult the guides before using a live session store or wiki.
 
-The judge decides whether the evidence is durable enough to write and selects exact candidate IDs. Mechanical policy still checks evidence, safe paths, operation type, and current-page hashes. A failed or low-confidence judge run does not write the vault.
+### Windows + Codex
 
-## Living Wiki Model
-
-The default wiki policy is `emergent-root`.
-
-- New automatic flexible writes target `<Title>.md` at the vault root.
-- Folder paths are storage hints, not the semantic taxonomy.
-- `type`, optional `category`, `sources`, wikilinks, and index/MOC sections carry meaning.
-- New categories are allowed and do not block writes.
-- Category and type values are open vocabulary, not enums.
-- Generic subjects such as `context packet` do not force artificial canonical pages.
-- Existing registry-folder vaults remain supported as an explicit compatibility mode.
-
-`init-wiki` creates only the system guidance, templates, `index.md`, and `log.md` needed to let the wiki grow:
-
-```text
-LLM Wiki/
-  index.md
-  log.md
-  _system/
-    config.yaml
-    guides/
-      wiki-principles.md
-      ontology-seeds.md
-    templates/
-    styles/
-```
-
-## Quick Start
-
-Requirements: Python 3.11+ and Git. Runtime dependencies are standard-library only.
-
-```bash
+```powershell
 git clone https://github.com/jjuck/agent-context-substrate.git
 cd agent-context-substrate
-python -m venv .venv
-```
-
-Windows PowerShell:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-Linux, macOS, or WSL:
-
-```bash
-. .venv/bin/activate
-python -m pip install -e '.[dev]'
-python -m pytest -q
-```
-
-## Windows Codex Install
-
-The recommended one-command setup is:
-
-```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1
-```
-
-The script creates or refreshes the environment, initializes the default wiki, installs the plugin and personal marketplace/cache entry, registers `agent-context-substrate@personal` when a usable Codex CLI is available, and runs diagnostics.
-
-The default wiki config stores the portable template `%USERPROFILE%\Documents\LLM Wiki`, not a username-bound absolute path. Effective root precedence is:
-
-1. `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`
-2. `WIKI_PATH`
-3. installed `local_config.json["wiki_root"]`
-4. `%USERPROFILE%\Documents\LLM Wiki`
-
-After setup, restart Codex and trust the `agent-context-substrate` Stop hook in **Codex app -> Settings -> Hooks**. CLI/TUI users can use `/hooks`. Hook trust is separate from Full Access, approval mode, and sandbox settings.
-
-Verify:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe codex-status
 .\.venv\Scripts\agent-context-substrate.exe doctor-codex --fail-on-issues
 .\.venv\Scripts\agent-context-substrate.exe config-codex paths
 ```
 
-Expected integration mode:
+The script prints the selected paths before setup. Generated artifacts use the checkout as `project_root`, which is an artifact root and not a workspace boundary: new installs use `workspace_scope="all"`, so any Codex workspace can finalize on Stop (use `workspace_scope="restricted"` with `allowed_workspace_roots` for an allowlist). The wiki root is the portable default template `%USERPROFILE%\Documents\LLM Wiki` unless `--wiki-root` or `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT` / `WIKI_PATH` overrides it. The bootstrap installs ACS from `-ProjectRoot`, so that path must be an ACS checkout.
 
-```text
-hook_support=supported
-hook_primary=installed
-watcher_fallback=available
-trigger_strategy=hook-enqueue
-```
+Setup also registers the plugin with `codex plugin add agent-context-substrate@personal` when a usable Codex CLI exists (it may show under `Personal` or `Created by you`) and pins a detected direct `codex.exe` as `codex_cli_command`. The default Stop hook is the bundled plugin hook; `--install-user-hook` switches to `~/.codex/hooks.json` and disables the bundled one, so exactly one trigger runs.
 
-`project_root` is the ACS artifact root, not a workspace boundary. New installs use `workspace_scope="all"`. Use `workspace_scope="restricted"` with explicit `allowed_workspace_roots` only when an allowlist is required.
+Installed hooks must still be reviewed and trusted: restart Codex and use **Codex app -> Settings -> Hooks** (CLI /hooks is the alternate path). Hook trust is separate from Full Access, approval mode, and sandbox settings. `doctor-codex` confirms files, registration, and configuration, not runtime hook trust; `doctor-codex --summary-smoke` also exercises the Codex summary CLI, and `codex-status` shows the queue and worker. See the [Windows setup guide](docs/WINDOWS_CODEX_APP_SETUP.md) for path selection, trust review, prerequisites, and recovery.
 
-See [Windows Codex App Setup](./docs/WINDOWS_CODEX_APP_SETUP.md) for trust, smoke-test, diagnosis, and fallback details.
-
-## Claude Code Install
-
-The Claude Code adapter uses the same Stop hook → durable queue → worker flow. Its queue is
-`data/index/claude_jobs.sqlite3`, and it shares the finalize lock with Codex.
+### Claude Code
 
 ```bash
 agent-context-substrate setup-claude --project-root . --yes
+agent-context-substrate claude-status
 ```
 
-Then install the plugin from the bundled local marketplace in `claude`:
+Then install the plugin from the bundled local marketplace inside `claude`. See the [Claude Code setup](docs/CLAUDE_CODE_SETUP.md) for the plugin install commands, desktop-app `settings.json` route, config keys, and recovery commands.
 
-```text
-/plugin marketplace add <ACS_CHECKOUT>/src/agent_context_substrate/assets/claude_plugin
-/plugin install agent-context-substrate@acs-local
-```
-
-Check it with `agent-context-substrate claude-status`. See [Claude Code Setup](./docs/CLAUDE_CODE_SETUP.md) for the desktop-app
-`settings.json` route, config keys, and recovery commands.
-
-## Hermes Install
+### Portable package setup
 
 ```bash
-agent-context-substrate init-wiki --wiki-root '<WIKI_ROOT>'
-
-agent-context-substrate install-plugin \
-  --hermes-home ~/.hermes \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>' \
-  --overwrite
-
-agent-context-substrate install-context-engine \
-  --hermes-agent-root '<HERMES_AGENT_ROOT>' \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>' \
-  --overwrite
-
-agent-context-substrate doctor \
-  --hermes-home ~/.hermes \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>' \
-  --hermes-agent-root '<HERMES_AGENT_ROOT>' \
-  --fail-on-issues
-```
-
-Hermes/standalone finalize remains `packet-only` unless legacy full promotion is explicitly requested.
-
-## Common Commands
-
-```bash
-# Inspect the command surface
+git clone https://github.com/jjuck/agent-context-substrate.git
+cd agent-context-substrate
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
 agent-context-substrate --help
+```
 
-# Finalize one Codex thread
+On Windows, use `.venv\Scripts\python.exe -m pip install -e .` and `.venv\Scripts\agent-context-substrate.exe --help` after creating the venv.
+
+Then follow the [user guide](docs/USER_GUIDE.en.md) for Hermes asset installation and activation, portable Codex setup, or manual capture. Installing the package alone does not activate an agent integration.
+
+## Everyday commands
+
+Replace placeholder paths and IDs before running; `project_root` is the generated-artifact root.
+
+```bash
+# Inspect Codex source and installation status.
+agent-context-substrate codex-status --codex-home '<CODEX_HOME>'
+
+# Capture one Codex thread without MCP.
 agent-context-substrate codex-finalize \
-  --thread-id '<THREAD_ID>' \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>' \
-  --summary-mode auto \
-  --wiki-auto-mode apply-flexible \
-  --wiki-write-judge-mode auto
+  --thread-id '<THREAD_ID>' --codex-home '<CODEX_HOME>' \
+  --project-root '<PROJECT_ROOT>' --wiki-root '<WIKI_ROOT>'
 
-# Read-only retrieval
+# Inspect or recover durable Stop-hook jobs.
+agent-context-substrate codex-jobs list --status dead_letter
+
+# Find where prior work stopped; results include hit IDs for expand-hit.
 agent-context-substrate search-knowledge \
-  --query '<QUERY>' \
-  --mode knowledge \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>'
-
-# Expand a hit
-agent-context-substrate expand-hit \
-  --hit-id '<HIT_ID>' \
-  --project-root '<PROJECT_ROOT>' \
-  --wiki-root '<WIKI_ROOT>'
-
-# Validate the wiki
-WIKI_PATH='<WIKI_ROOT>' agent-context-substrate lint-wiki \
-  --project-root '<PROJECT_ROOT>' \
-  --report-id manual-check \
-  --fail-on-issues
+  --query 'next steps' --mode recovery \
+  --project-root '<PROJECT_ROOT>' --wiki-root '<WIKI_ROOT>'
 ```
 
-Manual `apply-wiki-patch` is dry-run by default. Use `--apply` only after reviewing the proposal; the command still enforces judge metadata and mechanical safety gates.
-
-## Artifacts
-
-Machine-facing artifacts stay under `<PROJECT_ROOT>/data`:
-
-```text
-data/
-  exports/raw/
-  exports/context_packets/
-  exports/evidence/
-  exports/summaries/
-  exports/recovery/
-  atoms/
-  promotions/
-  wiki_decisions/
-  wiki_patches/
-  index/
-    codex_jobs.sqlite3
-    codex_worker_status.json
-```
-
-Wiki writes update the separate resolved vault root. Non-dry-run page, index, log, promotion status, and applied-log changes run inside a recoverable transaction. An interrupted `prepared` transaction is restored before the next apply.
-
-## Lint Policy
-
-Blocking issues protect provenance and graph integrity, including missing provenance, missing index registration, undiscoverable pages, broken links, and malformed internal references.
-
-Language, recommended prose sections, thin content, related-link quality, and registry-only category findings are advisory. Emergent-root mode does not report a new category as a problem.
-
-## Privacy And Safety
-
-- Hermes `state.db`, Codex SQLite/rollouts, and `data/exports` can contain private messages, tool output, and local paths.
-- ACS reads source session stores read-only.
-- The Stop hook persists work before returning; a singleton worker drains the durable queue without blocking the Codex UI.
-- Rollout fingerprint guards and global serialization prevent stale or concurrent wiki writes.
-- Codex workers run with a read-only sandbox, `approval_policy=never`, fast service tier, low reasoning effort, and hooks disabled.
-- LLM-bound payloads are bounded and can redact secrets, email addresses, paths, and code blocks.
-- Never commit credentials, private exports, or generated local artifacts.
-- Review `git status --short` before release.
-
-`codex-watch` is an explicit recovery/backfill tool, not the normal background
-worker. It scans rollout history and can process many old eligible threads, so
-inspect the scope and use a conservative idle window before running it.
+Use `<command> --help` for the current flags. The [user guide](docs/USER_GUIDE.en.md) covers Hermes capture, search expansion, V2 summaries, and review-first wiki changes.
 
 ## Documentation
 
-- [Documentation map](./docs/README.md)
-- [English user guide](./docs/USER_GUIDE.en.md)
-- [Korean user guide](./docs/USER_GUIDE.md)
-- [Windows Codex setup](./docs/WINDOWS_CODEX_APP_SETUP.md)
-- [Claude Code setup](./docs/CLAUDE_CODE_SETUP.md)
-- [Operations guide](./docs/OPERATIONS.md)
-- [Pipeline and architecture](./docs/PIPELINE.md)
-- [Release checklist](./docs/RELEASE_CHECKLIST.md)
-- [Changelog](./CHANGELOG.md)
+| Need | Document |
+| --- | --- |
+| Install, capture, retrieve, and review wiki updates | [English user guide](docs/USER_GUIDE.en.md) / [한국어](docs/USER_GUIDE.md) |
+| Windows Codex setup and hook trust | [English setup](docs/WINDOWS_CODEX_APP_SETUP.md) / [한국어](docs/WINDOWS_CODEX_APP_SETUP.ko.md) |
+| Claude Code setup | [English](docs/CLAUDE_CODE_SETUP.md) / [한국어](docs/CLAUDE_CODE_SETUP.ko.md) |
+| Interactive architecture | [docs/site](docs/site/index.html) |
+| Runtime flow, artifacts, and adapter limits | [Pipeline](docs/PIPELINE.md) |
+| Diagnostics, backups, and recovery | [Operations](docs/OPERATIONS.md) |
+| Reproducible release checks | [Release checklist](docs/RELEASE_CHECKLIST.md) |
+| Version history | [Changelog](CHANGELOG.md) |
 
-## Status
+## Development
 
-ACS is alpha software. The current release line is `0.2.0`. Legacy explicit promotion commands and existing folder-based vaults remain compatible, but the recommended path is typed finalize artifacts plus judge-gated emergent wiki growth.
+In an activated environment:
+
+```bash
+python -m pip install -e '.[dev]'
+python -m pytest -q
+python -m ruff check .
+git diff --check
+```
+
+Report results with the revision and platform tested. Historical test counts or a previous live installation do not verify a new checkout. Live integration smoke checks require explicit session and installation roots; see the release checklist.
+
+## Privacy and limitations
+
+- Session databases, rollouts, exports, and summaries can contain private conversations, tool output, credentials, and local paths. Do not commit them.
+- `.gitignore` excludes the standard generated-artifact locations, not every possible report name or custom output path; review staged files before publishing.
+- Search is local and lexical, not a hosted vector database. LLM summary safety options reduce input exposure but do not guarantee removal of every secret.
+- Codex workers run read-only with `approval_policy=never` and hooks disabled; wiki writes are serialized and guarded by rollout fingerprints and transactions.
+- Hermes, local Codex, and Claude Code are the packaged integrations. Other agents require adapters. Hermes must reload updated plugin/context-engine modules.
+- Hook installation, hook trust, successful execution, and artifact quality are separate checks. Review wiki proposals before applying them.
+
+Licensed under [MIT](LICENSE).

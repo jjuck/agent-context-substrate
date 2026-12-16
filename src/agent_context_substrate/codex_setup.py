@@ -222,6 +222,7 @@ def setup_codex(
         (
             "install-codex-plugin "
             f"--codex-home {codex_home_path} --project-root {project_root_path} --wiki-root {wiki_root_path}"
+            + (" --install-user-hook" if install_user_hook else "")
         ),
         f"codex-status --codex-home {codex_home_path}",
         f"doctor-codex --codex-home {codex_home_path} --project-root {project_root_path} --wiki-root {wiki_root_path}",
@@ -388,7 +389,14 @@ def doctor_codex(
         wiki_root=wiki_root_path,
         codex_home=codex_home_path,
     )
-    checks["codex_user_hook_installed"] = STATUS_OK if _hooks_json_has_acs_stop_hook(codex_home_path / "hooks.json") else STATUS_WARN
+    bundled_hook_installed = (
+        (plugin_dir / "hooks" / "codex_stop_finalize.py").is_file()
+        and _hooks_json_has_acs_stop_hook(plugin_dir / "hooks" / "hooks.json", bundled=True)
+    )
+    checks["codex_user_hook_installed"] = (
+        STATUS_OK if _hooks_json_has_acs_stop_hook(codex_home_path / "hooks.json")
+        else "not-required" if bundled_hook_installed else STATUS_WARN
+    )
     checks["hook_support"] = STATUS_OK if codex_hook_support_status(codex_home=codex_home_path) == "supported" else STATUS_WARN
     checks["hook_primary_installed"] = (
         STATUS_OK if codex_installed_hook_status(codex_home=codex_home_path) == "installed" else STATUS_MISSING
@@ -530,13 +538,12 @@ def diagnose_codex(
     ]
     actions = _diagnostic_actions(report)
     if fix and not report.ok:
-        preserve_user_hook_fallback = _hooks_json_has_acs_stop_hook(codex_home_path / "hooks.json")
         setup_codex(
             codex_home=codex_home_path,
             project_root=project_root_path,
             wiki_root=wiki_root,
             personal_marketplace_root=personal_marketplace_root,
-            install_user_hook=preserve_user_hook_fallback,
+            install_user_hook=False,
             install_marketplace=True,
             overwrite=True,
         )
@@ -962,14 +969,15 @@ def _codex_service_tier_value(config_path: Path) -> str | None:
     return str(value).strip().lower() if value is not None else None
 
 
-def _hooks_json_has_acs_stop_hook(hooks_path: Path) -> bool:
+def _hooks_json_has_acs_stop_hook(hooks_path: Path, *, bundled: bool = False) -> bool:
     if not hooks_path.exists():
         return False
     try:
         payload = json.loads(hooks_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError:
         return False
-    stop_groups = payload.get("hooks", {}).get("Stop", []) if isinstance(payload, dict) else []
+    hooks = payload.get("hooks", {}) if isinstance(payload, dict) else {}
+    stop_groups = hooks.get("Stop", []) if isinstance(hooks, dict) else []
     if not isinstance(stop_groups, list):
         return False
     for group in stop_groups:
@@ -982,7 +990,9 @@ def _hooks_json_has_acs_stop_hook(hooks_path: Path) -> bool:
             if not isinstance(handler, dict):
                 continue
             command_text = f"{handler.get('command', '')} {handler.get('commandWindows', '')}"
-            if CODEX_PLUGIN_NAME in command_text and "codex_stop_finalize.py" in command_text:
+            if "codex_stop_finalize.py" in command_text and (
+                CODEX_PLUGIN_NAME in command_text or (bundled and "PLUGIN_ROOT" in command_text)
+            ):
                 return True
     return False
 
@@ -1126,6 +1136,8 @@ def _diagnostic_actions(report: CodexDoctorReport) -> list[str]:
         actions.append("run doctor-codex --summary-smoke after fixing Codex CLI auth/path/config")
     if checks.get("codex_config_service_tier") == STATUS_WARN:
         actions.append('remove service_tier = "default" from ~/.codex/config.toml or change it to a supported value such as "fast" or "flex"')
+    if checks.get("codex_user_hook_installed") == STATUS_WARN:
+        actions.append("run setup-codex to restore the bundled Stop hook, or use --install-user-hook for user-hook mode")
     if checks.get("codex_state_sqlite_exists") == STATUS_WARN:
         actions.append("start Codex once so %USERPROFILE%\\.codex\\state_5.sqlite exists")
     if checks.get("codex_rollout_jsonl_exists") == STATUS_WARN:

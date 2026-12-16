@@ -127,7 +127,7 @@ def run_codex_stop_finalize_hook(
         config=config,
     )
     if not decision.should_finalize:
-        _append_hook_event(config, payload=payload, status="skipped", detail=decision.skip_reason)
+        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="skipped", detail=decision.skip_reason)
         if decision.skip_reason in {
             "missing or invalid local_config.json",
             "missing project_root or wiki_root",
@@ -142,6 +142,7 @@ def run_codex_stop_finalize_hook(
             job = _enqueue_codex_stop_job(config=config, payload=payload, decision=decision)
             _append_hook_event(
                 config,
+                plugin_root=plugin_root_path,
                 payload=payload,
                 status="enqueued",
                 detail=f"durable Codex finalize job queued; job_id={job.id}",
@@ -153,12 +154,12 @@ def run_codex_stop_finalize_hook(
             )
         except Exception as exc:
             message = f"ACS Codex enqueue hook failed: {exc}"
-            _append_hook_event(config, payload=payload, status="failed", detail=message)
+            _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
             return _non_blocking_failure(message)
         return {"continue": True}
     if trigger_strategy != "hook-primary":
         message = f"ACS Codex hook has unsupported trigger_strategy={trigger_strategy!r}"
-        _append_hook_event(config, payload=payload, status="failed", detail=message)
+        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
         return _non_blocking_failure(message)
 
     try:
@@ -177,18 +178,19 @@ def run_codex_stop_finalize_hook(
             )
     except Exception as exc:
         message = f"ACS Codex finalize hook failed: {exc}"
-        _append_hook_event(config, payload=payload, status="failed", detail=message)
+        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
         return _non_blocking_failure(message)
 
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
         message = f"ACS Codex finalize hook failed: {detail}"
-        _append_hook_event(config, payload=payload, status="failed", detail=message)
+        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
         return _non_blocking_failure(message)
     _mark_watcher_state_processed(decision)
     wiki_root_resolution = resolve_codex_wiki_root(config)
     _append_hook_event(
         config,
+        plugin_root=plugin_root_path,
         payload=payload,
         status="finalized",
         detail=f"codex-finalize completed; wiki_root_source={wiki_root_resolution.source}",
@@ -308,6 +310,7 @@ def _append_hook_event(
     payload: dict[str, Any],
     status: str,
     detail: str,
+    plugin_root: Path | None = None,
 ) -> None:
     try:
         project_root_value = config.get("project_root")
@@ -332,7 +335,12 @@ def _append_hook_event(
             "wiki_root": wiki_root_resolution.raw_value,
             "wiki_root_source": wiki_root_resolution.source,
             "wiki_root_effective": str(wiki_root_resolution.path or ""),
+            "launcher_python": sys.executable,
         }
+        if plugin_root is not None:
+            # Launch diagnostics: which installed plugin copy actually ran.
+            record["plugin_root"] = str(plugin_root)
+            record["script_path"] = str(plugin_root / "hooks" / "codex_stop_finalize.py")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")

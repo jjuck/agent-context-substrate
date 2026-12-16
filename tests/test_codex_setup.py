@@ -4,6 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from agent_context_substrate.codex_setup import (
     _resolved_codex_plugin_cache_dir,
     codex_config_paths,
@@ -14,9 +16,17 @@ from agent_context_substrate.codex_setup import (
     resolve_codex_wiki_root,
     read_codex_local_config,
     setup_codex,
+    setup_codex_wizard,
     update_codex_local_config,
 )
 from agent_context_substrate.codex_jobs import CodexJobQueue, default_codex_jobs_path
+
+
+@pytest.fixture
+def no_machine_codex_cli(tmp_path: Path, monkeypatch) -> None:
+    """Keep setup/doctor from discovering (and invoking) a Codex CLI installed on this machine."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("PATH", "")
 
 
 def test_resolved_codex_plugin_cache_dir_uses_registered_manifest_version(tmp_path: Path) -> None:
@@ -54,6 +64,7 @@ def test_setup_codex_installs_default_windows_codex_integration(tmp_path: Path) 
     assert (wiki_root / "_system" / "config.yaml").is_file()
     assert (plugin_dir / "local_config.json").is_file()
     assert not (codex_home / "hooks.json").exists()
+    assert json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["Stop"]
     assert (marketplace_root / ".agents" / "plugins" / "marketplace.json").is_file()
     local_config = read_codex_local_config(plugin_dir)
     assert Path(local_config["project_root"]) == project_root
@@ -67,7 +78,7 @@ def test_setup_codex_installs_default_windows_codex_integration(tmp_path: Path) 
     assert local_config["allowed_workspace_roots"] == []
     assert result.doctor_report is not None
     assert result.doctor_report.checks["codex_plugin_installed"] == "ok"
-    assert result.doctor_report.checks["codex_user_hook_installed"] == "warn"
+    assert result.doctor_report.checks["codex_user_hook_installed"] == "not-required"
     assert result.doctor_report.checks["hook_primary_installed"] == "ok"
     setup_text = "\n".join([*result.messages, *result.actions])
     assert "Codex app -> Settings -> Hooks" in setup_text
@@ -211,25 +222,7 @@ def test_default_codex_local_config_does_not_persist_env_wiki_root(tmp_path: Pat
     )
 
 
-def test_setup_codex_user_hook_fallback_is_explicit_opt_in(tmp_path: Path) -> None:
-    codex_home = tmp_path / "codex-home"
-    project_root = tmp_path / "project"
-    wiki_root = tmp_path / "wiki"
-    (project_root / "src" / "agent_context_substrate").mkdir(parents=True)
 
-    result = setup_codex(
-        codex_home=codex_home,
-        project_root=project_root,
-        wiki_root=wiki_root,
-        personal_marketplace_root=tmp_path / "marketplace",
-        install_user_hook=True,
-        overwrite=True,
-    )
-
-    assert result.ok is True
-    assert (codex_home / "hooks.json").is_file()
-    assert result.doctor_report is not None
-    assert result.doctor_report.checks["codex_user_hook_installed"] == "ok"
 
 
 def test_setup_codex_dry_run_does_not_write_paths(tmp_path: Path) -> None:
@@ -318,6 +311,7 @@ def test_doctor_codex_warns_about_recent_workspace_guard_skips(tmp_path: Path) -
     assert "allowed_workspace_roots" in "\n".join(report.messages)
 
 
+@pytest.mark.usefixtures("no_machine_codex_cli")
 def test_diagnose_codex_fix_recreates_safe_missing_codex_files(tmp_path: Path) -> None:
     codex_home = tmp_path / "codex-home"
     project_root = tmp_path / "project"
@@ -339,7 +333,79 @@ def test_diagnose_codex_fix_recreates_safe_missing_codex_files(tmp_path: Path) -
     actions = "\n".join(report.actions)
     assert "Codex app -> Settings -> Hooks" in actions
     assert "CLI /hooks" in actions
+    assert not any(issue.startswith("codex_user_hook_installed=") for issue in report.issues)
     assert "--dangerously-bypass-hook-trust" not in "\n".join(report.actions)
+
+
+@pytest.mark.usefixtures("no_machine_codex_cli")
+def test_setup_codex_user_hook_requires_explicit_opt_in(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    result = setup_codex(
+        codex_home=codex_home,
+        project_root=tmp_path / "project",
+        wiki_root=tmp_path / "wiki",
+        install_marketplace=False,
+        install_user_hook=True,
+    )
+
+    assert result.ok is True
+    assert (codex_home / "hooks.json").is_file()
+    plugin_dir = codex_home / "plugins" / "agent-context-substrate"
+    assert json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8")) == {"hooks": {}}
+    assert result.doctor_report.checks["codex_user_hook_installed"] == "ok"
+    assert "--install-user-hook" in "\n".join(result.actions)
+
+
+@pytest.mark.parametrize("repair", ["setup", "wizard", "diagnose"])
+@pytest.mark.usefixtures("no_machine_codex_cli")
+def test_setup_entry_points_restore_bundled_hook_and_preserve_other_hooks(tmp_path: Path, repair: str) -> None:
+    codex_home = tmp_path / "codex"
+    paths = dict(
+        codex_home=codex_home,
+        project_root=tmp_path / "project",
+        wiki_root=tmp_path / "wiki",
+        personal_marketplace_root=tmp_path / "marketplace",
+    )
+    setup_codex(**paths, install_user_hook=True)
+    hooks_path = codex_home / "hooks.json"
+    hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+    other = {"hooks": [{"type": "command", "command": "echo other"}]}
+    hooks["hooks"]["Stop"].append(other)
+    hooks["hooks"]["SessionStart"] = [other]
+    hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
+    plugin_dir = codex_home / "plugins" / "agent-context-substrate"
+
+    if repair == "wizard":
+        result = setup_codex_wizard(**paths, assume_yes=True)
+    elif repair == "diagnose":
+        (plugin_dir / "local_config.json").unlink()
+        result = diagnose_codex(**paths, fix=True)
+    else:
+        result = setup_codex(**paths)
+
+    assert result.ok is True
+    assert json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"] == {
+        "Stop": [other], "SessionStart": [other],
+    }
+    assert json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["Stop"]
+    assert result.doctor_report.checks["codex_user_hook_installed"] == "not-required"
+    assert "settings -> hooks" in "\n".join(result.actions).lower()
+
+
+@pytest.mark.parametrize("broken_bundle", ["empty", "missing-script"])
+def test_doctor_warns_when_neither_user_nor_bundled_hook_is_available(tmp_path: Path, broken_bundle: str) -> None:
+    paths = dict(codex_home=tmp_path / "codex", project_root=tmp_path / "project", wiki_root=tmp_path / "wiki")
+    setup_codex(**paths, install_marketplace=False)
+    hooks_dir = paths["codex_home"] / "plugins" / "agent-context-substrate" / "hooks"
+    if broken_bundle == "empty":
+        (hooks_dir / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    else:
+        (hooks_dir / "codex_stop_finalize.py").unlink()
+
+    report = diagnose_codex(**paths)
+
+    assert "codex_user_hook_installed=warn" in report.issues
+    assert any("restore the bundled Stop hook" in action for action in report.actions)
 
 
 def test_codex_config_paths_and_updates_local_config(tmp_path: Path) -> None:

@@ -11,6 +11,13 @@ from agent_context_substrate.codex_jobs import CodexJobQueue, default_codex_jobs
 from agent_context_substrate.process_lock import LockTimeoutError
 
 
+@pytest.fixture
+def no_machine_codex_cli(tmp_path: Path, monkeypatch) -> None:
+    """Keep setup/doctor from discovering (and invoking) a Codex CLI installed on this machine."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("PATH", "")
+
+
 class _FakeTextStream:
     def __init__(self) -> None:
         self.calls: list[dict[str, str]] = []
@@ -31,13 +38,39 @@ def test_cli_configures_text_stdio_for_utf8(monkeypatch) -> None:
     assert stderr.calls == [{"encoding": "utf-8", "errors": "replace"}]
 
 
+@pytest.mark.usefixtures("no_machine_codex_cli")
+@pytest.mark.parametrize("hook_args, user_hook", [([], False), (["--no-user-hook"], False), (["--install-user-hook"], True)])
+def test_setup_codex_cli_selects_hook_mode(tmp_path: Path, capsys, hook_args: list[str], user_hook: bool) -> None:
+    codex_home = tmp_path / "codex"
+    exit_code = cli.main([
+        "setup-codex", "--codex-home", str(codex_home),
+        "--project-root", str(tmp_path / "project"), "--wiki-root", str(tmp_path / "wiki"),
+        "--no-marketplace", "--json", *hook_args,
+    ])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert (codex_home / "hooks.json").exists() is user_hook
+    bundled_hooks = codex_home / "plugins" / "agent-context-substrate" / "hooks" / "hooks.json"
+    assert bool(json.loads(bundled_hooks.read_text(encoding="utf-8"))["hooks"].get("Stop")) is not user_hook
+    assert payload["doctor_report"]["checks"]["codex_user_hook_installed"] == ("ok" if user_hook else "not-required")
+
+
+def test_setup_codex_cli_rejects_conflicting_hook_options() -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser().parse_args([
+            "setup-codex", "--project-root", "C:/project", "--install-user-hook", "--no-user-hook",
+        ])
+    assert error.value.code == 2
+
+
 def test_codex_commands_are_registered() -> None:
     parser = cli.build_parser()
 
     assert parser.parse_args(["setup-codex", "--project-root", "C:/project"]).command == "setup-codex"
     assert parser.parse_args(
-        ["setup-codex", "--project-root", "C:/project", "--user-hook-fallback"]
-    ).user_hook_fallback is True
+        ["setup-codex", "--project-root", "C:/project", "--install-user-hook"]
+    ).install_user_hook is True
     assert parser.parse_args(["setup-codex-wizard", "--project-root", "C:/project", "--yes"]).command == "setup-codex-wizard"
     doctor_args = parser.parse_args(["doctor-codex", "--project-root", "C:/project", "--summary-smoke"])
     assert doctor_args.command == "doctor-codex"

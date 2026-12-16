@@ -1,284 +1,215 @@
-# Agent Context Substrate Pipeline
+# Agent Context Substrate 파이프라인 / Runtime architecture
 
-이 문서는 ACS의 현재 런타임 아키텍처와 불변 조건을 설명하는 canonical reference입니다. 설치 절차는 `WINDOWS_CODEX_APP_SETUP*.md`, 사용자 명령은 `USER_GUIDE*.md`, 장애 대응은 `OPERATIONS.md`를 참고하세요.
+이 문서는 소스 스냅샷 `ea83152`의 실행 경로, 기본값, 산출물과 provenance를 설명합니다. 설계 목표와 현재 구현을 구분하며 라이브 설치나 테스트 성공을 보증하지 않습니다. 사용 절차는 [한국어 가이드](USER_GUIDE.md)와 [English guide](USER_GUIDE.en.md)를 참고하세요.
 
-## 1. Architecture At A Glance
+## 1. 아키텍처와 게시 다이어그램
 
-```text
-Hermes state.db -----------------------------------------------+
-                                                               |
-Codex Stop event                                               |
-  -> durable SQLite job                                        |
-  -> singleton drain worker                                    |
-  -> fingerprint guard + global lock                           |
-  -> state_5.sqlite + rollout JSONL ----------------------------+
-                                                               |
-                                                        source adapters
-                                                               |
-                                                        typed SessionBundle
-                              |
-                  build_finalize_artifacts(...)
-                     /                    \
-        ContextPacket V1              optional Summary V2
-                                             |
-                                atoms -> promotion candidates
-                                             |
-                                      WikiPageIntent
-                                             |
-                                   placement + patch plan
-                                             |
-                                      write-judge LLM
-                                             |
-                                  WikiApplyTransaction
-                                             |
-                           page + index/MOC + log + status
-                                             |
-                              lint + recovery + session ledger
-```
-
-핵심 경계는 `SessionBundle`입니다. Hermes와 Codex adapter는 원본 형식의 차이를 이 경계에서 끝내고, packet 및 summary artifact 생성은 공통 application service를 사용합니다.
-
-## 2. Runtime Modes
-
-### 2.1 Hermes And Standalone
-
-`run_session_finalize_pipeline(...)`의 기본 promotion mode는 `packet-only`입니다.
+기본 경로는 heuristic 요약으로 세션을 복구 가능한 packet으로 만드는 것입니다. 생성 데이터는 artifact project root의 `data/`에 저장합니다. 기본 finalize는 human-facing wiki page를 만들지 않습니다.
 
 ```text
-raw export
-  -> ContextPacket JSON/Markdown
-  -> lint report
-  -> RecoveryBrief
-  -> SessionLedger
+Hermes state.db -> SessionStore -> SessionBundle ─┐
+                                               ├-> heuristic MicroSummary / UnitSummary
+Codex SQLite + rollout JSONL -> SessionBundle ───┤   -> ContextPacket JSON / Markdown
+Claude Code transcript JSONL -> SessionBundle ───┘
+                                                   -> wiki + artifact graph lint
+                                                   -> ledger -> RecoveryBrief + quality_gate
+
+Hermes / core opt-in V2:
+SessionBundle -> evidence -> summarizer backend -> lint / fallback
+             -> V2 micro / unit summaries -> optional judge report
+             -> structured atoms -> claim-based promotion candidates
+             -> wiki patch proposal -> dry-run -> explicit --apply
+
+Codex / Claude Code Stop hook -> durable SQLite queue -> singleton worker -> finalize
+  (Codex defaults add: codex-cli summary -> atoms -> flexible wiki patch
+   -> write judge -> guarded transaction or review artifact)
+
+Request time: knowledge / recovery / graph search -> expand-hit -> provenance
 ```
 
-`summary_mode`를 지정하면 evidence-backed V2 summary가 추가됩니다. legacy `promotion_mode=full`만 기존 `queries/`, `concepts/`, `plans/`, `architectures/` 페이지를 만듭니다.
+현재 기본 builders는 세션마다 micro 1개와 unit 1개를 만듭니다. 여러 micro/unit을 지원하는 모델이 있다고 해서 자동으로 계층형 분할을 수행하는 것은 아닙니다.
 
-### 2.2 Codex Stop Finalize
+[게시 아키텍처 다이어그램](https://jjuck.github.io/agent-context-substrate/site/)은 `ea83152` 기준의 설명용 스냅샷입니다. 실제 게시 파일은 `docs/site/index.html`, 미리보기는 `docs/site/preview.png`, Pages root의 `docs/index.html`은 `site/` redirect입니다. README의 다이어그램 링크도 같은 Pages URL을 사용합니다. 정적 사이트는 ACS 실행 데이터나 wiki의 저장소가 아니며 CLI/소스가 동작과 기본값의 근거입니다.
 
-새 Codex 설치 기본값:
+## 2. 모듈 경계
 
-```text
-trigger_strategy=hook-enqueue
-summary_mode=auto
-wiki_auto_mode=apply-flexible
-wiki_write_judge_mode=auto
-wiki_auto_min_score=0.85
-workspace_scope=all
-```
-
-Stop hook은 현재 thread의 rollout fingerprint와 config digest를 SQLite queue에 commit하고 opportunistic singleton worker를 시작한 뒤 빠르게 반환합니다. Worker가 Codex CLI summary와 promotion 후보를 만든 뒤 write judge가 wiki 반영 여부와 정확한 candidate ID 집합을 결정하게 합니다. 선택되지 않은 candidate는 `pending` 상태를 유지합니다.
-
-Judge 실패, 낮은 점수, 빈 선택 집합, unsafe target, stale page hash는 vault write로 이어지지 않습니다. proposal, decision, lint, ledger artifact는 사후 분석을 위해 남습니다.
-
-### 2.3 Hook Queue, Worker, And Watcher
-
-Codex integration의 기본은 `hook-enqueue`이고, watcher는 명시적인 history recovery/backfill 경로입니다.
-
-- 설치 hook script는 import path와 stdin payload만 준비하는 얇은 bootstrap입니다.
-- workspace 정책, wiki-root resolution, job snapshot, event log는 core `codex_hook.py`가 소유합니다.
-- Hook은 새 Stop event만 `data/index/codex_jobs.sqlite3`에 durable enqueue하고 full finalize 완료를 기다리지 않습니다.
-- Queue는 thread별 latest-wins coalescing, transactional lease, retry backoff, dead-letter 상태를 가집니다.
-- Opportunistic worker는 singleton drain loop로 실행되며 queue가 비면 종료합니다. Worker crash 뒤에는 expired lease를 다음 worker가 reclaim합니다.
-- Finalize/wiki global process lock은 hook worker, manual finalize, watcher가 동시에 mutation boundary에 진입하지 못하게 합니다.
-- Finalize lock 경합은 attempt budget을 소모하지 않는 deferred retry이며, `worker_lock_contention_retry_seconds`가 재시도 간격을 제어합니다.
-- Session ledger read-modify-write는 전용 process lock과 atomic replace를 사용합니다. Codex와 Hermes의 wiki mutation은 project-local lock에 더해 wiki-root 기반 shared vault lock을 사용해 adapter와 project 경계를 넘어 직렬화됩니다.
-- Captured rollout fingerprint를 처리 전과 wiki write 직전에 재검증합니다. 변경된 generation은 stale apply를 하지 않고 최신 generation을 enqueue합니다.
-- plugin hook이 신뢰되지 않았거나 Stop event를 놓친 경우 `codex-watch`가 같은 finalize pipeline을 명시적으로 실행할 수 있습니다. Watcher는 rollout history를 scan하므로 자동 worker나 migration backfill로 사용하지 않습니다.
-- plugin hook과 user-level `hooks.json` fallback을 기본으로 동시에 켜지 않습니다.
-
-## 3. Domain Boundaries
-
-| Boundary | Main modules | Responsibility |
+| 경계 | 소스 | 책임 |
 | --- | --- | --- |
-| Source adapters | `session_store.py`, `raw_extract.py`, `codex_source.py` | 원본 session을 읽기 전용으로 읽고 `SessionBundle` 생성 |
-| Finalize application service | `finalize_artifacts.py` | source-neutral packet, title/goal, optional V2 summary 생성 |
-| LLM execution | `llm_runtime.py`, `codex_cli.py`, `codex_exec.py` | input safety, CLI discovery, isolated execution, strict JSON/JSONL parsing |
-| Summary domain | `evidence.py`, `summarizer_backends.py`, `summary_pipeline.py`, `summary_lint.py` | evidence bundle, backend fallback, schema/lint 검증 |
-| Knowledge intent | `atoms.py`, `wiki_intent.py`, `promotions.py` | claim을 promotion candidate와 soft page intent로 변환 |
-| Wiki planning | `wiki_config.py`, `wiki_placement.py`, `wiki_patches.py` | placement policy, target grouping, managed/flexible patch 계획 |
-| Write decision | `wiki_write_judge.py` | semantic apply/propose/review/skip 판단과 candidate selection |
-| Write transaction | `wiki_apply_transaction.py`, `artifact_pipeline.py`, `wiki_registration.py` | page와 bookkeeping artifact의 원자적 적용 및 복구 |
-| Quality and retrieval | `lint.py`, `semantic_lint.py`, `retrieval*.py`, `topic_map.py` | graph integrity, advisory quality, read-only search/expand |
-| Durable jobs and locks | `codex_jobs.py`, `process_lock.py` | SQLite enqueue/lease/retry/dead-letter와 process 간 serialization |
-| Orchestration | `integration.py`, `codex_integration.py`, `codex_hook.py` | host policy, ledger, recovery, hook/worker/watch entry points |
+| Hermes 입력 | [`session_store.py`](../src/agent_context_substrate/session_store.py), [`raw_extract.py`](../src/agent_context_substrate/raw_extract.py) | DB 조회, raw JSON export, typed bundle 변환 |
+| Codex 입력 | [`codex_source.py`](../src/agent_context_substrate/codex_source.py) | read-only SQLite discovery, rollout 필터링과 bundle 변환 |
+| Claude Code 입력 | Claude adapter 모듈과 plugin Stop hook ([설치](CLAUDE_CODE_SETUP.ko.md)) | hook의 `transcript_path` JSONL을 bundle로 변환, 별도 durable queue |
+| 공통 모델 | [`session_bundle.py`](../src/agent_context_substrate/session_bundle.py), [`models.py`](../src/agent_context_substrate/models.py) | typed 세션 경계, artifact serialization, raw pointers |
+| 기본 packet | [`packet_builder.py`](../src/agent_context_substrate/packet_builder.py), [`summarizer.py`](../src/agent_context_substrate/summarizer.py), [`context_packet.py`](../src/agent_context_substrate/context_packet.py) | heuristic 추출, packet 구성/export |
+| V2 | [`summary_pipeline.py`](../src/agent_context_substrate/summary_pipeline.py), [`evidence.py`](../src/agent_context_substrate/evidence.py), [`summarizer_backends.py`](../src/agent_context_substrate/summarizer_backends.py) | evidence, backend, cache, invariant 검사와 export |
+| LLM 연결 | [`agent_llm_router.py`](../src/agent_context_substrate/agent_llm_router.py) | host router/Hermes auxiliary client 연결; provider SDK를 core에서 요구하지 않음 |
+| 검토와 쓰기 | [`artifact_pipeline.py`](../src/agent_context_substrate/artifact_pipeline.py), [`atoms.py`](../src/agent_context_substrate/atoms.py), [`promotions.py`](../src/agent_context_substrate/promotions.py), [`wiki_patches.py`](../src/agent_context_substrate/wiki_patches.py) | atoms, 후보, proposal, 제한된 apply와 기록 |
+| finalize | [`integration.py`](../src/agent_context_substrate/integration.py), [`codex_integration.py`](../src/agent_context_substrate/codex_integration.py) | host별 orchestration; 기능 범위는 서로 다름 |
+| 복구/기록 | [`recovery.py`](../src/agent_context_substrate/recovery.py), [`ledger.py`](../src/agent_context_substrate/ledger.py) | compact brief, 품질 이슈, completed/failed 기록 |
+| 검색 | [`retrieval.py`](../src/agent_context_substrate/retrieval.py), `retrieval_*.py`, [`topic_map.py`](../src/agent_context_substrate/topic_map.py) | lexical ranking, source loading, hit ID/확장, graph |
+| 검사 | [`lint.py`](../src/agent_context_substrate/lint.py), [`summary_lint.py`](../src/agent_context_substrate/summary_lint.py), [`semantic_lint.py`](../src/agent_context_substrate/semantic_lint.py), [`summary_judge.py`](../src/agent_context_substrate/summary_judge.py) | wiki/artifact lint, V2 acceptance, promotion consistency, 선택적 평가 |
 
-모듈 간 순환 의존은 허용하지 않습니다. 새 adapter는 source 경계에서 `SessionBundle`을 만들고 공통 finalize service를 호출해야 합니다.
+## 3. Hermes, Codex, Claude Code finalize
 
-## 4. Wiki Model
+| 항목 | Hermes | Codex |
+| --- | --- | --- |
+| 진입점 | user plugin `on_session_finalize`, `run_session_finalize_pipeline(...)` | Stop hook → durable queue(`hook-enqueue`) → singleton `codex-worker`; 수동 `codex-finalize`; `codex-watch`는 복구/backfill |
+| 기본 산출물 | raw, heuristic packet, lint, recovery, ledger | 동일한 종류에 더해 `summary_mode=auto`(격리된 `codex exec`, heuristic fallback) V2 summary, atoms, flexible wiki proposal과 judge decision |
+| wiki promotion | `packet-only` 기본; 명시적 `full` 지원 | 새 설치 기본 `wiki_auto_mode=apply-flexible`; judge가 승인하고 mechanical gate를 통과할 때만 쓰기, 아니면 review artifact |
+| V2 | 기본 미생성; `summary_mode` 지정 시 생성 | `summary_mode=auto`/`codex-cli`/heuristic |
+| Summary Judge | `off` 기본; V2와 함께 `hybrid` opt-in | 별도의 wiki write judge(`wiki_write_judge_mode=auto`)가 candidate ID를 선택 |
+| 중복 처리 | completed artifact 존재와 promotion/summary/judge mode 일치 시 재사용 | queue는 thread별 latest-wins; worker가 처리 전과 wiki 쓰기 전 rollout fingerprint 확인; watcher는 rollout fingerprint 사용 |
+| 실패 처리 | failed ledger, 기본 retry budget 3; 예외 전파 | queue backoff `retry` → `dead_letter`(`codex-jobs list/retry`); lock 경합은 attempt를 소비하지 않고 defer; hook 오류는 대화 종료를 막지 않음 |
 
-### 4.1 Emergent Root Placement
+Claude Code는 Codex와 같은 enqueue/worker 모델을 `data/index/claude_jobs.sqlite3`와 `claude-*` 명령으로 제공하며 Codex와 finalize lock을 공유합니다.
 
-새 vault의 기본 config는 최소 정책만 가집니다.
+두 finalize 경로는 기본 artifact paths를 ledger에 기록한 뒤 recovery를 만들고 recovery path를 포함해 다시 기록합니다. `completed`는 lint 이슈가 없거나 recovery 품질이 좋다는 뜻이 아닙니다. 실패 시 partial artifact가 남을 수 있습니다.
 
-```yaml
-wiki:
-  default_language: ko
-  supported_languages: [ko, en]
-  filename_language: ko
-  template_language: ko
-  source_language_preserve: true
-  placement_policy: emergent-root
+### Hermes control gates
+
+[`user_plugin/config.py`](../src/agent_context_substrate/assets/user_plugin/agent_context_substrate/config.py)와 [`runtime.py`](../src/agent_context_substrate/assets/user_plugin/agent_context_substrate/runtime.py)의 기본 정책:
+
+- `AGENT_CONTEXT_SUBSTRATE_AUTO_FINALIZE=true`: 자동 finalize 활성화. session ID가 없으면 무시합니다.
+- `AGENT_CONTEXT_SUBSTRATE_MIN_MESSAGE_COUNT=3`: 최소 메시지 수.
+- `AGENT_CONTEXT_SUBSTRATE_ALLOWED_SOURCES=telegram,cli`: raw bundle source 허용 목록.
+- `AGENT_CONTEXT_SUBSTRATE_SKIP_TITLE_PATTERNS`: 기본 빈 목록; regex로 제목 제외.
+- `AGENT_CONTEXT_SUBSTRATE_GATEWAY_POLICY=trigger-only`: gateway는 세션 경계 trigger라는 설정입니다. hook platform과 raw source는 다르며 실제 eligibility는 source/message/title 검사로 결정합니다.
+- `AGENT_CONTEXT_SUBSTRATE_PROMOTION_MODE=packet-only`, `AGENT_CONTEXT_SUBSTRATE_SUMMARY_MODE` 빈 값, `AGENT_CONTEXT_SUBSTRATE_SUMMARY_CACHE=false`, `AGENT_CONTEXT_SUBSTRATE_SUMMARY_JUDGE_MODE=off`.
+
+자동 hook policy와 직접 Python finalize API는 별개입니다. `run_session_finalize_pipeline(...)` 자체가 hook eligibility 검사를 대신하지 않습니다.
+
+### Codex control gates와 한계
+
+[`codex_hook.py`](../src/agent_context_substrate/codex_hook.py)는 `Stop`, `session_id`, 유효한 plugin `local_config.json`, `project_root`와 `wiki_root`를 요구합니다. `project_root`는 artifact root이며 workspace 경계가 아닙니다. 기본 `workspace_scope=all`은 모든 `cwd`를 허용하고, `workspace_scope=restricted`는 `allowed_workspace_roots` 밖의 `cwd`를 건너뜁니다. 설치와 hook trust는 host의 별도 조건입니다(**Codex app -> Settings -> Hooks**가 우선, CLI /hooks는 대체). Stop trigger는 하나만 활성입니다. 기본은 bundled plugin hook이고 `--install-user-hook`은 `~/.codex/hooks.json`으로 전환하며 bundled hook을 끕니다. `codex-status`의 hook 파일 확인만으로 실제 Stop 실행을 검증할 수 없습니다.
+
+`hook-enqueue`에서 hook은 rollout fingerprint와 config digest를 `data/index/codex_jobs.sqlite3`에 commit하고 singleton worker를 시작한 뒤 반환합니다. Worker는 newest runnable job을 lease하고 global finalize/wiki lock 아래에서 pipeline을 실행하며, wiki 쓰기 직전 fingerprint가 바뀌었으면 stale apply 대신 최신 generation을 다시 enqueue합니다. 실패는 backoff `retry`, 소진되면 `dead_letter`이며 설치는 과거 rollout을 backfill하지 않습니다. Worker는 read-only sandbox, `approval_policy=never`, hook 비활성 상태의 `codex exec`를 사용합니다. 오류/timeout도 hook은 `continue: true`로 반환합니다.
+
+Watcher 기본값은 interval 15초, idle 90초입니다. `rollout_path`, `mtime_ns`, `size` fingerprint가 바뀌고 idle 조건을 만족하면 처리합니다. idle은 세션 종료의 증거가 아닙니다. watcher는 queue worker가 아니라 명시적 복구/backfill 도구이며 Hermes의 source/message/title eligibility gate도 없습니다. 직접 `codex-finalize`도 hook gate를 거치지 않습니다. fallback 범위는 선택한 Codex home의 discovery 결과입니다.
+
+Codex 통합은 local session source와 non-MCP skill/hook입니다. Codex host LLM router, Hermes context-engine preload/compression 또는 request-time tool 등록을 이 adapter가 제공한다고 해석하면 안 됩니다.
+
+## 4. 기본 heuristic과 opt-in V2
+
+`build-context-packet`에서 `--summary-mode`를 생략하면 기존 heuristic `MicroSummary`, `UnitSummary`, `ContextPacket`만 만듭니다. `--summary-mode heuristic`은 V2 evidence/summary artifact를 추가 export하는 명시적 opt-in입니다. V2가 기존 packet을 대체하지는 않습니다.
+
+| V2 mode | 실제 사용 조건 |
+| --- | --- |
+| `heuristic` | standalone CLI/core API에서 가능; 외부 LLM 호출 없음 |
+| `custom-command` | `--summarizer-command` 필요; JSON stdin → strict JSON stdout, shell 없는 subprocess |
+| `agent-llm` | injected host Agent LLM router 필요 |
+| `hybrid` | heuristic evidence와 host Agent LLM router 사용 |
+
+standalone CLI handler는 `agent-llm`/`hybrid`를 거절합니다. parser choices에 나타나는 것만으로 독립 CLI에서 실행 가능하다는 뜻은 아닙니다. Hermes plugin은 host/auxiliary router 연결을 시도합니다. model/budget은 routing hint이며 별도 provider 설정이나 키를 core에서 강제하지 않습니다.
+
+V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`를 구분합니다. decisions/claims/action items에는 evidence-backed text를 사용합니다. metadata에는 mode, schema/prompt version, input hash, confidence와 fallback 정보를 기록합니다. backend의 parse/repair/lint/fallback 이후에도 `summary_pipeline.py`가 session ID, evidence와 micro/unit references를 검사하고 invariant 위반이면 export를 거절합니다. cache를 읽을 때도 검사합니다.
+
+외부 summarizer 입력의 기본 safety는 redact on, 최대 12,000자, code snippets off, local path policy redact입니다. 이 설정은 외부 호출용 payload에 적용합니다. 로컬 raw/evidence/packet/cache 전체를 익명화하는 정책으로 간주하면 안 됩니다.
+
+`summary_judge_mode=hybrid`는 선택적 평가 JSON을 생성하며 기본값은 `off`입니다. V2 없이 judge를 요청하면 거절됩니다. Judge는 mechanical lint와 summary/evidence, Hermes finalize에서는 recovery `quality_gate`도 입력으로 사용합니다. router 실패 시 mechanical verdict로 내려가며 summary를 고치거나 wiki patch를 적용하는 gate가 아닙니다.
+
+## 5. Atoms → 검토 → wiki patch
+
+`extract-atoms`는 V2 micro summary에서 **claim, decision, entity, concept, question**을 각각 JSONL로 export합니다. `ea83152`의 [`export_atoms(...)`](../src/agent_context_substrate/artifact_pipeline.py)와 CLI help가 다섯 종류를 구현합니다. 그러나 `propose-promotions`가 읽는 것은 **claim atoms만**입니다. 다른 atom 유형이 바로 promotion/patch 입력이 되는 것은 아닙니다.
+
+후보 생성과 patch 계획은 project artifact만 쓰며 wiki를 수정하지 않습니다. `review-promotion`의 accept/reject/supersede/apply는 후보 상태 기록입니다. `apply` 상태 기록과 실제 wiki 쓰기는 별개입니다. 후보 accepted 상태가 모든 patch apply의 필수 승인 gate라고 가정하면 안 됩니다.
+
+`apply-wiki-patch`는 `--apply`가 없으면 dry-run입니다. 지원 write operations는 `create_page`, `insert_claim_block`, `append_section`, `append_managed_section`입니다. proposed operation status, 안전한 wiki target, 지원 operation, create/managed-block conflict를 검사합니다. `add_link`, `mark_stale` 등 지원 밖 operation은 skip합니다. skipped reasons를 확인해야 합니다. 수동 `apply-wiki-patch --apply`와 자동 flexible apply의 non-dry-run은 recoverable transaction 안에서 실행됩니다(page, index, log, promotion 상태, applied log를 snapshot하고 `prepared` → `committed`, 일반 실패는 snapshot 복원 후 `rolled_back`, 중단된 `prepared`는 다음 apply 전에 복구).
+
+실제 적용된 operation은 `applied.jsonl`에 기록하고 promotion 후보 상태를 갱신합니다. Seed page 생성은 언어별 curated template renderer가 아니므로 human-facing wiki의 `lang`, navigation, provenance 요구사항은 별도 lint/review 대상입니다.
+
+명시적 `promotion_mode="full"`, `promote-packet-query`, `promote-packet-plan`, `promote-unit-concept`, `promote-unit-architecture`, `run-e2e-pipeline`은 legacy wiki write 경로입니다. `queries/`, `concepts/`, `plans/`, `architectures/`와 index/log/backlinks를 사용합니다. review-first patch 경로와 혼동하지 마세요. `draft`/`curated` finalize modes는 현재 허용되지 않습니다.
+
+## 6. 데이터 경로와 provenance
+
+### Root 해석
+
+| 설정 면 | 실제 기본값과 우선순위 |
+| --- | --- |
+| core `HarnessPaths` home | 명시적 `home_dir` → `HOME` → OS home expansion |
+| Hermes home | 명시적 `hermes_home` → `HERMES_HOME` → `<home>/.hermes`; DB는 `state.db` |
+| core wiki root | 명시적 `wiki_root` → `WIKI_PATH` → `<home>/wiki` |
+| CLI project root | `--project-root` → 실행 시 current directory |
+| Hermes packaged plugin | project/wiki 환경 변수 → installer local config → `~/.hermes/agent-context-substrate`, `~/LLM Wiki` |
+| Hermes context engine | 환경 변수/local config 사용; wiki는 `WIKI_PATH`도 참조; fallback `~/LLM Wiki` |
+| Codex home | 명시적 `--codex-home` → `CODEX_HOME` → `(HOME 또는 Path.home())/.codex` |
+| Codex setup/doctor wiki | 명시적 root → `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT` → `WIKI_PATH` → 설치된 `local_config.json["wiki_root"]` → 기본 template `%USERPROFILE%\Documents\LLM Wiki` |
+| Codex watch/search/expand CLI wiki | 명시적 `--wiki-root` → `WIKI_PATH` → `Path.home()/LLM Wiki` |
+| Codex finalize wiki | `--wiki-root` 필수; hook은 local config 값을 전달 |
+
+설정 면마다 wiki 기본값이 다릅니다. 자동 hook과 수동 CLI가 같은 root를 쓰도록 explicit roots/local config를 확인하세요. source checkout과 artifact project root는 목적이 다르며 이 문서가 checkout 위치를 변경하지는 않습니다.
+
+### 산출물
+
+아래 경로는 artifact project root 기준입니다. 해당 단계의 실행이 필요하며 기본 finalize가 전부 만들지는 않습니다.
+
+| 산출물 | 경로 | 생성 단계 |
+| --- | --- | --- |
+| Hermes raw | `data/exports/<session_id>.json` | extract / packet / Hermes finalize |
+| Codex raw | `data/exports/raw/codex/<thread_id>.json` | Codex finalize/watch |
+| ContextPacket | `data/exports/context_packets/<packet_id>.json`, `.md` | packet / finalize |
+| wiki + artifact lint | `data/exports/lint/<report_id>.json`, `.md` | lint / finalize |
+| RecoveryBrief | `data/exports/recovery/<session_id>.json` | finalize; Codex session ID는 thread ID |
+| SessionLedger | `data/index/session_ledger.json` | finalize |
+| watcher state | `data/index/codex_watcher_state.json` | watch / 성공한 Stop hook |
+| durable queue / worker 상태 | `data/index/codex_jobs.sqlite3`, `codex_worker_status.json`, `codex_hook_events.jsonl`; Claude는 `claude_jobs.sqlite3` | Stop hook / worker |
+| wiki decision / transaction | `data/wiki_decisions/<packet_id>.json`, `data/wiki_patches/transactions/<proposal_id>.json` | judge-gated flexible apply |
+| V2 evidence | `data/exports/evidence/<session_id>/<micro_id>.json` | V2 opt-in |
+| V2 summaries | `data/exports/summaries/<packet_id>-micro-v2.json`, `<packet_id>-unit-v2.json` | V2 opt-in |
+| summary cache | `data/cache/summaries/<cache_key>.json` | cache on |
+| judge verdict | `data/exports/evals/<packet_id>-summary-judge.json` | judge opt-in |
+| atoms | `data/atoms/claims.jsonl`, `decisions.jsonl`, `entities.jsonl`, `concepts.jsonl`, `questions.jsonl` | extract-atoms |
+| promotion candidates | `data/promotions/<packet_id>.json`, `.md` | propose-promotions |
+| wiki patch proposal | `data/wiki_patches/<packet_id>.json`, `.md` | plan-wiki-patches |
+| applied patch log | `data/wiki_patches/applied.jsonl` | 실제 적용된 operation |
+| semantic lint | `data/lint/<report_id>.json`, `.md` | lint-promotions |
+| topic map | `data/index/<report_id>.json`, `.md` | build-topic-map |
+
+`RawSessionReference`가 source, session/thread ID, message IDs와 timestamps/title을 보존합니다. source refs는 `hermes-session:<id>#messages=...` 또는 `codex-thread:<id>#messages=...`입니다. Hermes message IDs는 DB ID이고 Codex message IDs는 rollout의 **1-based line numbers**입니다. Codex line numbers를 Hermes DB 조회에 사용하면 안 됩니다.
+
+Codex SQLite는 `mode=ro`로 읽고 기본 discovery는 `state_5.sqlite`의 thread/rollout 정보를 사용합니다. DB discovery 결과가 없으면 `sessions/**/rollout-*.jsonl` glob으로 내려갑니다. user/assistant/function-call/function-output 이벤트를 변환하고 system/developer/reasoning/encrypted content를 제외합니다. 일반적인 secret/email 패턴을 가리고 tool output은 기본 12,000자로 제한합니다. 이 export는 원본 rollout의 완전한 복사본이 아닙니다.
+
+Packet raw pointers → summary/evidence message IDs → atom source refs → promotion evidence → patch candidate/packet IDs가 추적 연결입니다. 원본 DB/rollout을 삭제하거나 수정하면 pointer가 있어도 원문을 재확인하지 못할 수 있습니다.
+
+## 7. 검색, lint, recovery 품질
+
+`search_knowledge(...)`와 `expand_hit(...)`는 read-only이며 현재 vectorless lexical retrieval입니다. Hermes context engine은 `wiki_knowledge_search`/`wiki_knowledge_expand`를 노출하고 Codex는 `search-knowledge`/`expand-hit` CLI를 사용합니다.
+
+| Mode | 입력 |
+| --- | --- |
+| `knowledge` | wiki Markdown, packet 내부 unit/micro summaries, topic map, promotion/patch/applied records |
+| `recovery` | RecoveryBrief와 packet recovery 필드; source priority를 먼저 적용 |
+| `graph` | 저장된 topic-map nodes/edges/paths; graph depth로 주변 연결 확장 |
+
+Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요.
+
+wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
+
+RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, provenance를 담습니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
+
+## 8. 설치와 이식성
+
+[`distribution.py`](../src/agent_context_substrate/distribution.py)가 packaged assets를 설치합니다. Hermes `install-plugin`은 `~/.hermes/plugins/agent-context-substrate`, `install-context-engine`은 `<HERMES_AGENT_ROOT>/plugins/context_engine/agent_context_substrate`를 사용합니다. `setup-codex`는 Codex plugin, local JSON config, hook/marketplace 설정을 다루며 `install-codex-plugin`은 하위 asset 설치 명령입니다. plugin은 MCP server/app을 등록하지 않습니다. `doctor`, `doctor-codex`, `fresh-install-smoke`는 진단/검증 명령이지 여기서 실행 성공을 주장하는 근거가 아닙니다.
+
+공통 `SessionBundle`이 있어도 Hermes 중심 경계가 남아 있습니다. `HarnessPaths.state_db_path`, `extract-session`, `build-context-packet`, raw-message retrieval은 Hermes 입력을 사용합니다. `RawSessionReference.source_ref()`는 Codex 외의 source를 Hermes prefix로 처리하므로 새 adapter에는 provenance namespace 변경도 필요합니다.
+
+과거 HOME/Windows custom-command parsing 문제를 현재 결함으로 유지하지 않습니다. `paths.py`는 `HOME`을 우선하며 external command splitter는 Unix `shlex.split`과 Windows `CommandLineToArgvW`를 구분하고 shell 없는 실행을 유지합니다. 공백 포함 경로는 quoting이 필요합니다. 생성 `local_config.py`는 source escape 문자열이 아닌 runtime `Path` 값으로 확인해야 합니다. Windows symlink 검증은 OS 권한/Developer Mode에 영향을 받으므로 해당 환경의 skip을 보안 검증 통과로 간주하면 안 됩니다.
+
+OpenCode/Gemini adapter는 아직 포함되지 않았으며, 새 adapter는 Hermes/Codex의 home layout을 가정하지 않고 자체 state/session root를 주입해야 합니다. 추가 agent 지원을 주장하기 전에는 explicit roots, source/role/event mapping, provenance namespace, host LLM router, lifecycle hook/watcher scope, platform path/command handling을 검증해야 합니다. 현재 packaged integration 범위는 Hermes, local Codex, Claude Code이며 범용 adapter protocol이나 모든 Windows 설정 지원을 보장하지 않습니다.
+
+## 9. CLI 확인과 설계 문서의 경계
+
+최신 옵션은 로컬 CLI help로 확인하세요. 다음은 설정이나 raw 세션을 변경하지 않는 help 조회입니다.
+
+```powershell
+agent-context-substrate build-context-packet --help
+agent-context-substrate codex-finalize --help
+agent-context-substrate codex-watch --help
+agent-context-substrate codex-jobs --help
+agent-context-substrate claude-status --help
+agent-context-substrate extract-atoms --help
+agent-context-substrate apply-wiki-patch --help
+agent-context-substrate search-knowledge --help
 ```
 
-자동 flexible write의 기본 target은 `<Title>.md`입니다. 고정 category folder registry는 만들지 않습니다.
+[`cli.py`](../src/agent_context_substrate/cli.py)와 `commands/`가 실제 명령 계약입니다. patch apply는 `--patch-file`과 선택적 `--apply`를 사용하며 `--patch-id`/`--dry-run`은 현재 apply parser 옵션이 아닙니다. `build-topic-map`은 source graph 생성 명령이며 query 기반 graph 검색은 `search-knowledge --mode graph`입니다.
 
-- `category`가 있으면 frontmatter와 index/MOC grouping에 보존합니다.
-- `category`가 없으면 `Unclassified / Review Needed` index section에 등록합니다.
-- `type`이 없으면 `knowledge`를 사용합니다.
-- claim 언어를 안정적으로 추론할 수 있으면 candidate가 `language`를 제안합니다. 그 외에는 vault default를 사용합니다.
-- `category`와 `type`은 열린 vocabulary이며 permission enum이 아닙니다.
-- explicit safe Markdown target은 계속 존중합니다.
-
-`placement_policy: registry-folder`와 `category_registry`는 기존 vault의 opt-in compatibility mode입니다. 이 모드에서 미등록 category는 fallback folder로 갈 수 있지만 write 자체를 차단하지 않습니다.
-
-### 4.2 WikiPageIntent
-
-`WikiPageIntent`는 target title, optional category, language, page type, placement reason을 묶는 soft value object입니다. 물리 경로를 결정하지 않으며 `resolve_wiki_placement(...)`가 vault policy와 결합해 최종 target을 계산합니다.
-
-Generic subject만 있는 claim은 `context-packet.md` 같은 인공적인 canonical page를 강제하지 않고 review candidate로 남습니다.
-
-### 4.3 Flexible Rendering
-
-같은 최종 `resolved_target_path`를 가진 candidate만 하나의 operation으로 병합됩니다. category나 fallback 여부가 같다는 이유만으로 다른 title을 합치지 않습니다.
-
-새 flexible page는 다음 최소 정보를 포함합니다.
-
-```yaml
----
-title: <semantic title>
-lang: <candidate or vault language>
-type: <candidate type or knowledge>
-status: seed
-review_needed: true
-sources: [<deduplicated evidence references>]
----
-```
-
-본문에는 중복 제거 claim과 Sources and Evidence section이 들어갑니다. 실제 durable page가 존재할 때만 related wikilink를 추가합니다.
-
-## 5. Judge And Mechanical Gates
-
-Write judge는 semantic 판단을 담당하고 mechanical policy를 대체하지 않습니다.
-
-Semantic decision:
-
-- `apply_flexible`
-- `apply_managed`
-- `propose_only`
-- `review_required`
-- `skip`
-
-Mechanical apply gate:
-
-1. proposal과 operation schema가 유효하다.
-2. operation에 evidence가 있다.
-3. judge가 승인한 candidate ID만 포함한다.
-4. target이 wiki root 밖으로 탈출하지 않는다.
-5. replace operation의 base hash가 현재 page와 일치한다.
-6. write mode와 operation type이 허용된다.
-
-수동 `apply-wiki-patch`는 기본 dry-run입니다. `--apply`를 명시해도 위 조건을 우회하지 않습니다.
-
-## 6. Atomic Wiki Apply
-
-Non-dry-run apply는 `WikiApplyTransaction` 안에서 실행됩니다. transaction은 다음 경로의 이전 상태를 snapshot합니다.
-
-- 모든 wiki operation target
-- `index.md`
-- `log.md`
-- `data/wiki_patches/applied.jsonl`
-- 관련 `data/promotions/<packet_id>.json`
-
-Manifest는 `data/wiki_patches/transactions/<proposal_id>.json`에 기록됩니다.
-
-```text
-prepared -> page writes -> registration/status/log -> committed
-                |
-                +-- ordinary failure -> restore snapshots -> rolled_back
-```
-
-프로세스가 `prepared` 상태에서 종료되면 다음 apply 시도가 incomplete transaction을 먼저 복구한 뒤 새 작업을 시작합니다. 따라서 “page는 바뀌었지만 index/status가 남지 않은 상태”를 정상 완료로 취급하지 않습니다.
-
-## 7. Lint Contract
-
-`lint-wiki`는 blocking issue와 advisory를 구분합니다.
-
-Blocking examples:
-
-- missing provenance
-- page missing from index
-- page that no durable page or index can discover
-- broken wikilink
-- malformed internal packet/summary graph
-- transient/session-derived page names that violate durable-page policy
-
-Advisory examples:
-
-- missing or unsupported `lang`
-- thin prose or missing recommended sections
-- insufficient related links when viable targets exist
-- unregistered category in explicit registry mode
-
-Emergent-root mode에서는 새로운 category 자체를 문제로 보지 않습니다. `blocking_issue_count=0`이 automation success gate이며 advisory는 인간 또는 후속 Janitor가 검토할 신호입니다.
-
-## 8. Artifact Layout
-
-```text
-data/
-  exports/
-    raw/codex/<thread_id>.json
-    context_packets/<packet_id>.json
-    context_packets/<packet_id>.md
-    evidence/<session_id>/<micro_id>.json
-    summaries/<packet_id>-micro-v2.json
-    summaries/<packet_id>-unit-v2.json
-    recovery/<session_id>.json
-    lint/<report_id>.json
-  atoms/*.jsonl
-  promotions/<packet_id>.json
-  wiki_decisions/<packet_id>.json
-  wiki_patches/<packet_id>.json
-  wiki_patches/applied.jsonl
-  wiki_patches/transactions/
-  index/session_ledger.json
-  index/codex_hook_events.jsonl
-  index/codex_jobs.sqlite3
-  index/codex_worker_status.json
-  index/codex_watcher_state.json
-```
-
-Artifact root와 LLM Wiki root는 서로 다른 경계입니다. `project_root`는 machine artifact 저장소이며 active Codex workspace allowlist가 아닙니다.
-
-## 9. Path Resolution
-
-Wiki root precedence:
-
-1. `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`
-2. `WIKI_PATH`
-3. installed `local_config.json["wiki_root"]`
-4. `%USERPROFILE%\Documents\LLM Wiki` portable template
-
-Resolver는 `%VAR%`, `$VAR`, `${VAR}`, `~`, relative path를 처리하고 effective path를 runtime에 계산합니다. 기본 설치는 사용자명이 포함된 absolute wiki path를 config의 진실로 저장하지 않습니다.
-
-## 10. Extension Rules
-
-새 integration 또는 feature는 다음 규칙을 지킵니다.
-
-1. Host-specific parsing은 adapter에 둡니다.
-2. Core domain은 typed object를 받고 raw dict 변환을 반복하지 않습니다.
-3. 새 LLM 실행 경로는 `LLMInputSafetyOptions`와 shared runtime을 사용합니다.
-4. 새 wiki writer는 `WikiApplyTransaction`과 동일한 commit boundary를 통과합니다.
-5. 새로운 category/type은 emergent mode에서 차단 조건이 아닙니다.
-6. 새 blocking lint는 데이터 손상, provenance, discoverability, unsafe path처럼 자동화 성공을 실제로 무효화하는 경우에만 추가합니다.
-7. CLI와 hook/watch entry point는 domain 규칙을 복제하지 않고 application service에 위임합니다.
-8. 비동기 trigger는 side effect 전에 durable enqueue하고, 모든 write 경계에서 captured fingerprint가 여전히 최신인지 확인합니다.
-9. History scan과 새 Stop-event queue는 별도 개념입니다. 설치/upgrade가 과거 rollout을 자동 enqueue하지 않습니다.
-
-## 11. Compatibility Surfaces
-
-- 기존 absolute `wiki_root` config는 legacy source로 계속 해석합니다.
-- 기존 promotion JSON의 optional intent fields가 없어도 로드합니다.
-- `WikiPatchOperation.candidate_id`는 primary ID로 유지하고 `candidate_ids`로 병합 집합을 표현합니다.
-- legacy explicit promotion CLI와 네 개의 고정 folder는 호환 목적으로 유지합니다.
-- existing legacy wiki page를 자동 이동하지 않습니다.
+과거 `spec.md`와 세 구현 계획은 현재 안내에서 제거했으며 Git 이력에 남아 있습니다. flexible wiki 모델은 root의 `<Title>.md`(`placement_policy: emergent-root`)를 기본 target으로 삼고 category/type은 열린 vocabulary이며, 기존 `registry-folder` vault는 opt-in 호환 모드로 유지됩니다. 아직 평가할 설계 목표는 curated promotion target과 언어별 wiki template rendering, 외부 참조의 source-card ingestion입니다. 구현한다면 명시적 provenance와 wiki 변경 전 검토가 필요합니다. 이는 현재 기능이나 release 약속이 아닙니다. snapshot과 소스가 runtime 설명의 기준이며 한국어/영어 가이드도 동일한 default/opt-in/adapter 구분을 유지합니다.

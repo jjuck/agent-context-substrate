@@ -1,136 +1,79 @@
 # Windows Codex App Setup
 
-[한국어](./WINDOWS_CODEX_APP_SETUP.ko.md) · [README](../README.md) · [User Guide](./USER_GUIDE.en.md)
+[한국어](./WINDOWS_CODEX_APP_SETUP.ko.md) · [README](../README.md) · [User guide](./USER_GUIDE.en.md) · [Operations](./OPERATIONS.md)
 
-This guide is for Windows Codex app users who want Agent Context Substrate (ACS) installed from the GitHub repo. The target flow is simple: give a fresh Codex thread the repo URL and ask it to install ACS.
+Use this guide to install ACS, review hook trust, and diagnose local setup. ACS reads Codex session sources read-only and writes derived artifacts under its configured project root. Daily search, manual finalize, and optional wiki updates are in the [User guide](./USER_GUIDE.en.md); artifact behavior is in [Pipeline](./PIPELINE.md).
 
-ACS reads Codex session files **read-only**, writes audit artifacts under the cloned project `data\...` directory, and lets the installed Stop hook enqueue judge-gated LLM Wiki work without holding the Codex UI open for the full finalize run.
+## 1. Choose paths and scope
 
-## 1. Paths users should know
+| Item | Default / example |
+| --- | --- |
+| Codex home | `%USERPROFILE%\.codex` |
+| Codex metadata | `<CODEX_HOME>\state_5.sqlite` |
+| Codex rollouts | `<CODEX_HOME>\sessions\...\rollout-*.jsonl` |
+| Ordinary Codex workspace | `%USERPROFILE%\Documents\Codex`; need not contain the ACS checkout |
+| ACS project root | Cloned `agent-context-substrate` checkout |
+| ACS artifacts | `<PROJECT_ROOT>\data\...` |
+| Durable queue / worker status | `<PROJECT_ROOT>\data\index\codex_jobs.sqlite3` / `codex_worker_status.json` |
+| LLM Wiki | `%USERPROFILE%\Documents\LLM Wiki` (portable default template; `--wiki-root` overrides) |
+| Installed plugin | `<CODEX_HOME>\plugins\agent-context-substrate` |
+| Plugin registry | `agent-context-substrate@personal` in `codex plugin list` (may appear under `Personal` or `Created by you`) |
+| User hook (explicit opt-in) | `<CODEX_HOME>\hooks.json` |
 
-| Item | Windows default example | Meaning |
-| --- | --- | --- |
-| Codex home | `%USERPROFILE%\.codex` | Local Codex settings and sessions |
-| Codex SQLite | `%USERPROFILE%\.codex\state_5.sqlite` | Thread metadata, read-only for ACS |
-| Codex rollout JSONL | `%USERPROFILE%\.codex\sessions\...\rollout-*.jsonl` | Thread event stream, read-only for ACS |
-| Ordinary Codex workspace example | `%USERPROFILE%\Documents\Codex` | A normal workspace location; it is not required to contain the ACS checkout |
-| ACS project root | cloned `agent-context-substrate` folder | Code plus generated `data\...` artifacts |
-| ACS artifacts | `<PROJECT_ROOT>\data\...` | Raw exports, packets, recovery, ledger, retrieval index, wiki proposals, judge decisions |
-| Durable Codex queue | `<PROJECT_ROOT>\data\index\codex_jobs.sqlite3` | New Stop-event jobs, leases, retries, and dead-letter state |
-| Worker status | `<PROJECT_ROOT>\data\index\codex_worker_status.json` | Last worker heartbeat, state, current job, and error |
-| LLM Wiki root | `%USERPROFILE%\Documents\LLM Wiki` default template | Human-facing Obsidian wiki updated by judge-approved patches; setup stores the template unless `--wiki-root` is explicit |
-| Codex plugin | `%USERPROFILE%\.codex\plugins\agent-context-substrate` | Installed ACS Codex plugin asset |
-| Codex plugin registry | `agent-context-substrate@personal` in `codex plugin list` | Codex app registration; may appear under `Personal` or `Created by you` |
-| Codex workspace scope | `all` | Default Stop-hook scope; restricted installations may opt into `allowed_workspace_roots` |
-| Codex user hook | `%USERPROFILE%\.codex\hooks.json` | Optional Stop hook fallback; not installed by default |
+`project_root` is the ACS artifact root, not a workspace boundary. New installs use `workspace_scope="all"`, so a Stop in ordinary Codex workspaces (any active workspace) is eligible while artifacts stay under `<PROJECT_ROOT>\data\...`. Set `workspace_scope="restricted"` with explicit `allowed_workspace_roots` only when you need an allowlist; a Stop whose `cwd` is outside those roots is then skipped. Manual finalize and watcher processing have different selection behavior.
 
-## 2. Prerequisites and automatic install scope
+The wiki root resolves from `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`, then `WIKI_PATH`, then the installed `local_config.json["wiki_root"]`, then `%USERPROFILE%\Documents\LLM Wiki`. Setup stores the template rather than a username-bound path unless `--wiki-root` is explicit.
 
-Required tools are the Windows Codex app, Python 3.11+, Git, and PowerShell. Obsidian is optional for ACS execution, but recommended if the user wants to read and curate the LLM Wiki.
+Keep the ACS checkout and its `.venv` available: this is an editable install, and the installed hook references the configured Python/project paths. Moving or deleting them requires updating the configuration/install.
 
-`scripts/setup-codex-windows.ps1` does not install system tools by default. If the user opts in, it can use these winget package IDs:
+## 2. Check prerequisites
 
-| Tool | winget ID | Automatic install |
-| --- | --- | --- |
-| Python | `Python.Python.3.13` | With `-InstallMissingTools` |
-| Git | `Git.Git` | With `-InstallMissingTools` |
-| Obsidian | `Obsidian.Obsidian` | With `-InstallObsidian` |
-| Codex app/CLI | Separate install | Not installed automatically |
-| Hook trust | `Codex app -> Settings -> Hooks -> Trust`; CLI `/hooks` is an alternate path | Never bypassed automatically |
+Use Python 3.11+, Git, PowerShell, and a Codex runtime with local session files. Obsidian is optional. The bootstrap checks command availability; finding `py` or `python` alone does not establish the selected interpreter version or a working Codex GUI hook.
 
-On some Windows machines, plain `codex` on PATH resolves to an npm shim such as
-`%APPDATA%\npm\codex.ps1` or `codex.cmd` instead of the Windows Codex app CLI.
-The setup script and `doctor-codex` report all PATH `codex` candidates plus
-known direct candidates under `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` and
-`%LOCALAPPDATA%\OpenAI\Codex\bin`. When a direct `codex.exe` is found,
-`setup-codex` pins it into `local_config.json` as `codex_cli_command` so
-`summary_mode=auto` does not depend on global PATH ordering.
+| Tool | Bootstrap opt-in |
+| --- | --- |
+| Python | `-InstallMissingTools`, winget `Python.Python.3.13` |
+| Git | `-InstallMissingTools`, winget `Git.Git` |
+| Obsidian | `-InstallObsidian`, winget `Obsidian.Obsidian` |
+| Codex app/CLI | Install separately; bootstrap does not install it |
 
-## 3. Single PowerShell install
+On some machines plain `codex` resolves to an npm shim (`%APPDATA%\npm\codex.ps1` or `codex.cmd`) rather than the Windows Codex app CLI. The setup script and `doctor-codex` list every PATH candidate plus the direct `codex.exe` locations under `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` and `%LOCALAPPDATA%\OpenAI\Codex\bin`. When a direct `codex.exe` is found, `setup-codex` pins it as `codex_cli_command` in `local_config.json`, so `summary_mode=auto` does not depend on PATH ordering.
 
-Clone the repo and run one bootstrap script:
+After installing tools, a new terminal may be needed to refresh PATH. The script prefers `py -3` when creating `.venv`; check the resulting interpreter if multiple Python versions are present.
+
+## 3. Install from PowerShell
+
+Use the repository's [setup script](../scripts/setup-codex-windows.ps1):
 
 ```powershell
 git clone https://github.com/jjuck/agent-context-substrate.git agent-context-substrate
 cd agent-context-substrate
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -CheckOnly
+```
+
+`-CheckOnly` exits before ACS setup. Run it **without** install switches for prerequisite inspection only: tool handling occurs before that exit, so combining it with install switches can install missing system tools.
+
+Install ACS with the displayed default paths:
+
+```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1
 ```
 
-To let the script install missing tools:
+For another wiki or Codex home, supply `-WikiRoot` and `-CodexHome`; `-ProjectRoot` selects the ACS checkout used for editable installation and artifacts; it must contain the ACS package, so this bootstrap option cannot simply point to an unrelated repository to capture its sessions. To opt into installing missing tools:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -InstallMissingTools -InstallObsidian
 ```
 
-To check prerequisites without installing:
+The script creates `.venv`, upgrades pip, installs ACS with `pip install -e .`, and runs `setup-codex --yes` with explicit paths. Setup initializes the wiki, installs plugin/config with its bundled hook, registers a personal marketplace/cache entry, registers the plugin with Codex when a usable CLI exists, and runs local diagnostics. `--yes` accepts setup choices; it does not grant hook trust.
+
+If `doctor-codex` reports `codex_plugin_registered=missing`, the plugin files exist but Codex does not consider the plugin installed. Run the registration manually:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -CheckOnly
+codex plugin add agent-context-substrate@personal --json
 ```
 
-The script creates `.venv`, runs `pip install -e .`, then runs:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe setup-codex --yes
-```
-
-`setup-codex` does three separate Codex integration steps:
-
-1. Copies the plugin asset, personal marketplace entry, and plugin cache files.
-2. Registers the personal plugin with Codex when a usable Codex CLI is available:
-
-   ```powershell
-   codex plugin add agent-context-substrate@personal --json
-   ```
-
-3. Leaves Stop hook trust for the user to review in `Codex app -> Settings -> Hooks`.
-
-If `doctor-codex` reports `codex_plugin_registered=missing`, run the same `codex plugin add` command manually. The plugin browser may show the plugin under `Personal` or `Created by you`.
-
-`project_root` is the ACS artifact root, not the active Codex workspace allowlist. New installs use `workspace_scope="all"`, so any active Codex workspace can finalize on Stop while generated ACS artifacts remain under `<PROJECT_ROOT>\data\...`. Set `workspace_scope="restricted"` and explicit `allowed_workspace_roots` only when an allowlist is required.
-
-Default Windows setup installs the plugin-bundled Stop hook only. It does not
-also register `%USERPROFILE%\.codex\hooks.json`, because Codex loads matching
-hooks from multiple sources and would run duplicate Stop hooks. If plugin hooks
-are unavailable in a specific runtime, opt in explicitly:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe setup-codex --yes --user-hook-fallback
-```
-
-## 4. Verify and inspect setup
-
-Health check:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe doctor-codex --fail-on-issues
-```
-
-The doctor output includes `codex_plugin_registered`. A missing registry entry means the plugin files can exist while Codex still considers `agent-context-substrate@personal` not installed.
-
-The doctor output also includes `codex_hook_recent_workspace_skips`. In restricted mode, a warning means recent Stop hooks were outside `allowed_workspace_roots`; review `workspace_scope` and the configured roots in the installed plugin `local_config.json`.
-
-`codex-status` reports the asynchronous runtime separately: `trigger_strategy`,
-`job_queue_path`, queue counts for `queued`, `leased`, `retry`, and
-`dead_letter`, oldest pending age, plus `worker_status`, heartbeat age, and the
-worker's last error. An `idle` worker status with zero pending jobs is normal;
-the opportunistic worker exits after draining the queue.
-
-User-facing paths:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe config-codex paths
-```
-
-Installed `local_config.json`:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe config-codex show
-```
-
-Codex LLM summaries and judge-gated wiki writes are on by default in new installs.
-`setup-codex --yes` writes these values into the installed plugin
-`local_config.json`:
+New installs write these defaults to the installed `local_config.json`:
 
 ```json
 {
@@ -144,233 +87,114 @@ Codex LLM summaries and judge-gated wiki writes are on by default in new install
 }
 ```
 
-With that config, the Stop hook accepts ordinary Codex workspaces (that is, any active Codex workspace), durably
-enqueues the rollout fingerprint in SQLite, starts an opportunistic singleton
-worker, and returns quickly. The worker drains only jobs created by new Stop
-events; installation does not silently backfill historical rollouts. It runs
-isolated `codex exec` and falls back to heuristic summaries on CLI, timeout,
-JSON, or lint failure. For wiki writes, it plans a flexible patch and asks the
-write judge whether the LLM Wiki should be updated. If the judge path is
-unavailable or below the minimum score, ACS leaves a review-required proposal
-and decision artifact instead of writing the vault.
+With `hook-enqueue`, the Stop hook only records a durable job in `data/index/codex_jobs.sqlite3`, starts an opportunistic singleton `codex-worker`, and returns quickly. The worker runs the finalize pipeline (isolated `codex exec` summary with heuristic fallback, then a flexible wiki patch gated by the write judge). Jobs are latest-wins per thread, use leases and retry backoff, and end in dead-letter state when exhausted. The worker re-checks the rollout fingerprint before processing and before any wiki write. Only new Stop events are queued; installation does not backfill history. If the judge is unavailable or scores below `wiki_auto_min_score`, ACS leaves a review-required proposal and does not write the vault.
 
-The queue uses latest-wins coalescing per thread, transactional leases, retry
-backoff, and dead-letter state. A global finalize/wiki lock prevents multiple
-hook, worker, watcher, or manual processes from applying concurrently. The
-worker verifies the captured rollout fingerprint before processing and again
-immediately before a wiki write; a changed rollout is re-enqueued as the newest
-generation instead of allowing a stale apply.
+In 0.2.2, installation selects one Stop trigger. `setup-codex`, the wizard, and diagnostic repair default to the bundled plugin hook, avoiding a global ACS user-hook entry. Both `setup-codex` and direct `install-codex-plugin` accept `--install-user-hook` to explicitly select the user hook and disable the bundled hook in installed copies. `setup-codex --no-user-hook` remains a compatibility option for the bundled default and cannot be combined with `--install-user-hook`. Switching back removes only ACS handlers from user hooks. Other handlers are preserved. Doctor reports `codex_user_hook_installed=not-required` when the bundled hook is installed. The watcher remains a separately started fallback.
 
-The primary installed plugin `local_config.json` is the canonical runtime
-configuration. A hook or worker launched from a marketplace/cache copy resolves
-that primary config first, so copied cache defaults do not silently override the
-installed policy.
+The Windows bundled command reads `PLUGIN_ROOT` inside Python instead of using shell-specific `%PLUGIN_ROOT%` expansion. Marketplace caches use the manifest version; older cached versions remain available to running hosts. After reinstalling, refresh/reinstall the personal plugin in Codex and inspect the loaded version and hooks before removing any old cache.
 
-The `auto` path runs `codex exec` with read-only sandboxing, `approval_policy=never`,
-`service_tier=fast`, low reasoning effort, hooks disabled, and inline bounded JSON
-input before validating the returned strict JSON.
+For direct reinstallation of an existing personal-marketplace setup, always repeat `--personal-marketplace-root '<MARKETPLACE_ROOT>'`. The installer rejects an omitted root before changing files, so a mode switch cannot disable the user hook while leaving the registered plugin copy stale. `setup-codex` supplies its selected marketplace root automatically.
 
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe config-codex set --key summary_mode --value auto
-.\.venv\Scripts\agent-context-substrate.exe config-codex set --key wiki_auto_mode --value apply-flexible
-.\.venv\Scripts\agent-context-substrate.exe config-codex set --key wiki_write_judge_mode --value auto
-```
-
-Use those commands only when updating an older install or changing policy.
-
-Then verify the selected Codex summary command. The smoke is opt-in because it
-calls the signed-in Codex runtime:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe doctor-codex --summary-smoke
-```
-
-If `doctor-codex` reports `service_tier="default"` in `%USERPROFILE%\.codex\config.toml`,
-remove that line or set a supported value such as `fast` or `flex`. Omitting
-`service_tier` is the standard/default speed behavior.
-
-Diagnostics:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe diagnose-codex
-```
-
-Safe local repair:
-
-```powershell
-.\.venv\Scripts\agent-context-substrate.exe diagnose-codex --fix
-```
-
-Interactive path review:
+For interactive path review after the CLI is available:
 
 ```powershell
 .\.venv\Scripts\agent-context-substrate.exe setup-codex-wizard
 ```
 
-`setup-codex-wizard` shows the Codex SQLite, rollout JSONL, LLM Wiki, and ACS artifact paths before installing.
-
-## 5. Trust the hook once
-
-The installer places the hook files, but Codex requires a user review before non-managed command hooks run. This is separate from Full Access, approval mode, or sandbox settings, and ACS never silently bypasses it.
-
-Use the Codex app UI first:
-
-1. Restart the Codex app after installation.
-2. Open `Codex app -> Settings -> Hooks`.
-3. Select the Hooks entry if the Settings view has a left navigation.
-4. Find the `agent-context-substrate` Stop hook.
-5. Review the command/path and confirm it points to the installed ACS hook.
-6. Choose Trust, Allow, Enable, `Trust all and continue`, or the equivalent trust action.
-
-CLI/TUI review is also supported as an alternate path. Open Codex CLI:
+To preview ACS setup actions without writing setup files:
 
 ```powershell
-codex
+.\.venv\Scripts\agent-context-substrate.exe setup-codex --dry-run
 ```
 
-If `codex` is an npm shim, use the direct CLI path reported by the setup script
-or `doctor-codex` instead.
+## 4. Inspect installation separately from runtime
 
-Then enter:
-
-```text
-/hooks
-```
-
-Trust or allow the hook that mentions:
-
-```text
-agent-context-substrate
-codex_stop_finalize.py
-Queueing Codex finalize job for Agent Context Substrate
-```
-
-If Codex shows a startup modal like:
-
-```text
-Hooks need review
-1 hook is new or changed
-1. Review hooks
-2. Trust all and continue
-3. Continue without trusting
-```
-
-review the hook command first. After confirming it points to the installed
-`agent-context-substrate` Stop hook, choose `Trust all and continue` or the
-equivalent trust action for that reviewed hook. An installing agent should ask
-the user before doing this: "May I review and trust the Codex
-agent-context-substrate Stop hook now?"
-
-Codex may require review again if the hook file or command changes. The installer does not auto-approve this trust step.
-
-The installed hook script is intentionally a thin bootstrap into the editable ACS Python package. Core Python changes normally take effect through the existing editable install. Run `setup-codex --yes` again when bundled hook, skill, plugin metadata, or marketplace/cache assets change; Codex may then request hook review again.
-
-## 6. Obsidian
-
-ACS can create the minimal vault skeleton at the effective root resolved from the `%USERPROFILE%\Documents\LLM Wiki` default template, but it does not automatically open or register the vault in Obsidian.
-
-If Obsidian is installed, open Obsidian, choose `Open folder as vault`, and select the effective path from `config-codex paths`:
-
-```text
-%USERPROFILE%\Documents\LLM Wiki
-```
-
-The default automatic mode is `trigger_strategy=hook-enqueue`, `apply-flexible` with `wiki_write_judge_mode=auto`. The Stop hook acknowledges the durable enqueue quickly; artifact and wiki updates arrive asynchronously. New flexible pages use root-level `<Title>.md` placement; optional category/type metadata, sources, links, and the dynamic index carry meaning. Codex thread finalization writes context packets, recovery, ledger, retrieval artifacts, wiki proposals, and judge decisions under `<PROJECT_ROOT>\data\...`; it updates the page, index, log, promotion state, and applied record in one recoverable transaction only when the write judge approves, the rollout fingerprint is still current, and patch safety checks pass.
-
-## 7. Real Stop hook smoke test
-
-After hook trust, run a short interactive Codex thread and end the turn. The
-one-shot hook should start and stop quickly. This confirms enqueue, not that the
-background finalize pipeline has already completed; the worker may continue
-after the hook UI closes.
-
-Depending on the Codex app build, the brief UI label may still read
-`Running Stop hook: Finalizing Codex thread into Agent Context Substrate`; under
-`hook-enqueue`, that label covers the enqueue handoff rather than the full worker run.
-
-Inspect queue/event state, then wait for the worker to finish and inspect the
-new ACS artifacts:
+Run from the ACS checkout:
 
 ```powershell
-Get-Content .\data\index\codex_hook_events.jsonl -Tail 5
-.\.venv\Scripts\agent-context-substrate.exe codex-status
-Get-ChildItem .\data\exports\raw\codex -File | Sort-Object LastWriteTime -Descending | Select-Object -First 3
-Get-ChildItem .\data\exports\context_packets -File | Sort-Object LastWriteTime -Descending | Select-Object -First 3
-Get-ChildItem .\data\exports\recovery -File | Sort-Object LastWriteTime -Descending | Select-Object -First 3
-Get-ChildItem .\data\exports\summaries -File | Sort-Object LastWriteTime -Descending | Select-Object -First 3
-.\.venv\Scripts\agent-context-substrate.exe search-knowledge --query "<unique smoke text>" --mode recovery
+$AcsCli = '.\.venv\Scripts\agent-context-substrate.exe'
+$AcsRoot = (Resolve-Path -LiteralPath '.').Path
+$AcsWiki = "$env:USERPROFILE\Documents\LLM Wiki"
+$AcsCodex = "$env:USERPROFILE\.codex"
+& $AcsCli config-codex paths --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
+& $AcsCli config-codex show --codex-home $AcsCodex
+& $AcsCli doctor-codex --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki --fail-on-issues
+& $AcsCli diagnose-codex --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
 ```
 
-The hook event log should first record `enqueued` and later `finalized`. Queue
-health should return to zero pending jobs; `search-knowledge` should then return
-the smoke thread's recovery packet. The summary JSON
-metadata should show either `mode=codex-cli` or a heuristic `fallback_from` /
-`fallback_reason`. The wiki decision artifact should show whether the judge
-approved an `apply_flexible` write or left the proposal for review. A `retry`
-or `dead_letter` job is not a successful smoke result; inspect its last error.
-Use `agent-context-substrate codex-jobs list --status dead_letter` to inspect it.
-After fixing the cause, run `agent-context-substrate codex-jobs retry --job-id <ID>`,
-then drain with the `next_command` printed by that command.
+Change these variables if you chose custom paths. `config-codex paths` displays paths calculated from arguments/defaults; `config-codex show` reads the installed `local_config.json`. Compare both rather than assuming displayed paths came from installed configuration.
 
-## 8. Fallback verification
+`doctor-codex` checks local files, configuration consistency, interpreter version, and data-directory writability. Required failures produce a nonzero exit with `--fail-on-issues`; warnings can coexist with `ok=True`. Its `hook_support` result reflects an ACS capability assumption, and `hook_primary_installed` checks hook files. Neither proves that Codex loaded, enabled, trusted, or executed the hook. Source metadata availability and runtime behavior need separate inspection.
 
-If the hook has not been trusted yet, or if a Stop event is missed,
-`codex-watch` remains available as an explicit scan/backfill tool. It is not the
-durable queue worker: it scans rollout history and, with ordinary defaults, can
-select a large backlog of old threads. Do not start it blindly as a permanent
-service.
+Also read `codex_plugin_registered` and, in restricted mode, `codex_hook_recent_workspace_skips` (recent Stops outside `allowed_workspace_roots`). `codex-status` reports `trigger_strategy`, the queue path and counts (`queued`, `leased`, `retry`, `dead_letter`), oldest pending age, and the worker's status, heartbeat age, and last error; an `idle` worker with no pending jobs is normal.
+
+The `auto` summary path needs a working Codex CLI. Verify it with the opt-in smoke, which calls the signed-in Codex runtime:
 
 ```powershell
-.\.venv\Scripts\agent-context-substrate.exe codex-watch `
-  --once `
-  --codex-home "$env:USERPROFILE\.codex" `
-  --project-root (Resolve-Path -LiteralPath ".").Path `
-  --wiki-root "$env:USERPROFILE\Documents\LLM Wiki" `
-  --summary-mode auto `
-  --wiki-auto-mode apply-flexible `
-  --wiki-write-judge-mode auto `
-  --idle-seconds 999999
+& $AcsCli doctor-codex --summary-smoke --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
 ```
 
-`processed=0` is fine. The command uses a large idle window to avoid
-unexpectedly processing old threads. Before intentional backfill, inspect the
-reported candidates, back up the wiki/artifact root, and narrow the idle window
-deliberately. Normal Stop processing needs no `codex-watch` process.
+If doctor reports `service_tier="default"` in `%USERPROFILE%\.codex\config.toml`, remove that line or use a supported value such as `fast` or `flex`; omitting it gives standard speed.
 
-## 9. Prompt for a fresh Codex install
+## 5. Enable and trust the hook
 
-Paste this into a fresh Codex thread if you want Codex to install ACS from the GitHub repo.
+ACS ships the default `hooks/hooks.json` under the plugin directory. Official [plugin packaging documentation](https://developers.openai.com/plugins/build/plugins) describes default hook discovery. Discovery and plugin installation/enabling do not grant trust to non-managed command hooks.
 
-```text
-Install Agent Context Substrate for the Windows Codex app.
+Confirm the ACS plugin is enabled in your Codex runtime, then restart Codex. Review the hook in the app first: open **Codex app -> Settings -> Hooks**, find the `agent-context-substrate` Stop hook, check that its command points at the installed ACS hook, and trust it. The button label varies by build (Trust, Allow, Enable, or `Trust all and continue` in the "Hooks need review" prompt). CLI /hooks is the alternate path: run `codex` and enter `/hooks` as described in the official [hooks documentation](https://developers.openai.com/docs/hooks); if `codex` is an npm shim, use the direct path reported by setup or doctor.
 
-Repo: https://github.com/jjuck/agent-context-substrate
+Review the command/path associated with `agent-context-substrate`, `codex_stop_finalize.py`, and `Queueing Codex finalize job for Agent Context Substrate`. An installing agent should ask you before trusting the hook on your behalf.
 
-Requirements:
-- Use Windows PowerShell commands.
-- Tell me that Codex source data lives under %USERPROFILE%\.codex: state_5.sqlite plus sessions\...\rollout-*.jsonl.
-- Treat %USERPROFILE%\Documents\LLM Wiki as the portable default LLM Wiki template, explain the effective path, and confirm before installing.
-- Tell me that ACS artifacts are written under the cloned agent-context-substrate project data\... directory.
-- Explain that project_root is the ACS artifact root, while workspace_scope defaults to all so any Codex workspace can finalize on Stop.
-- Use scripts/setup-codex-windows.ps1 as the default install path.
-- Explain that new installs default to trigger_strategy=hook-enqueue, summary_mode=auto, wiki_auto_mode=apply-flexible, wiki_write_judge_mode=auto, and wiki_auto_min_score=0.85.
-- Explain that the Stop hook durably enqueues and returns quickly, while a singleton worker performs latest-wins finalize jobs with retries, fingerprint guards, and global serialization.
-- Explain that LLM Wiki content is added when the write judge approves evidence-backed flexible patches, not only when the user explicitly asks for each wiki write.
-- If plain codex resolves to an npm shim, prefer the direct codex.exe path reported by setup-codex or doctor-codex for CLI/TUI hook review.
-- If tools are missing, mention Python.Python.3.13, Git.Git, and Obsidian.Obsidian winget package IDs, then ask before installing them.
-- After install, explain doctor-codex, config-codex paths, and diagnose-codex.
-- Do not bypass non-managed hook trust. Ask me before reviewing/trusting the hook, then prefer `Codex app -> Settings -> Hooks` to review and trust the agent-context-substrate Stop hook. Use CLI /hooks or the Hooks need review modal only as alternate review paths.
-- Do not install ~/.codex/hooks.json by default. Mention --user-hook-fallback only if plugin hooks are unavailable.
-- For final validation, run a real interactive Stop hook smoke test and confirm a quick enqueue, eventual queue completion, generated data\... artifacts, summary metadata, wiki decision artifact, and a search-knowledge recovery hit.
+Full Access, sandbox settings, and approval mode are separate from hook trust. Review may be required again when hook definitions or commands change, including after reinstall/repair. ACS setup does not bypass this step. If the runtime lacks a hook review surface or misses Stop events, use manual finalize or the watcher.
+
+To verify actual execution, observe a Stop event for a thread inside the configured scope and inspect its packet/recovery/ledger artifacts. Installed files or a healthy doctor report alone are insufficient evidence. In `data/index/codex_hook_events.jsonl`, `enqueued` means the hook recorded a job, `finalized` means the worker finished it, and `skipped` means no processing occurred. Events include the plugin root, script path and launcher Python to distinguish installations. An outside-scope skip (restricted mode) can appear as a successful hook run in Codex. The Codex UI label may still read `Running Stop hook: Finalizing Codex thread into Agent Context Substrate`; under `hook-enqueue` it covers only the enqueue handoff, so also check `codex-status` until pending jobs return to zero.
+
+A `retry` or `dead_letter` job is not a successful result. Inspect and recover it:
+
+```powershell
+& $AcsCli codex-jobs list --status dead_letter
+& $AcsCli codex-jobs retry --job-id '<ID>'
 ```
 
-## 10. Common confusion
+Then drain with the `next_command` that `codex-jobs retry` prints.
 
-- Full Access, approval mode, and sandbox settings are not the same as hook trust.
-- ACS does not modify Codex SQLite or rollout JSONL files.
-- New Codex installs default to judge-gated `apply-flexible`; failed or low-confidence judge runs leave review-required artifacts instead of writing the LLM Wiki.
-- `project_root` is the ACS artifact root. It should not be treated as a workspace boundary; use restricted `workspace_scope` and `allowed_workspace_roots` only when an explicit allowlist is desired.
-- `doctor-codex` checks setup health; `diagnose-codex --fix` repairs only safe ACS local files.
-- `--user-hook-fallback` is optional and should not be used together with a working plugin hook unless you are intentionally testing duplicate-hook behavior.
-- `codex-watch` scans history for explicit recovery/backfill. It is not the normal queue worker and should not be run blindly with default scope.
-- Obsidian is optional. ACS creates the LLM Wiki folder, but the user must open it as a vault in Obsidian.
+## 6. Manual finalize and watcher fallback
+
+Inspect available threads, then finalize a chosen ID:
+
+```powershell
+& $AcsCli codex-status --codex-home $AcsCodex
+& $AcsCli codex-finalize --thread-id '<THREAD_ID>' `
+  --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
+```
+
+Manual processing does not require hook trust. For a one-pass watcher run:
+
+```powershell
+& $AcsCli codex-watch --once --idle-seconds 300 `
+  --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
+```
+
+`--once` writes artifacts for eligible idle threads; it is not a dry-run. It is a recovery/backfill tool, not the queue worker, so do not run it blindly as a permanent service. The watcher scans the selected Codex home without any workspace filter, so older sessions from other projects may be exported into `$AcsRoot`. Raising `--idle-seconds` delays recently modified sessions but still permits older ones. `processed=0` means no eligible unprocessed threads were processed; it does not prove hook execution. Omit `--once` to keep polling; stop with Ctrl+C.
+
+## 7. Diagnose, repair, and open the wiki
+
+| Symptom | Check / action |
+| --- | --- |
+| CLI executable missing | Inspect `.venv` Python and pip output; confirm Python 3.11+ |
+| Required doctor check fails | Read the named check and confirm explicit project/wiki/Codex paths |
+| Doctor is healthy but no automatic packet | Check plugin enablement, hook trust, Stop event delivery, queue/worker state in `codex-status`, and `workspace_scope` |
+| `codex_plugin_registered=missing` | Run `codex plugin add agent-context-substrate@personal --json` |
+| Codex source files missing | Confirm the Codex home used by your runtime contains local sessions |
+| Hook stops after a move/update | Compare installed config, Python path, hook definitions, and trust |
+| Obsidian has no vault | Open the chosen wiki folder as a vault manually |
+
+For required setup failures, request local ACS repair with explicit paths:
+
+```powershell
+& $AcsCli diagnose-codex --fix --codex-home $AcsCodex `
+  --project-root $AcsRoot --wiki-root $AcsWiki
+```
+
+When required checks fail, repair reruns setup for the wiki skeleton, plugin/config, bundled hook, and marketplace assets. This also switches an existing ACS user-hook installation to the bundled default while preserving other handlers. It does not fix every warning, install all missing tools, or grant trust. Review hook changes afterward.
+
+Open `<WIKI_ROOT>` in Obsidian with `Open folder as vault` if desired. Default `packet-only` stores session outputs in ACS `data/`, while reviewed wiki patches are optional. Treat source sessions, derived artifacts, local config, and provenance as private; inspect them before sharing.

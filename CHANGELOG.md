@@ -2,6 +2,35 @@
 
 All notable changes to Agent Context Substrate are summarized here.
 
+## Unreleased
+
+## v0.2.3
+
+- Exclude injected Codex workspace-instruction and environment messages from conversation summaries while retaining original rollout line provenance.
+- Preserve literal instruction examples when explicit user-input events identify them, and retain mixed or quoted requests.
+
+## v0.2.2
+
+- Default Codex setup, wizard, and repair to the plugin-owned Stop hook; retain the global user hook only as an explicit opt-in.
+- Back up and retire ACS-only global hook files during migration so Codex no longer reports mixed user hook representations alongside other integrations' TOML hooks.
+- Preserve unrelated hook handlers and metadata, and avoid reporting a missing optional user hook as a problem in plugin mode.
+
+## v0.2.1
+
+### Fixed
+
+- Read the Windows plugin root inside Python so bundled Stop hooks also launch from PowerShell sessions and paths containing shell metacharacters.
+- Select one Stop trigger during installation; user-hook mode disables bundled registration, while plugin mode removes only ACS user handlers and preserves unrelated hooks.
+- Keep older versioned plugin caches available to running hosts during reinstall.
+- Record hook installation paths and launcher Python; preserve Unicode CLI errors as valid JSON on Windows.
+- Add shell-level Windows launcher, installation mode-switching and mixed-handler regression coverage.
+
+### Documentation
+
+- Add a linked architecture preview to both READMEs and publish the standalone interactive diagram from `main` under `docs/site/`.
+- Consolidate installation, runtime, operations and release guidance; align command examples, hook trust, opt-in summary modes and wiki review behavior with source.
+- Remove superseded design and implementation plans from the current documentation; their history remains in Git.
+
 ## v0.2.0 - local release candidate
 
 ### Added
@@ -70,7 +99,9 @@ All notable changes to Agent Context Substrate are summarized here.
 - Semantic lint now flags duplicate active claims and stale claim atoms.
 - Wiki patch proposals include lifecycle metadata, and managed block conflicts are skipped with explicit reasons instead of being applied blindly.
 
-### Verified
+### Historical validation
+
+The following results were recorded for the local release candidate. They are not a current-checkout validation baseline.
 
 - Hardened retrieval expansion and wiki patch planning against forged path traversal inputs.
 - Project test suite: `408 passed, 12 skipped` on native Windows.

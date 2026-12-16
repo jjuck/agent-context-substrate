@@ -59,7 +59,7 @@ def test_windows_codex_docs_explain_one_shot_and_diagnostic_commands() -> None:
         "Obsidian.Obsidian",
         "npm shim",
         "%LOCALAPPDATA%\\OpenAI\\Codex\\bin",
-        "--user-hook-fallback",
+        "--install-user-hook",
         "codex plugin add agent-context-substrate@personal",
         "codex_plugin_registered",
         "agent-context-substrate@personal",

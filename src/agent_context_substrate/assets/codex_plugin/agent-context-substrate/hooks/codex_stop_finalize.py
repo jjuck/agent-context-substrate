@@ -21,7 +21,8 @@ def main() -> int:
         )
     except Exception as exc:
         output = _failure(f"ACS Codex finalize hook failed: {exc}")
-    print(json.dumps(output, ensure_ascii=False))
+    # ASCII JSON stays valid UTF-8 even when the Windows console uses a legacy code page.
+    print(json.dumps(output, ensure_ascii=True))
     return 0
 
 
