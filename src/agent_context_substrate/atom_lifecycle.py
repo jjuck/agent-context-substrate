@@ -249,18 +249,39 @@ def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[
     """Refs hidden from default retrieval and promotion.
 
     ``claim:<atom_id>`` / ``decision:<atom_id>`` for extracted atoms and
-    ``<kind>-revision:<event_id>`` for statements that exist only in the ledger.
+    ``<kind>-revision:<event_id>`` for statements that exist only in the ledger. With
+    ``as_of``, statements introduced by revisions approved after that time are hidden too.
     """
 
     if not lifecycle_ledger_path(paths).exists():
         return set()
     state = compute_atom_state(paths, as_of=as_of)
-    return {
+    refs = {
         node_id
         for entry in state.atoms.values()
         if entry.status in INACTIVE_ATOM_STATUSES
         for node_id in entry.node_ids()
     }
+    if as_of:
+        # Statements introduced by revisions approved after the cutoff did not exist yet.
+        existing = {node_id for entry in state.atoms.values() for node_id in entry.node_ids()}
+        current = compute_atom_state(paths)
+        refs |= {
+            node_id
+            for entry in current.atoms.values()
+            for node_id in entry.node_ids()
+            if node_id not in existing
+        }
+    return refs
+
+
+def approved_event_ids(paths: HarnessPaths, *, as_of: str | None = None) -> set[str]:
+    """Revision events approved (and applied) by ``as_of``."""
+
+    if not lifecycle_ledger_path(paths).exists():
+        return set()
+    state = compute_atom_state(paths, as_of=as_of)
+    return {event_id for event_id, status in state.event_status.items() if status == "approved"}
 
 
 def materialize_atom_state(paths: HarnessPaths) -> tuple[Path, AtomLifecycleState]:

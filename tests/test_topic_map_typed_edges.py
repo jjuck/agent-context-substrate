@@ -211,3 +211,38 @@ def test_as_of_follows_edges_of_atoms_active_at_that_time(tmp_path: Path) -> Non
     assert evidence not in _graph(paths, "JSON files")  # c-old is superseded today
     assert evidence in _graph(paths, "JSON files", as_of="2026-12-05T00:00:00+00:00")
 
+
+def test_as_of_hides_revisions_approved_after_the_cutoff(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    first = _approve(paths, "c-perf", "Index storage must answer under 20ms", 10)
+    revision_node = f"topic-map-node:claim-revision:{first}"
+    edge = f"topic-map-edge:claim-revision:{first}->claim:c-perf:supersedes"
+
+    before = _graph(paths, "answer under", as_of="2026-12-05T00:00:00+00:00")
+    assert "topic-map-node:claim:c-perf" in before
+    assert revision_node not in before and edge not in before
+    # Same for an extracted replacement: the ledger edge is not shown before its approval.
+    _approve(paths, "c-old", "Index storage uses SQLite FTS5", 12)
+    assert "topic-map-edge:claim:c-new->claim:c-old:supersedes" not in _graph(
+        paths, "supersedes", edge_types=frozenset({"supersedes"}), as_of="2026-12-11T00:00:00+00:00"
+    )
+    assert revision_node in _graph(paths, "answer under")
+
+
+def test_graph_filter_settings_also_drive_final_lifecycle_filter(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _approve(paths, "c-old", "Index storage uses SQLite FTS5", 10)
+    export_topic_map(
+        topic_map=build_topic_map(project_root=paths.project_root, wiki_root=paths.project_root / "wiki"),
+        project_root=paths.project_root,
+    )
+
+    def search(graph_filter: GraphFilter) -> set[str]:
+        hits = search_knowledge("JSON files", project_root=paths.project_root, wiki_root=paths.project_root / "wiki",
+                                mode="graph", graph_depth=1, limit=200, graph_filter=graph_filter)
+        return {hit.provenance[0] for hit in hits}
+
+    assert "topic-map-node:claim:c-old" not in search(GraphFilter())
+    assert "topic-map-node:claim:c-old" in search(GraphFilter(include_history=True))
+    assert "topic-map-node:claim:c-old" in search(GraphFilter(as_of="2026-12-05T00:00:00+00:00"))
+

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .atom_lifecycle import inactive_atom_refs
+from .atom_lifecycle import approved_event_ids, inactive_atom_refs
 from .paths import HarnessPaths
 from .retrieval_ids import encode_hit_id
 from .retrieval_scoring import make_snippet, score_text
@@ -15,6 +15,12 @@ from .safe_paths import is_safe_project_artifact_path
 GRAPH_DIRECTIONS = ("both", "out", "in")
 DEFAULT_HUB_LIMIT = 50
 DEFAULT_GRAPH_BUDGET = 200
+
+
+@dataclass(frozen=True)
+class _CutoffView:
+    hidden_refs: set[str]
+    approved_events: set[str]
 
 
 @dataclass(frozen=True)
@@ -37,14 +43,17 @@ class GraphFilter:
     hub_limit: int | None = DEFAULT_HUB_LIMIT
     budget: int = DEFAULT_GRAPH_BUDGET
 
-    def allows(self, edge: dict[str, object], inactive_at_cutoff: set[str] | None = None) -> bool:
+    def allows(self, edge: dict[str, object], cutoff: "_CutoffView | None" = None) -> bool:
         if self.edge_types is not None and str(edge.get("type", "")) not in self.edge_types:
             return False
         if self.include_history:
             return True
-        if inactive_at_cutoff is not None:
-            return not {str(edge.get("source", "")), str(edge.get("target", ""))} & inactive_at_cutoff
         metadata = edge.get("metadata")
+        if cutoff is not None:
+            event_id = str(metadata.get("event_id", "")) if isinstance(metadata, dict) else ""
+            if event_id and event_id not in cutoff.approved_events:
+                return False  # ledger edge whose revision was not approved yet
+            return not {str(edge.get("source", "")), str(edge.get("target", ""))} & cutoff.hidden_refs
         status = str(metadata.get("status", "active")) if isinstance(metadata, dict) else "active"
         return self.include_history or status != "historical"
 
@@ -59,11 +68,13 @@ def search_topic_map(
     graph_filter = graph_filter or GraphFilter()
     if graph_filter.direction not in GRAPH_DIRECTIONS:
         raise ValueError(f"Unsupported graph direction: {graph_filter.direction!r}")
-    inactive_at_cutoff = (
-        inactive_atom_refs(HarnessPaths(project_root=project_root), as_of=graph_filter.as_of)
-        if graph_filter.as_of and not graph_filter.include_history
-        else None
-    )
+    cutoff = None
+    if graph_filter.as_of and not graph_filter.include_history:
+        paths = HarnessPaths(project_root=project_root)
+        cutoff = _CutoffView(
+            hidden_refs=inactive_atom_refs(paths, as_of=graph_filter.as_of),
+            approved_events=approved_event_ids(paths, as_of=graph_filter.as_of),
+        )
     index_dir = project_root / "data" / "index"
     if not index_dir.exists():
         return []
@@ -79,7 +90,7 @@ def search_topic_map(
         edges = [
             edge
             for edge in payload.get("edges", [])
-            if isinstance(edge, dict) and graph_filter.allows(edge, inactive_at_cutoff)
+            if isinstance(edge, dict) and graph_filter.allows(edge, cutoff)
         ]
         nodes_by_id = {str(node.get("node_id", "")): node for node in nodes if str(node.get("node_id", ""))}
         seed_node_ids: set[str] = set()

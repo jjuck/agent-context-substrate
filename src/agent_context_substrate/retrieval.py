@@ -95,7 +95,10 @@ def search_knowledge(
             as_of=as_of or (graph_filter.as_of if graph_filter else None),
         )
         hits.extend(_search_topic_map(terms, project_root, graph_depth=graph_depth, graph_filter=graph_filter))
-        hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
+        # Same settings as traversal, whether they came as arguments or inside graph_filter.
+        hits = _drop_inactive_atom_hits(
+            hits, project_root, include_history=graph_filter.include_history, as_of=graph_filter.as_of
+        )
         return rank_hits(hits)[: max(0, limit)]
     if normalized_mode == "recovery":
         hits.extend(_search_recovery_briefs(terms, project_root))
