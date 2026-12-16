@@ -246,3 +246,31 @@ def test_graph_filter_settings_also_drive_final_lifecycle_filter(tmp_path: Path)
     assert "topic-map-node:claim:c-old" in search(GraphFilter(include_history=True))
     assert "topic-map-node:claim:c-old" in search(GraphFilter(as_of="2026-12-05T00:00:00+00:00"))
 
+
+def test_synthetic_node_stays_filtered_after_its_statement_is_extracted(tmp_path: Path) -> None:
+    from agent_context_substrate.atoms import atom_content_key
+
+    paths = _setup(tmp_path)
+    new_text = "Index storage must answer under 20ms"
+    first = _approve(paths, "c-perf", new_text, 3)
+    synthetic = f"topic-map-node:claim-revision:{first}"
+    assert synthetic in _graph(paths, "under 20ms")  # exports the map with the synthetic node
+
+    claims = paths.project_root / "data" / "atoms" / "claims.jsonl"
+    rows = [json.loads(line) for line in claims.read_text(encoding="utf-8").splitlines()]
+    rows.append({"atom_id": "c-20", "text": new_text, "source_refs": ["packet:p3#micro-1"],
+                 "content_key": atom_content_key("claim", new_text)})
+    _write_jsonl(claims, rows)
+    retract, _ = propose_atom_revision(
+        paths=paths, kind="retract", target="c-20", evidence_refs=["codex-thread:t#messages=11"],
+        event_time="2026-12-05T00:00:00+00:00", reason="wrong",
+    )
+    assert review_atom_revision(paths=paths, event_id=retract.event_id, decision="approved") == "approved"
+
+    # The previously exported map still holds the synthetic node; it must be hidden too.
+    hits = search_knowledge("under 20ms", project_root=paths.project_root, wiki_root=paths.project_root / "wiki",
+                            mode="graph", graph_depth=1, limit=200)
+    found = {hit.provenance[0] for hit in hits}
+    assert synthetic not in found
+    assert "topic-map-node:claim:c-20" not in _graph(paths, "under 20ms")
+

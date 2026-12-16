@@ -480,13 +480,13 @@ def _add_revision_edges(builder: _TopicMapBuilder, project_root: Path) -> None:
     # Statements that exist only in the ledger get one node, named after the revision that
     # introduced them, so later revisions of them (A -> B -> C) chain through it.
     for entry in state.atoms.values():
-        if not entry.atom_ids and entry.events:
+        if not entry.atom_ids and entry.introduced_by:
             builder.add_node(
                 entry.node_ids()[0],
                 entry.kind,
                 entry.text,
                 source_path="data/atoms/lifecycle.jsonl",
-                metadata={"content_key": entry.content_key, "revision_event": entry.events[0]},
+                metadata={"content_key": entry.content_key, "revision_event": entry.introduced_by},
             )
     for event_id, event in state.events.items():  # ledger order
         if state.event_status.get(event_id) != "approved" or event.kind != "revise" or not event.new_key:
@@ -541,7 +541,7 @@ def _apply_lifecycle_status(builder: _TopicMapBuilder, project_root: Path) -> No
     state = compute_atom_state(paths)
     inactive: set[str] = set()
     for entry in state.atoms.values():
-        for node_id in entry.node_ids():
+        for node_id in entry.ref_ids():
             builder.update_node_metadata(
                 node_id, lifecycle_status=entry.status, content_key=entry.content_key, revision=entry.revision
             )
