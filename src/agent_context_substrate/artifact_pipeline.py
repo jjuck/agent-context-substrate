@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
+from .atom_sources import load_message_roles
 from .atoms import (
     ClaimAtom,
     extract_claim_atoms,
@@ -53,33 +54,34 @@ def export_atoms(*, packet_id: str, paths: HarnessPaths) -> list[Path]:
             f"Missing v2 micro summary artifact: {micro_path}. Run build-context-packet --summary-mode first."
         )
     micro_summaries = [load_micro_summary_v2(micro_path)]
+    message_roles = load_message_roles(paths=paths, micro_summaries=micro_summaries)
     atom_dir = paths.project_root / "data" / "atoms"
     atom_dir.mkdir(parents=True, exist_ok=True)
     exports = [
         (
             "claims.jsonl",
             f"{packet_id}-claim-",
-            [atom.to_dict() for atom in extract_claim_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_claim_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "decisions.jsonl",
             f"{packet_id}-decision-",
-            [atom.to_dict() for atom in extract_decision_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_decision_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "entities.jsonl",
             f"{packet_id}-entity-",
-            [atom.to_dict() for atom in extract_entity_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_entity_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "concepts.jsonl",
             f"{packet_id}-concept-",
-            [atom.to_dict() for atom in extract_concept_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_concept_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "questions.jsonl",
             f"{packet_id}-question-",
-            [atom.to_dict() for atom in extract_question_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_question_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
     ]
     written_paths: list[Path] = []

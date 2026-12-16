@@ -110,6 +110,8 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 
 `extract-atoms`는 V2 micro summary에서 **claim, decision, entity, concept, question**을 각각 JSONL로 export합니다. `ea83152`의 [`export_atoms(...)`](../src/agent_context_substrate/artifact_pipeline.py)와 CLI help가 다섯 종류를 구현합니다. 그러나 `propose-promotions`가 읽는 것은 **claim atoms만**입니다. 다른 atom 유형이 바로 promotion/patch 입력이 되는 것은 아닙니다.
 
+모든 atom에는 식별·출처 필드가 붙습니다. `atom_id`는 packet 안의 순번이라 재요약하면 바뀌므로, 같은 의미를 가리키는 안정적 키로 `content_key`(atom 종류 + NFKC·소문자·공백 정규화 본문의 해시)를 씁니다. 정확히 일치할 때만 같은 키이며, 표현이 다른 문장은 유사도로 합치지 않습니다. `evidence_message_ids`는 항목 단위 근거 메시지(없으면 micro 범위)이고, `source_kind`는 그 메시지의 role 중 가장 강한 출처(`user` > `tool` > `assistant`, 원본을 못 찾으면 `unknown`)입니다. role은 Codex/Claude raw export(`data/exports/raw/`) 또는 Hermes `state.db`에서 읽습니다. 이 필드가 없는 기존 JSONL도 그대로 읽힙니다.
+
 후보 생성과 patch 계획은 project artifact만 쓰며 wiki를 수정하지 않습니다. `review-promotion`의 accept/reject/supersede/apply는 후보 상태 기록입니다. `apply` 상태 기록과 실제 wiki 쓰기는 별개입니다. 후보 accepted 상태가 모든 patch apply의 필수 승인 gate라고 가정하면 안 됩니다.
 
 `apply-wiki-patch`는 `--apply`가 없으면 dry-run입니다. 지원 write operations는 `create_page`, `insert_claim_block`, `append_section`, `append_managed_section`입니다. proposed operation status, 안전한 wiki target, 지원 operation, create/managed-block conflict를 검사합니다. `add_link`, `mark_stale` 등 지원 밖 operation은 skip합니다. skipped reasons를 확인해야 합니다. 수동 `apply-wiki-patch --apply`와 자동 flexible apply의 non-dry-run은 recoverable transaction 안에서 실행됩니다(page, index, log, promotion 상태, applied log를 snapshot하고 `prepared` → `committed`, 일반 실패는 snapshot 복원 후 `rolled_back`, 중단된 `prepared`는 다음 apply 전에 복구).
