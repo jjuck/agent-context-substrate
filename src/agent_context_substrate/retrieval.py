@@ -6,6 +6,7 @@ import json
 import sqlite3
 
 from .atom_lifecycle import inactive_atom_refs
+from .retrieval_atoms import find_atom_rows, search_atoms
 from .paths import HarnessPaths
 from .retrieval_graph import (
     find_topic_map_edge as _find_topic_map_edge,
@@ -82,7 +83,9 @@ def search_knowledge(
 
     hits.extend(_search_wiki(terms, wiki_root))
     hits.extend(_search_packets(terms, project_root))
-    hits.extend(_search_topic_map(terms, project_root))
+    atom_hits = search_atoms(terms, project_root)
+    hits.extend(atom_hits)
+    hits.extend(_without_atom_duplicates(_search_topic_map(terms, project_root), atom_hits))
     hits.extend(_search_promotions(terms, project_root))
     hits.extend(_search_wiki_patches(terms, project_root))
     if include_raw:
@@ -90,6 +93,17 @@ def search_knowledge(
 
     hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
     return rank_hits(hits)[: max(0, limit)]
+
+
+def _without_atom_duplicates(graph_hits: list[RetrievalHit], atom_hits: list[RetrievalHit]) -> list[RetrievalHit]:
+    """Drop topic-map atom nodes already answered by a grouped atom hit (knowledge mode only)."""
+
+    covered = {ref for hit in atom_hits for ref in hit.provenance}
+    return [
+        hit
+        for hit in graph_hits
+        if not (hit.source_type == "topic_map_node" and _hit_atom_refs(hit) <= covered)
+    ]
 
 
 def _drop_inactive_atom_hits(
@@ -140,6 +154,33 @@ def expand_hit(
             hit=hit,
             content=content,
             metadata={"source_type": source_type, "source_path": source_path},
+        )
+
+    if source_type == "atom":
+        kind = str(payload.get("atom_kind", ""))
+        rows = find_atom_rows(project_root, kind, [str(item) for item in payload.get("atom_ids", [])])
+        if not rows:
+            raise ValueError(f"Atom hit no longer matches {source_path}: {payload.get('atom_ids')}")
+        content = "\n".join(json.dumps(row, ensure_ascii=False, indent=2) for row in rows)
+        source_refs: list[str] = []
+        for row in rows:
+            source_refs.extend(str(ref) for ref in row.get("source_refs", []) or [] if str(ref) not in source_refs)
+        hit = _hit_from_payload(payload, content=str(rows[0].get("text") or rows[0].get("name") or ""))
+        return RetrievalHitDetail(
+            hit=hit,
+            content=content,
+            metadata={
+                "source_type": source_type,
+                "source_path": source_path,
+                "atom_kind": kind,
+                "content_key": payload.get("content_key", ""),
+                "atom_ids": [row.get("atom_id") for row in rows],
+                "source_refs": source_refs,
+                "evidence_message_ids": sorted(
+                    {int(item) for row in rows for item in row.get("evidence_message_ids", []) or []}
+                ),
+                "source_kinds": sorted({str(row.get("source_kind") or "unknown") for row in rows}),
+            },
         )
 
     if source_type in {"packet", "unit_summary", "micro_summary", "recovery_packet"}:

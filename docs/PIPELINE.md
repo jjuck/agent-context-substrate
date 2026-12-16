@@ -191,11 +191,11 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 
 | Mode | 입력 |
 | --- | --- |
-| `knowledge` | wiki Markdown, packet 내부 unit/micro summaries, topic map, promotion/patch/applied records |
+| `knowledge` | wiki Markdown, packet 내부 unit/micro summaries, atoms(claim/decision/concept/entity/question), topic map, promotion/patch/applied records |
 | `recovery` | RecoveryBrief와 packet recovery 필드; source priority를 먼저 적용 |
 | `graph` | 저장된 topic-map nodes/edges/paths; graph depth로 주변 연결 확장 |
 
-Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요. 정정으로 비활성화된 atom은 topic map·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
+Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. knowledge 모드는 `data/atoms/*.jsonl`을 직접 검색합니다. 같은 `content_key`(여러 세션에서 나온 같은 문장)의 atom은 hit 하나로 묶이고, provenance에 모든 atom id와 source ref가, snippet에 근거 미리보기와 등장 횟수가 붙습니다. 이미 atom hit로 답한 topic-map atom node는 knowledge 모드에서 반복하지 않습니다(graph 모드는 그대로). `expand-hit`는 atom 행 원문과 `source_refs`, `evidence_message_ids`, `source_kinds`를 돌려줍니다. 정정으로 비활성화된 atom은 검색·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
 
 ### 검색 품질 평가 (`eval-retrieval`)
 

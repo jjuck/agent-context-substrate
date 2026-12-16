@@ -70,21 +70,22 @@ def _search(paths: HarnessPaths, **kwargs) -> list[str]:
     hits = search_knowledge(
         "topic map storage", project_root=paths.project_root, wiki_root=paths.project_root / "wiki", limit=50, **kwargs
     )
-    return [provenance for hit in hits for provenance in hit.provenance]
+    # Knowledge mode answers with atom hits, graph mode with topic-map nodes: compare the atom ref.
+    return [provenance.removeprefix("topic-map-node:") for hit in hits for provenance in hit.provenance]
 
 
 def test_superseded_claims_leave_default_search_but_stay_in_history(tmp_path: Path) -> None:
     paths = _setup(tmp_path)
-    assert "topic-map-node:claim:p1-claim-1" in _search(paths)
+    assert "claim:p1-claim-1" in _search(paths)
 
     reviewed_at = datetime(2026, 12, 5, tzinfo=timezone.utc)
     _approve_revision(paths, now=reviewed_at)
 
-    assert "topic-map-node:claim:p1-claim-1" not in _search(paths)
-    assert "topic-map-node:claim:p1-claim-1" in _search(paths, include_history=True)
+    assert "claim:p1-claim-1" not in _search(paths)
+    assert "claim:p1-claim-1" in _search(paths, include_history=True)
     before_review = (reviewed_at - timedelta(days=1)).isoformat()
-    assert "topic-map-node:claim:p1-claim-1" in _search(paths, as_of=before_review)
-    assert "topic-map-node:claim:p1-claim-1" not in _search(paths, mode="graph")
+    assert "claim:p1-claim-1" in _search(paths, as_of=before_review)
+    assert "claim:p1-claim-1" not in _search(paths, mode="graph")
 
 
 def test_new_promotions_skip_superseded_claims(tmp_path: Path) -> None:
