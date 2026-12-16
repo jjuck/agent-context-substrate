@@ -1,0 +1,17 @@
+{"id": "sym-error-code", "category": "symbol", "query": "ERR_LOCK_TIMEOUT", "expected": ["wiki:20 지식/error-codes.md"]}
+{"id": "sym-fallback", "category": "symbol", "query": "fallback_reason codex_cli_unavailable", "expected": ["wiki:20 지식/summary-fallback.md"]}
+{"id": "sym-env-var", "category": "symbol", "query": "AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT", "expected": ["wiki:20 지식/wiki-root.md"]}
+{"id": "sym-command", "category": "symbol", "query": "codex-jobs retry", "expected": ["claim:pk-s2-claim-1"]}
+{"id": "ko-exact-full-access", "category": "korean", "query": "전체권한", "expected": ["wiki:20 지식/codex-hook-trust.md"]}
+{"id": "ko-exact-sqlite", "category": "korean", "query": "SQLite 도입 검토", "expected": ["wiki:30 결정/storage-decision.md"]}
+{"id": "ko-inflected-encoding", "category": "korean", "query": "콘솔 코드페이지 문제", "expected": ["wiki:20 지식/windows-encoding.md"]}
+{"id": "para-hook-approval", "category": "paraphrase", "query": "훅 승인은 어디서 하나요", "expected": ["wiki:20 지식/codex-hook-trust.md"]}
+{"id": "para-cross-lingual", "category": "paraphrase", "query": "작업이 계속 실패하면 어떻게 되나", "expected": ["wiki:20 지식/durable-queue.md"]}
+{"id": "para-worker-gives-up", "category": "paraphrase", "query": "worker gives up after repeated failures", "expected": ["wiki:20 지식/durable-queue.md"]}
+{"id": "multi-retry-lifecycle", "category": "multi_session", "query": "jobs retry attempts dead-lettered", "expected": ["claim:pk-s1-claim-1", "claim:pk-s2-claim-1"]}
+{"id": "update-index-storage", "category": "update", "query": "topic map index", "expected": ["claim:pk-new-claim-1"], "forbidden": ["claim:pk-old-claim-1"]}
+{"id": "time-index-before-change", "category": "point_in_time", "query": "topic map index JSON", "expected": ["claim:pk-old-claim-1"], "as_of": "2026-12-09T00:00:00+00:00"}
+{"id": "abstain-recipe", "category": "abstain", "query": "banana smoothie recipe", "abstain": true}
+{"id": "abstain-quantum", "category": "abstain", "query": "양자컴퓨터 큐비트 오류정정", "abstain": true}
+{"id": "rank-hook-trust-en", "category": "ranking", "query": "where to trust the Stop hook", "expected": ["wiki:20 지식/codex-hook-trust.md"]}
+{"id": "rank-dead-letter", "category": "ranking", "query": "retry dead_letter job", "expected": ["wiki:20 지식/durable-queue.md"]}

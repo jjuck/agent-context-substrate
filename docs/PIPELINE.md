@@ -197,6 +197,21 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 
 Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요. 정정으로 비활성화된 atom은 topic map·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
 
+### 검색 품질 평가 (`eval-retrieval`)
+
+검색 방식을 바꾸기 전후를 같은 기준으로 비교하려고 고정 corpus 평가를 둡니다. corpus는 `project/`(project root), `wiki/`, `queries.jsonl`로 구성되며, 평가는 임시 복사본에서 topic map을 다시 만든 뒤 실행하므로 fixture를 수정하지 않습니다.
+
+- 각 질의는 `expected`(정답 hit id: `wiki:<path>`, `claim:<atom_id>` 등 provenance 항목) 또는 `abstain: true`(아무것도 나오지 않아야 함)를 가집니다. `forbidden`(상위 k에 나오면 안 되는 id, 예: 대체된 지식), `as_of`, `include_history`, `mode`도 지정할 수 있습니다.
+- 지표: Recall@5/10(정답 하나 이상), full-evidence recall(정답 전부), MRR(첫 정답 순위의 역수 평균), forbidden rate, abstain accuracy, p50/p95 latency(질의별 중앙값 기준). 카테고리(symbol, korean, paraphrase, multi_session, update, point_in_time, ranking, abstain)별 지표도 냅니다.
+- 기준선: `tests/fixtures/retrieval_eval/baseline.lexical.json`은 현재 lexical 검색의 품질 지표입니다(latency는 기계마다 달라 제외). 테스트가 이 값과 일치하는지 확인하므로, 검색을 개선했다면 `--write-baseline`으로 갱신하고 변경 이유를 커밋에 남깁니다.
+
+```bash
+agent-context-substrate eval-retrieval --corpus tests/fixtures/retrieval_eval \
+  --baseline tests/fixtures/retrieval_eval/baseline.lexical.json --fail-on-regression
+```
+
+현재 lexical 기준선에서 의역(paraphrase)·언어 교차 질의와 순위(ranking) 질의가 약점입니다. 이후 검색 변경(atom source, FTS 인덱스)은 이 지표가 나빠지지 않을 때만 기본값이 됩니다.
+
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, provenance를 담습니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
