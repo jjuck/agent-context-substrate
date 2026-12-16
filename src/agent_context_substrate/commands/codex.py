@@ -325,6 +325,8 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         include_raw=args.include_raw,
         mode=args.mode,
         graph_depth=args.graph_depth,
+        include_history=getattr(args, "include_history", False),
+        as_of=getattr(args, "as_of", None),
     )
     if args.json:
         print(json.dumps([hit.to_dict() for hit in hits], ensure_ascii=False, indent=2))

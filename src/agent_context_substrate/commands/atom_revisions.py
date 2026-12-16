@@ -14,6 +14,7 @@ from ..atom_lifecycle import (
     propose_atom_revision,
     review_atom_revision,
 )
+from ..artifact_pipeline import export_revision_promotion_candidates
 from ..paths import HarnessPaths
 
 AddProjectRootArgument = Callable[[argparse.ArgumentParser], None]
@@ -99,12 +100,19 @@ def handle_atom_revisions_command(*, args: Any, paths: HarnessPaths) -> int:
             )
             print(f"event_id={args.event_id}")
             print(f"status={status}")
+            if status == "approved":
+                revision_promotions = export_revision_promotion_candidates(paths=paths)
+                if revision_promotions is not None:
+                    print(f"wiki_review_candidates={revision_promotions}")
             if status in {"conflict", "stale"}:
                 print("note=not applied; re-propose against the current revision after checking the evidence")
             return 0 if status in {"approved", "rejected"} else 2
         if action == "state":
             path, state = materialize_atom_state(paths)
             print(path)
+            revision_promotions = export_revision_promotion_candidates(paths=paths)
+            if revision_promotions is not None:
+                print(revision_promotions)
             print(f"atoms={len(state.atoms)} events={len(state.events)}")
             return 0
     except (KeyError, ValueError) as exc:

@@ -97,6 +97,8 @@ class AtomLifecycleState:
     atoms: dict[str, AtomStateEntry]
     event_status: dict[str, str]
     events: dict[str, AtomRevisionEvent]
+    # Approvals recorded with --allow-weak-evidence (decision revised on assistant/unknown evidence).
+    weak_approvals: frozenset[str] = frozenset()
 
     def status_of(self, content_key: str) -> str:
         entry = self.atoms.get(content_key)
@@ -148,14 +150,25 @@ def load_lifecycle_records(paths: HarnessPaths) -> list[dict[str, Any]]:
     return _read_jsonl(lifecycle_ledger_path(paths))
 
 
-def fold_lifecycle(base_atoms: dict[str, AtomStateEntry], records: list[dict[str, Any]]) -> AtomLifecycleState:
-    """Deterministically replay reviews (in ledger order) over the extracted atoms."""
+def fold_lifecycle(
+    base_atoms: dict[str, AtomStateEntry],
+    records: list[dict[str, Any]],
+    *,
+    as_of: str | None = None,
+) -> AtomLifecycleState:
+    """Deterministically replay reviews (in ledger order) over the extracted atoms.
+
+    ``as_of`` replays only reviews recorded at or before that time (point-in-time view).
+    """
+
+    cutoff = _parse_time(_normalize_time(as_of)) if as_of else None
 
     atoms = {
         key: AtomStateEntry(**{**asdict(entry), "atom_ids": list(entry.atom_ids)}) for key, entry in base_atoms.items()
     }
     events: dict[str, AtomRevisionEvent] = {}
     event_status: dict[str, str] = {}
+    weak_approvals: set[str] = set()
     for record in records:
         record_type = record.get("record")
         if record_type == "proposal":
@@ -166,6 +179,8 @@ def fold_lifecycle(base_atoms: dict[str, AtomStateEntry], records: list[dict[str
             continue
         if record_type != "review":
             continue
+        if cutoff is not None and _parse_time(str(record.get("reviewed_at") or "")) > cutoff:
+            continue
         event_id = str(record.get("event_id") or "")
         if event_status.get(event_id) != "proposed":
             continue  # unknown event or already final
@@ -173,7 +188,11 @@ def fold_lifecycle(base_atoms: dict[str, AtomStateEntry], records: list[dict[str
             event_status[event_id] = "rejected"
             continue
         event_status[event_id] = _apply(atoms, events[event_id])
-    return AtomLifecycleState(atoms=atoms, event_status=event_status, events=events)
+        if record.get("forced_weak_evidence"):
+            weak_approvals.add(event_id)
+    return AtomLifecycleState(
+        atoms=atoms, event_status=event_status, events=events, weak_approvals=frozenset(weak_approvals)
+    )
 
 
 def _apply(atoms: dict[str, AtomStateEntry], event: AtomRevisionEvent) -> str:
@@ -209,8 +228,22 @@ def _apply(atoms: dict[str, AtomStateEntry], event: AtomRevisionEvent) -> str:
     return "approved"
 
 
-def compute_atom_state(paths: HarnessPaths) -> AtomLifecycleState:
-    return fold_lifecycle(load_revisable_atoms(paths), load_lifecycle_records(paths))
+def compute_atom_state(paths: HarnessPaths, *, as_of: str | None = None) -> AtomLifecycleState:
+    return fold_lifecycle(load_revisable_atoms(paths), load_lifecycle_records(paths), as_of=as_of)
+
+
+def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[str]:
+    """``claim:<atom_id>`` / ``decision:<atom_id>`` refs hidden from default retrieval and promotion."""
+
+    if not lifecycle_ledger_path(paths).exists():
+        return set()
+    state = compute_atom_state(paths, as_of=as_of)
+    return {
+        f"{entry.kind}:{atom_id}"
+        for entry in state.atoms.values()
+        if entry.status in INACTIVE_ATOM_STATUSES
+        for atom_id in entry.atom_ids
+    }
 
 
 def materialize_atom_state(paths: HarnessPaths) -> tuple[Path, AtomLifecycleState]:
@@ -313,6 +346,7 @@ def review_atom_revision(
                 "event_id": event_id,
                 "decision": decision,
                 "note": note,
+                "forced_weak_evidence": bool(decision == "approved" and event.target_kind == "decision" and weak),
                 "reviewed_at": _iso(now or datetime.now(timezone.utc)),
             },
         )

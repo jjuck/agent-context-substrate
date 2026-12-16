@@ -121,6 +121,9 @@ claim/decision atom의 정정은 추가만 하는 원장 `data/atoms/lifecycle.j
 - 승인 시점에 대상의 revision이 제안의 `base_revision`과 다르면 `conflict`, 대상이 이미 더 최근 근거를 반영했으면 `stale`로 남고 적용되지 않습니다. 오래된 근거를 늦게 처리해도 승인된 정정을 되돌리지 못합니다.
 - decision 정정은 근거의 `source_kind`가 `user` 또는 `tool`이어야 승인됩니다. assistant 발화만 근거면 `--allow-weak-evidence`로 명시해야 합니다.
 - 상태: atom은 `active`/`superseded`/`retracted`/`tombstoned`, 사건은 `proposed`/`approved`/`rejected`/`conflict`/`stale`. `tombstoned`는 파생 지식에서 숨기는 것이며 원본 삭제가 아닙니다.
+- 검색·promotion 연계: `search-knowledge`(knowledge/graph 모드)와 `propose-promotions`는 superseded/retracted/tombstoned atom을 기본으로 제외합니다. `--include-history`로 이력까지 보고, `--as-of <ISO>`로 그 시각까지 검토된 상태를 기준으로 봅니다.
+- 이미 accepted/applied된 promotion의 claim이 정정되면, 승인 시 `data/promotions/atom-revisions.json`에 검토 후보가 생깁니다. wiki는 직접 바꾸지 않으며 `plan-wiki-patches --promotion-file data/promotions/atom-revisions.json` 이후 기존 검토·apply 경로를 거칩니다.
+- `lint-promotions`는 적용되지 않은 승인(`atom_revision_conflict`/`atom_revision_stale`), 약한 근거로 강제 승인된 decision(`atom_revision_weak_decision`), 14일 넘게 대기 중인 제안(`atom_revision_backlog`)을 경고합니다.
 
 후보 생성과 patch 계획은 project artifact만 쓰며 wiki를 수정하지 않습니다. `review-promotion`의 accept/reject/supersede/apply는 후보 상태 기록입니다. `apply` 상태 기록과 실제 wiki 쓰기는 별개입니다. 후보 accepted 상태가 모든 patch apply의 필수 승인 gate라고 가정하면 안 됩니다.
 
@@ -192,7 +195,7 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 | `recovery` | RecoveryBrief와 packet recovery 필드; source priority를 먼저 적용 |
 | `graph` | 저장된 topic-map nodes/edges/paths; graph depth로 주변 연결 확장 |
 
-Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요.
+Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요. 정정으로 비활성화된 atom은 topic map·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 

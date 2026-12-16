@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
+from .atom_lifecycle import compute_atom_state, inactive_atom_refs, lifecycle_ledger_path
 from .atom_sources import load_message_roles
 from .atoms import (
     ClaimAtom,
@@ -125,9 +126,15 @@ def load_claim_atoms_for_packet(*, packet_id: str, paths: HarnessPaths) -> list[
 
 def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple[Path, Path]:
     packet_id = safe_artifact_stem(packet_id, label="packet id")
+    # Claims an approved revision superseded/retracted/tombstoned are history, not new knowledge.
+    inactive = inactive_atom_refs(paths)
     candidates = propose_promotion_candidates(
         packet_id=packet_id,
-        claims=load_claim_atoms_for_packet(packet_id=packet_id, paths=paths),
+        claims=[
+            claim
+            for claim in load_claim_atoms_for_packet(packet_id=packet_id, paths=paths)
+            if f"claim:{claim.atom_id}" not in inactive
+        ],
     )
     promotions_dir = paths.project_root / "data" / "promotions"
     promotions_dir.mkdir(parents=True, exist_ok=True)
@@ -142,6 +149,88 @@ def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple
         encoding="utf-8",
     )
     return json_path, markdown_path
+
+
+REVISION_PROMOTIONS_ID = "atom-revisions"
+_PROMOTED_STATUSES = {"accepted", "applied"}
+
+
+def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
+    """Turn approved revisions of already-promoted claims into reviewable wiki candidates.
+
+    The wiki is never edited here: candidates go through plan-wiki-patches / apply like any other.
+    Returns the promotion file path, or None when no promoted claim was revised.
+    """
+
+    state = compute_atom_state(paths)
+    promotions_dir = paths.project_root / "data" / "promotions"
+    json_path = promotions_dir / f"{REVISION_PROMOTIONS_ID}.json"
+    previous = {
+        str(item.get("candidate_id")): item
+        for item in (_load_json_list(json_path) if json_path.exists() else [])
+        if isinstance(item, dict)
+    }
+    promoted_by_claim: dict[str, list[dict[str, object]]] = {}
+    for item in load_all_promotion_payloads(paths):
+        if str(item.get("packet_id")) == REVISION_PROMOTIONS_ID or item.get("status") not in _PROMOTED_STATUSES:
+            continue
+        for evidence in item.get("evidence", []) or []:
+            if str(evidence).startswith("claim:"):
+                promoted_by_claim.setdefault(str(evidence), []).append(item)
+
+    candidates: list[PromotionCandidate] = []
+    for event_id, event in state.events.items():
+        if state.event_status[event_id] != "approved" or event.target_kind != "claim":
+            continue
+        target = state.atoms.get(event.target_key)
+        if target is None:
+            continue
+        for atom_id in target.atom_ids:
+            for original in promoted_by_claim.get(f"claim:{atom_id}", []):
+                candidate_id = f"{REVISION_PROMOTIONS_ID}-{event_id}-{original.get('candidate_id')}"
+                revise = event.kind == "revise"
+                candidates.append(
+                    PromotionCandidate(
+                        candidate_id=candidate_id,
+                        packet_id=REVISION_PROMOTIONS_ID,
+                        kind="wiki_update",
+                        target_page=str(original.get("target_page") or ""),
+                        reason=(
+                            f"Approved {event.kind} {event_id} changes claim {atom_id}, which was "
+                            f"{original.get('status')} as {original.get('candidate_id')}. Review the page before applying."
+                        ),
+                        evidence=[f"revision:{event_id}", *event.evidence_refs, f"supersedes-claim:{atom_id}"],
+                        proposed_change=event.new_text if revise else f"Remove or correct: {target.text}",
+                        proposed_action="update_existing" if revise else "review_required",
+                        confidence=0.8,
+                        status=str(previous.get(candidate_id, {}).get("status") or "pending"),
+                        category=_optional_text(original.get("category")),
+                        language=_optional_text(original.get("language")),
+                        page_type=_optional_text(original.get("page_type")),
+                        placement_reason=_optional_text(original.get("placement_reason")),
+                    )
+                )
+    if not candidates and not previous:
+        return None
+    promotions_dir.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(
+        json.dumps([candidate.to_dict() for candidate in candidates], ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    (promotions_dir / f"{REVISION_PROMOTIONS_ID}.md").write_text(
+        render_promotion_candidates_markdown(packet_id=REVISION_PROMOTIONS_ID, candidates=candidates),
+        encoding="utf-8",
+    )
+    return json_path
+
+
+def _load_json_list(path: Path) -> list[object]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return payload if isinstance(payload, list) else []
+
+
+def _optional_text(value: object) -> str | None:
+    return str(value) if value else None
 
 
 def load_promotion_candidates(path: Path) -> list[PromotionCandidate]:
@@ -674,6 +763,7 @@ def lint_promotions(
         applied_patch_records=applied_patch_records,
         claim_atoms=load_jsonl_dicts(atoms_dir / "claims.jsonl") if include_atoms else [],
         concept_atoms=load_jsonl_dicts(atoms_dir / "concepts.jsonl") if include_atoms else [],
+        atom_lifecycle=compute_atom_state(paths) if include_atoms and lifecycle_ledger_path(paths).exists() else None,
     )
 
 

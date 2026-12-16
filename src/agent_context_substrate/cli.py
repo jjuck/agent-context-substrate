@@ -832,6 +832,12 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")
     search_parser.add_argument("--graph-depth", type=int, default=0)
+    search_parser.add_argument(
+        "--include-history",
+        action="store_true",
+        help="Also return atoms that approved revisions superseded, retracted or tombstoned",
+    )
+    search_parser.add_argument("--as-of", default=None, help="Evaluate atom revisions as reviewed at this ISO-8601 time")
     search_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     _add_project_root_argument(search_parser)
 
