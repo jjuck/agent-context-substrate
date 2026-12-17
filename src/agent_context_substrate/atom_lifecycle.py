@@ -374,8 +374,13 @@ def propose_atom_revision(
                 raise ValueError("new text normalizes to the same atom; nothing to revise")
         elif new_text:
             raise ValueError(f"{kind} does not take new text")
+        effective_base = target_entry.revision if base_revision is None else int(base_revision)
+        # The base revision is part of the identity: a retry against the same base is a
+        # no-op, while re-proposing a conflicted correction against a newer base is new.
         event_id = "rev-" + hashlib.sha256(
-            json.dumps([kind, target_key, new_key, refs, event_time_utc], ensure_ascii=False).encode("utf-8")
+            json.dumps(
+                [kind, target_key, new_key, refs, event_time_utc, effective_base], ensure_ascii=False
+            ).encode("utf-8")
         ).hexdigest()[:20]
         if event_id in state.events:
             return state.events[event_id], False
@@ -384,7 +389,7 @@ def propose_atom_revision(
             kind=kind,
             target_key=target_key,
             target_kind=target_entry.kind,
-            base_revision=target_entry.revision if base_revision is None else int(base_revision),
+            base_revision=effective_base,
             evidence_refs=refs,
             source_kind=source_kind_for_refs(paths=paths, refs=refs),
             event_time=event_time_utc,

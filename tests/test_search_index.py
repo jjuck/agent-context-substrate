@@ -120,3 +120,13 @@ def test_cli_rebuild_and_status(tmp_path: Path, capsys) -> None:
     assert "documents=2" in capsys.readouterr().out
     assert main([*args, "--status"]) == 0
     assert "status=fresh" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["project#1", "a&b=c #2", "100% 프로젝트"])
+def test_index_paths_with_uri_reserved_characters(tmp_path: Path, name: str) -> None:
+    project, wiki = _setup(tmp_path / name)
+    rebuild_search_index(project, wiki)
+
+    assert index_status(project, wiki) == "fresh"
+    assert query_search_index(project, ["신뢰해"])[0][0].provenance == ["wiki:20 지식/hooks.md"]
+

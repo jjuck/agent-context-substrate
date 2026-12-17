@@ -135,7 +135,7 @@ def query_search_index(project_root: Path, terms: list[str], *, limit: int = MAX
 
     path = search_index_path(project_root)
     rankings: list[list[RetrievalHit]] = []
-    with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as connection:
+    with contextlib.closing(_connect_read_only(path)) as connection:
         for table, match in (("trigram", _trigram_query(terms)), ("word", _word_query(terms))):
             if not match:
                 continue
@@ -223,9 +223,15 @@ def _word_query(terms: list[str]) -> str:
     return " OR ".join(f"{_quote(term)}*" for term in terms)
 
 
+def _connect_read_only(path: Path) -> sqlite3.Connection:
+    """Open read-only via a properly escaped file URI (paths may contain '#', '?', '%', spaces, non-ASCII)."""
+
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
 def _read_meta(path: Path) -> dict[str, str] | None:
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as connection:
+        with contextlib.closing(_connect_read_only(path)) as connection:
             return dict(connection.execute("SELECT key, value FROM meta").fetchall())
     except sqlite3.DatabaseError:
         return None
