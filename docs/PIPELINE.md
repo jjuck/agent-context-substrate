@@ -110,6 +110,21 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 
 `extract-atoms`는 V2 micro summary에서 **claim, decision, entity, concept, question**을 각각 JSONL로 export합니다. `ea83152`의 [`export_atoms(...)`](../src/agent_context_substrate/artifact_pipeline.py)와 CLI help가 다섯 종류를 구현합니다. 그러나 `propose-promotions`가 읽는 것은 **claim atoms만**입니다. 다른 atom 유형이 바로 promotion/patch 입력이 되는 것은 아닙니다.
 
+모든 atom에는 식별·출처 필드가 붙습니다. `atom_id`는 packet 안의 순번이라 재요약하면 바뀌므로, 같은 의미를 가리키는 안정적 키로 `content_key`(atom 종류 + NFKC·소문자·공백 정규화 본문의 해시)를 씁니다. 정확히 일치할 때만 같은 키이며, 표현이 다른 문장은 유사도로 합치지 않습니다. `evidence_message_ids`는 항목 단위 근거 메시지(없으면 micro 범위)이고, `source_kind`는 그 메시지의 role 중 가장 강한 출처(`user` > `tool` > `assistant`, 원본을 못 찾으면 `unknown`)입니다. role은 Codex/Claude raw export(`data/exports/raw/`) 또는 Hermes `state.db`에서 읽습니다. 이 필드가 없는 기존 JSONL도 그대로 읽힙니다.
+
+### Atom 정정 원장 (`atom-revisions`)
+
+claim/decision atom의 정정은 추가만 하는 원장 `data/atoms/lifecycle.jsonl`에 기록하고, 현재 상태는 `data/atoms/state.json`으로 다시 계산합니다(`atom-revisions state`). 추출된 atom JSONL과 원본 세션은 바꾸지 않습니다.
+
+- `propose --kind revise|retract|tombstone --target <content_key|atom_id> --evidence <ref> --event-time <ISO> --reason <text>`: 근거 ref가 하나 이상 필요하고, 대상은 이 프로젝트의 atom이어야 합니다. 같은 내용의 제안은 다시 기록되지 않습니다. `event_time`(원본에서 일어난 시각)과 `ingested_at`(기록 시각)을 따로 저장합니다.
+- 제안만으로는 아무것도 바뀌지 않습니다. `approve`/`reject`로 검토하며, 승인은 검토 순서대로 적용됩니다.
+- 승인 시점에 대상의 revision이 제안의 `base_revision`과 다르면 `conflict`, 대상이 이미 더 최근 근거를 반영했으면 `stale`로 남고 적용되지 않습니다. 오래된 근거를 늦게 처리해도 승인된 정정을 되돌리지 못합니다.
+- decision 정정은 근거의 `source_kind`가 `user` 또는 `tool`이어야 승인됩니다. assistant 발화만 근거면 `--allow-weak-evidence`로 명시해야 합니다.
+- 상태: atom은 `active`/`superseded`/`retracted`/`tombstoned`, 사건은 `proposed`/`approved`/`rejected`/`conflict`/`stale`. `tombstoned`는 파생 지식에서 숨기는 것이며 원본 삭제가 아닙니다.
+- 검색·promotion 연계: `search-knowledge`(knowledge/graph 모드)와 `propose-promotions`는 superseded/retracted/tombstoned atom을 기본으로 제외합니다. `--include-history`로 이력까지 보고, `--as-of <ISO>`로 그 시각까지 검토된 상태를 기준으로 봅니다.
+- 이미 accepted/applied된 promotion의 claim이 정정되면, 승인 시 `data/promotions/atom-revisions.json`에 검토 후보가 생깁니다. wiki는 직접 바꾸지 않으며 `plan-wiki-patches --promotion-file data/promotions/atom-revisions.json` 이후 기존 검토·apply 경로를 거칩니다. 정정이 여러 번 이어지면(A→B→C) 후보는 현재 문장(C)을 제안하고, 더 이상 현재가 아닌 대기(pending) 후보는 `superseded`로 바뀝니다. 더 새로운 사건으로 퇴역(tombstone 등)한 문장을 오래된 정정이 되살리려 하면 `stale`로 처리됩니다. 이미 반영된 정정의 결과 문장이 나중에 철회·tombstone되면 새 검토 후보가 생기고, `superseded` 후보는 기본 검색에서 빠집니다(`--include-history`로 포함). 원장에만 있는 대체 문장(추출된 atom이 없는 경우)은 topic map에 `<kind>-revision:<event_id>` 노드로 들어가 검색됩니다. 제안 시점의 대상 문장을 원장에 함께 저장하므로, 패킷을 다시 추출해 원래 atom 행이 바뀌어도 승인된 정정은 유지됩니다.
+- `lint-promotions`는 적용되지 않은 승인(`atom_revision_conflict`/`atom_revision_stale`), 약한 근거로 강제 승인된 decision(`atom_revision_weak_decision`), 14일 넘게 대기 중인 제안(`atom_revision_backlog`)을 경고합니다.
+
 후보 생성과 patch 계획은 project artifact만 쓰며 wiki를 수정하지 않습니다. `review-promotion`의 accept/reject/supersede/apply는 후보 상태 기록입니다. `apply` 상태 기록과 실제 wiki 쓰기는 별개입니다. 후보 accepted 상태가 모든 patch apply의 필수 승인 gate라고 가정하면 안 됩니다.
 
 `apply-wiki-patch`는 `--apply`가 없으면 dry-run입니다. 지원 write operations는 `create_page`, `insert_claim_block`, `append_section`, `append_managed_section`입니다. proposed operation status, 안전한 wiki target, 지원 operation, create/managed-block conflict를 검사합니다. `add_link`, `mark_stale` 등 지원 밖 operation은 skip합니다. skipped reasons를 확인해야 합니다. 수동 `apply-wiki-patch --apply`와 자동 flexible apply의 non-dry-run은 recoverable transaction 안에서 실행됩니다(page, index, log, promotion 상태, applied log를 snapshot하고 `prepared` → `committed`, 일반 실패는 snapshot 복원 후 `rolled_back`, 중단된 `prepared`는 다음 apply 전에 복구).
@@ -157,6 +172,7 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 | summary cache | `data/cache/summaries/<cache_key>.json` | cache on |
 | judge verdict | `data/exports/evals/<packet_id>-summary-judge.json` | judge opt-in |
 | atoms | `data/atoms/claims.jsonl`, `decisions.jsonl`, `entities.jsonl`, `concepts.jsonl`, `questions.jsonl` | extract-atoms |
+| atom lifecycle | `data/atoms/lifecycle.jsonl`(원장), `data/atoms/state.json`(재계산 가능한 현재 상태) | atom-revisions |
 | promotion candidates | `data/promotions/<packet_id>.json`, `.md` | propose-promotions |
 | wiki patch proposal | `data/wiki_patches/<packet_id>.json`, `.md` | plan-wiki-patches |
 | applied patch log | `data/wiki_patches/applied.jsonl` | 실제 적용된 operation |
@@ -179,7 +195,7 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 | `recovery` | RecoveryBrief와 packet recovery 필드; source priority를 먼저 적용 |
 | `graph` | 저장된 topic-map nodes/edges/paths; graph depth로 주변 연결 확장 |
 
-Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요.
+Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요. 정정으로 비활성화된 atom은 topic map·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 

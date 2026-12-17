@@ -66,6 +66,7 @@ def build_topic_map(*, project_root: Path, wiki_root: Path) -> TopicMap:
 
     _add_context_packets(builder, project_root)
     _add_claim_atoms(builder, project_root)
+    _add_ledger_statements(builder, project_root)
     _add_structured_atoms(builder, project_root)
     _add_promotion_candidates(builder, project_root)
     _add_wiki_patches(builder, project_root)
@@ -216,6 +217,38 @@ def _add_claim_atoms(builder: _TopicMapBuilder, project_root: Path) -> None:
                 packet_node = f"packet:{packet_id}"
                 builder.add_node(packet_node, "packet", packet_id)
                 builder.add_edge(packet_node, claim_node, "contains_claim")
+
+
+def _add_ledger_statements(builder: _TopicMapBuilder, project_root: Path) -> None:
+    """Statements that exist only in the revision ledger (reviewed replacements) as searchable nodes."""
+
+    from .atom_lifecycle import compute_atom_state, lifecycle_ledger_path
+    from .paths import HarnessPaths
+
+    paths = HarnessPaths(project_root=project_root)
+    if not lifecycle_ledger_path(paths).exists():
+        return
+    state = compute_atom_state(paths)
+    for entry in state.atoms.values():
+        if entry.atom_ids or not entry.introduced_by:
+            continue
+        event = state.events.get(entry.introduced_by)
+        node_id = entry.node_ids()[0]
+        builder.add_node(
+            node_id,
+            entry.kind,
+            entry.text,
+            source_path="data/atoms/lifecycle.jsonl",
+            metadata={
+                "content_key": entry.content_key,
+                "revision_event": entry.introduced_by,
+                "status": entry.status,
+            },
+        )
+        for ref in (event.evidence_refs if event else []):
+            evidence_node = f"evidence:{ref}"
+            builder.add_node(evidence_node, "evidence", ref, metadata={"ref": ref})
+            builder.add_edge(node_id, evidence_node, "supported_by")
 
 
 def _add_structured_atoms(builder: _TopicMapBuilder, project_root: Path) -> None:

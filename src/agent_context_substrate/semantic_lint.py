@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .atom_lifecycle import AtomLifecycleState
 from .wiki_patches import WikiPatchProposal
 
 
@@ -43,6 +45,9 @@ def lint_promotion_substrate(
     claim_atoms: list[dict[str, object]] | None = None,
     concept_atoms: list[dict[str, object]] | None = None,
     promotion_backlog_threshold: int | None = None,
+    atom_lifecycle: AtomLifecycleState | None = None,
+    revision_backlog_days: int = 14,
+    now: datetime | None = None,
 ) -> SemanticLintReport:
     issues: list[SemanticLintIssue] = []
     promotion_candidate_ids = {str(candidate.get("candidate_id", "")) for candidate in promotions}
@@ -89,6 +94,12 @@ def lint_promotion_substrate(
     issues.extend(_lint_duplicate_concepts(concept_atoms or []))
     if promotion_backlog_threshold is not None:
         issues.extend(_lint_promotion_backlog(promotions, threshold=promotion_backlog_threshold))
+    if atom_lifecycle is not None:
+        issues.extend(
+            _lint_atom_lifecycle(
+                atom_lifecycle, backlog_days=revision_backlog_days, now=now or datetime.now(timezone.utc)
+            )
+        )
 
     return SemanticLintReport(issues=issues)
 
@@ -210,6 +221,54 @@ def _lint_promotion_backlog(promotions: list[dict[str, object]], *, threshold: i
             message=f"Pending promotion backlog is {pending_count}, meeting or exceeding threshold {threshold}.",
         )
     ]
+
+
+def _lint_atom_lifecycle(
+    state: AtomLifecycleState, *, backlog_days: int, now: datetime
+) -> list[SemanticLintIssue]:
+    issues: list[SemanticLintIssue] = []
+    backlog_cutoff = now - timedelta(days=backlog_days)
+    for event_id, event in state.events.items():
+        status = state.event_status[event_id]
+        ref = f"revision:{event_id}"
+        if status in {"conflict", "stale"}:
+            issues.append(
+                SemanticLintIssue(
+                    code=f"atom_revision_{status}",
+                    severity="warning",
+                    ref=ref,
+                    message=(
+                        f"Approved {event.kind} of {event.target_key} was not applied ({status}); "
+                        "re-propose it against the current revision if the evidence still holds."
+                    ),
+                )
+            )
+        elif status == "proposed" and event.ingested_at:
+            ingested = datetime.fromisoformat(event.ingested_at.replace("Z", "+00:00"))
+            if ingested.tzinfo is None:
+                ingested = ingested.replace(tzinfo=timezone.utc)
+            if ingested < backlog_cutoff:
+                issues.append(
+                    SemanticLintIssue(
+                        code="atom_revision_backlog",
+                        severity="warning",
+                        ref=ref,
+                        message=f"Revision proposal has waited for review more than {backlog_days} days.",
+                    )
+                )
+        if event_id in state.weak_approvals:
+            issues.append(
+                SemanticLintIssue(
+                    code="atom_revision_weak_decision",
+                    severity="warning",
+                    ref=ref,
+                    message=(
+                        f"Decision {event.target_key} was revised on {event.source_kind} evidence only "
+                        "(approved with --allow-weak-evidence)."
+                    ),
+                )
+            )
+    return issues
 
 
 def _normalize_name(value: str) -> str:

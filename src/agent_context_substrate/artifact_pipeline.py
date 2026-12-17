@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 from typing import Callable
 
+from .atom_lifecycle import compute_atom_state, inactive_atom_refs, lifecycle_ledger_path
+from .atom_sources import load_message_roles
 from .atoms import (
     ClaimAtom,
+    atom_content_key,
     extract_claim_atoms,
     extract_concept_atoms,
     extract_decision_atoms,
@@ -53,33 +56,34 @@ def export_atoms(*, packet_id: str, paths: HarnessPaths) -> list[Path]:
             f"Missing v2 micro summary artifact: {micro_path}. Run build-context-packet --summary-mode first."
         )
     micro_summaries = [load_micro_summary_v2(micro_path)]
+    message_roles = load_message_roles(paths=paths, micro_summaries=micro_summaries)
     atom_dir = paths.project_root / "data" / "atoms"
     atom_dir.mkdir(parents=True, exist_ok=True)
     exports = [
         (
             "claims.jsonl",
             f"{packet_id}-claim-",
-            [atom.to_dict() for atom in extract_claim_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_claim_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "decisions.jsonl",
             f"{packet_id}-decision-",
-            [atom.to_dict() for atom in extract_decision_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_decision_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "entities.jsonl",
             f"{packet_id}-entity-",
-            [atom.to_dict() for atom in extract_entity_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_entity_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "concepts.jsonl",
             f"{packet_id}-concept-",
-            [atom.to_dict() for atom in extract_concept_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_concept_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
         (
             "questions.jsonl",
             f"{packet_id}-question-",
-            [atom.to_dict() for atom in extract_question_atoms(packet_id=packet_id, micro_summaries=micro_summaries)],
+            [atom.to_dict() for atom in extract_question_atoms(packet_id=packet_id, micro_summaries=micro_summaries, message_roles=message_roles)],
         ),
     ]
     written_paths: list[Path] = []
@@ -123,9 +127,15 @@ def load_claim_atoms_for_packet(*, packet_id: str, paths: HarnessPaths) -> list[
 
 def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple[Path, Path]:
     packet_id = safe_artifact_stem(packet_id, label="packet id")
+    # Claims an approved revision superseded/retracted/tombstoned are history, not new knowledge.
+    inactive = inactive_atom_refs(paths)
     candidates = propose_promotion_candidates(
         packet_id=packet_id,
-        claims=load_claim_atoms_for_packet(packet_id=packet_id, paths=paths),
+        claims=[
+            claim
+            for claim in load_claim_atoms_for_packet(packet_id=packet_id, paths=paths)
+            if f"claim:{claim.atom_id}" not in inactive
+        ],
     )
     promotions_dir = paths.project_root / "data" / "promotions"
     promotions_dir.mkdir(parents=True, exist_ok=True)
@@ -140,6 +150,143 @@ def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple
         encoding="utf-8",
     )
     return json_path, markdown_path
+
+
+REVISION_PROMOTIONS_ID = "atom-revisions"
+_PROMOTED_STATUSES = {"accepted", "applied"}
+
+
+def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
+    """Turn approved revisions of already-promoted claims into reviewable wiki candidates.
+
+    Each promoted claim is followed through its revision ancestry (A -> B -> C) to the
+    statement that is current now, so one candidate proposes C. A pending candidate for an
+    intermediate statement that is no longer current is marked ``superseded``; accepted or
+    applied ones stay as history. The wiki is never edited here: candidates go through
+    plan-wiki-patches / apply like any other. Returns the promotion file path, or None
+    when no promoted claim was revised.
+    """
+
+    state = compute_atom_state(paths)
+    promotions_dir = paths.project_root / "data" / "promotions"
+    json_path = promotions_dir / f"{REVISION_PROMOTIONS_ID}.json"
+    previous = {
+        str(item.get("candidate_id")): item
+        for item in (_load_json_list(json_path) if json_path.exists() else [])
+        if isinstance(item, dict)
+    }
+    promoted_by_claim: dict[str, list[dict[str, object]]] = {}
+    for item in load_all_promotion_payloads(paths):
+        if str(item.get("packet_id")) == REVISION_PROMOTIONS_ID or item.get("status") not in _PROMOTED_STATUSES:
+            continue
+        for evidence in item.get("evidence", []) or []:
+            if str(evidence).startswith("claim:"):
+                promoted_by_claim.setdefault(str(evidence), []).append(item)
+    key_by_claim = {
+        f"claim:{atom_id}": entry.content_key
+        for entry in state.atoms.values()
+        if entry.kind == "claim"
+        for atom_id in entry.atom_ids
+    }
+
+    candidates: list[PromotionCandidate] = []
+    for claim_ref, originals in sorted(promoted_by_claim.items()):
+        # The promoted text identifies the statement durably; atom ids are positional and a
+        # re-extraction may reuse them for a different statement.
+        promoted_keys = {
+            atom_content_key("claim", str(original.get("proposed_change") or ""))
+            for original in originals
+            if original.get("proposed_change")
+        }
+        start_key = next((key for key in sorted(promoted_keys) if key in state.atoms), None)
+        if start_key is None:
+            start_key = key_by_claim.get(claim_ref)
+        if start_key is None or state.atoms[start_key].status == "active":
+            continue
+        chain, terminal = _revision_chain(state, start_key)
+        atom_id = claim_ref.removeprefix("claim:")
+        revised = terminal.status == "active"
+        event_refs = [f"revision:{event_id}" for event_id, _ in chain]
+        evidence_refs = [ref for _, event in chain for ref in event.evidence_refs]
+        last_event_id = chain[-1][0] if chain else ""
+        for original in originals:
+            # The last approved event is part of the identity: retiring a statement that an
+            # earlier (already applied) correction introduced is a new change needing review.
+            candidate_id = (
+                f"{REVISION_PROMOTIONS_ID}-{original.get('candidate_id')}-{terminal.content_key}-{last_event_id}"
+            )
+            candidates.append(
+                PromotionCandidate(
+                    candidate_id=candidate_id,
+                    packet_id=REVISION_PROMOTIONS_ID,
+                    kind="wiki_update",
+                    target_page=str(original.get("target_page") or ""),
+                    reason=(
+                        f"Approved revisions ({', '.join(event_id for event_id, _ in chain) or last_event_id}) changed "
+                        f"claim {atom_id}, which was {original.get('status')} as {original.get('candidate_id')}. "
+                        "Review the page before applying."
+                    ),
+                    evidence=[*event_refs, *dict.fromkeys(evidence_refs), f"supersedes-claim:{atom_id}"],
+                    proposed_change=terminal.text if revised else f"Remove or correct: {terminal.text}",
+                    proposed_action="update_existing" if revised else "review_required",
+                    confidence=0.8,
+                    status=str(previous.get(candidate_id, {}).get("status") or "pending"),
+                    category=_optional_text(original.get("category")),
+                    language=_optional_text(original.get("language")),
+                    page_type=_optional_text(original.get("page_type")),
+                    placement_reason=_optional_text(original.get("placement_reason")),
+                )
+            )
+    if not candidates and not previous:
+        return None
+    current_ids = {candidate.candidate_id for candidate in candidates}
+    retired = [
+        {**item, "status": "superseded"} if item.get("status") == "pending" else item
+        for candidate_id, item in previous.items()
+        if candidate_id not in current_ids
+    ]
+    promotions_dir.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(
+        json.dumps([candidate.to_dict() for candidate in candidates] + retired, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    (promotions_dir / f"{REVISION_PROMOTIONS_ID}.md").write_text(
+        render_promotion_candidates_markdown(packet_id=REVISION_PROMOTIONS_ID, candidates=candidates),
+        encoding="utf-8",
+    )
+    return json_path
+
+
+def _revision_chain(state, start_key: str):
+    """Approved events from ``start_key`` to its current statement, and that statement's entry."""
+
+    approved_by_target = {
+        event.target_key: (event_id, event)
+        for event_id, event in state.events.items()
+        if state.event_status.get(event_id) == "approved"
+    }
+    chain = []
+    entry = state.atoms[start_key]
+    seen = {start_key}
+    while entry.status != "active":
+        step = approved_by_target.get(entry.content_key)
+        if step is None:
+            break
+        chain.append(step)
+        if step[1].kind != "revise" or step[1].new_key in seen or step[1].new_key not in state.atoms:
+            break
+        seen.add(step[1].new_key)
+        entry = state.atoms[step[1].new_key]
+    return chain, entry
+
+
+def _load_json_list(path: Path) -> list[object]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return payload if isinstance(payload, list) else []
+
+
+def _optional_text(value: object) -> str | None:
+    return str(value) if value else None
 
 
 def load_promotion_candidates(path: Path) -> list[PromotionCandidate]:
@@ -672,6 +819,7 @@ def lint_promotions(
         applied_patch_records=applied_patch_records,
         claim_atoms=load_jsonl_dicts(atoms_dir / "claims.jsonl") if include_atoms else [],
         concept_atoms=load_jsonl_dicts(atoms_dir / "concepts.jsonl") if include_atoms else [],
+        atom_lifecycle=compute_atom_state(paths) if include_atoms and lifecycle_ledger_path(paths).exists() else None,
     )
 
 

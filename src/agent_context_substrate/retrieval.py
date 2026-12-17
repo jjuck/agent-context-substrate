@@ -5,6 +5,7 @@ from typing import Any
 import json
 import sqlite3
 
+from .atom_lifecycle import inactive_atom_refs
 from .paths import HarnessPaths
 from .retrieval_graph import (
     find_topic_map_edge as _find_topic_map_edge,
@@ -47,12 +48,17 @@ def search_knowledge(
     include_raw: bool = False,
     mode: str = "knowledge",
     graph_depth: int = 0,
+    include_history: bool = False,
+    as_of: str | None = None,
 ) -> list[RetrievalHit]:
     """Search durable wiki, packet artifacts, summaries, topic map, and optionally raw messages.
 
     This is intentionally vectorless for the MVP: it provides deterministic,
     read-only retrieval with provenance so Hermes can use it as a RAG-like
     fallback while performing user requests.
+
+    Atoms that an approved revision superseded, retracted or tombstoned are left out
+    unless ``include_history`` is set; ``as_of`` evaluates that lifecycle at a past time.
     """
     project_root = Path(project_root)
     wiki_root = Path(wiki_root)
@@ -67,6 +73,7 @@ def search_knowledge(
     hits: list[RetrievalHit] = []
     if normalized_mode == "graph":
         hits.extend(_search_topic_map(terms, project_root, graph_depth=graph_depth))
+        hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
         return rank_hits(hits)[: max(0, limit)]
     if normalized_mode == "recovery":
         hits.extend(_search_recovery_briefs(terms, project_root))
@@ -76,12 +83,43 @@ def search_knowledge(
     hits.extend(_search_wiki(terms, wiki_root))
     hits.extend(_search_packets(terms, project_root))
     hits.extend(_search_topic_map(terms, project_root))
-    hits.extend(_search_promotions(terms, project_root))
+    hits.extend(_search_promotions(terms, project_root, include_history=include_history))
     hits.extend(_search_wiki_patches(terms, project_root))
     if include_raw:
         hits.extend(_search_raw_messages(terms, project_root))
 
+    hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
     return rank_hits(hits)[: max(0, limit)]
+
+
+def _drop_inactive_atom_hits(
+    hits: list[RetrievalHit],
+    project_root: Path,
+    *,
+    include_history: bool,
+    as_of: str | None,
+) -> list[RetrievalHit]:
+    if include_history:
+        return hits
+    inactive = inactive_atom_refs(HarnessPaths(project_root=project_root), as_of=as_of)
+    if not inactive:
+        return hits
+    return [hit for hit in hits if not _hit_atom_refs(hit) & inactive]
+
+
+def _hit_atom_refs(hit: RetrievalHit) -> set[str]:
+    refs: set[str] = set()
+    for item in hit.provenance:
+        if item.startswith("topic-map-node:"):
+            refs.add(item.removeprefix("topic-map-node:"))
+        elif item.startswith("topic-map-edge:"):
+            endpoints = item.removeprefix("topic-map-edge:").rsplit(":", 1)[0]
+            refs.update(endpoints.split("->", 1))
+        elif item.startswith("topic-map-path:"):
+            refs.update(item.removeprefix("topic-map-path:").split("->"))
+        else:
+            refs.add(item)
+    return refs
 
 
 def expand_hit(

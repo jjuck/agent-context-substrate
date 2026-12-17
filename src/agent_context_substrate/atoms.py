@@ -1,9 +1,72 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
+import hashlib
+import unicodedata
 
 from .models import EvidenceBackedText, MicroSummaryV2
+
+SOURCE_KIND_USER = "user"
+SOURCE_KIND_TOOL = "tool"
+SOURCE_KIND_ASSISTANT = "assistant"
+SOURCE_KIND_UNKNOWN = "unknown"
+SOURCE_KINDS = (SOURCE_KIND_USER, SOURCE_KIND_TOOL, SOURCE_KIND_ASSISTANT, SOURCE_KIND_UNKNOWN)
+
+# session_id -> {message_id: role}; used to tell user-, tool- and assistant-backed atoms apart.
+MessageRoles = Mapping[str, Mapping[int, str]]
+
+
+def normalize_atom_text(value: str) -> str:
+    """Normalize text for identity: NFKC, casefold, collapsed whitespace, no trailing punctuation."""
+
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    normalized = " ".join(normalized.split())
+    return normalized.rstrip(" .,;:!?。")
+
+
+def atom_content_key(kind: str, text: str) -> str:
+    """Stable identity for an atom's meaning within one project store.
+
+    Exact match after normalization only: rephrasings get different keys and are
+    handled as revision candidates, never merged by similarity.
+    """
+
+    digest = hashlib.sha256(f"{kind}\x1f{normalize_atom_text(text)}".encode("utf-8")).hexdigest()
+    return f"{kind}:{digest[:24]}"
+
+
+def source_kind_for(evidence_message_ids: list[int], roles: Mapping[int, str] | None) -> str:
+    """Strongest provenance among the evidence messages: user > tool > assistant."""
+
+    if not roles or not evidence_message_ids:
+        return SOURCE_KIND_UNKNOWN
+    found = {roles.get(message_id, "") for message_id in evidence_message_ids}
+    for kind in (SOURCE_KIND_USER, SOURCE_KIND_TOOL, SOURCE_KIND_ASSISTANT):
+        if kind in found:
+            return kind
+    return SOURCE_KIND_UNKNOWN
+
+
+def _identity_dict(atom: Any) -> dict[str, Any]:
+    return {
+        "content_key": atom.content_key,
+        "packet_id": atom.packet_id,
+        "session_id": atom.session_id,
+        "evidence_message_ids": list(atom.evidence_message_ids),
+        "source_kind": atom.source_kind,
+    }
+
+
+def _identity_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "content_key": str(payload.get("content_key") or ""),
+        "packet_id": str(payload.get("packet_id") or ""),
+        "session_id": str(payload.get("session_id") or ""),
+        "evidence_message_ids": [int(value) for value in payload.get("evidence_message_ids", [])],
+        "source_kind": str(payload.get("source_kind") or SOURCE_KIND_UNKNOWN),
+    }
 
 
 @dataclass(frozen=True)
@@ -20,6 +83,11 @@ class ClaimAtom:
     supports: list[str]
     contradicts: list[str]
     supersedes: list[str]
+    content_key: str = ""
+    packet_id: str = ""
+    session_id: str = ""
+    evidence_message_ids: list[int] = field(default_factory=list)
+    source_kind: str = SOURCE_KIND_UNKNOWN
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +103,7 @@ class ClaimAtom:
             "supports": list(self.supports),
             "contradicts": list(self.contradicts),
             "supersedes": list(self.supersedes),
+            **_identity_dict(self),
         }
 
     @classmethod
@@ -52,6 +121,7 @@ class ClaimAtom:
             supports=list(payload.get("supports", [])),
             contradicts=list(payload.get("contradicts", [])),
             supersedes=list(payload.get("supersedes", [])),
+            **_identity_kwargs(payload),
         )
 
 
@@ -64,6 +134,14 @@ class DecisionAtom:
     status: str
     first_seen: str
     last_seen: str
+    supersedes: list[str] = field(default_factory=list)
+    superseded_by: list[str] = field(default_factory=list)
+    contradicts: list[str] = field(default_factory=list)
+    content_key: str = ""
+    packet_id: str = ""
+    session_id: str = ""
+    evidence_message_ids: list[int] = field(default_factory=list)
+    source_kind: str = SOURCE_KIND_UNKNOWN
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +152,10 @@ class DecisionAtom:
             "status": self.status,
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
+            "supersedes": list(self.supersedes),
+            "superseded_by": list(self.superseded_by),
+            "contradicts": list(self.contradicts),
+            **_identity_dict(self),
         }
 
     @classmethod
@@ -86,6 +168,10 @@ class DecisionAtom:
             status=str(payload["status"]),
             first_seen=str(payload["first_seen"]),
             last_seen=str(payload["last_seen"]),
+            supersedes=list(payload.get("supersedes", [])),
+            superseded_by=list(payload.get("superseded_by", [])),
+            contradicts=list(payload.get("contradicts", [])),
+            **_identity_kwargs(payload),
         )
 
 
@@ -98,6 +184,11 @@ class EntityAtom:
     status: str
     first_seen: str
     last_seen: str
+    content_key: str = ""
+    packet_id: str = ""
+    session_id: str = ""
+    evidence_message_ids: list[int] = field(default_factory=list)
+    source_kind: str = SOURCE_KIND_UNKNOWN
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +199,7 @@ class EntityAtom:
             "status": self.status,
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
+            **_identity_dict(self),
         }
 
     @classmethod
@@ -120,6 +212,7 @@ class EntityAtom:
             status=str(payload["status"]),
             first_seen=str(payload["first_seen"]),
             last_seen=str(payload["last_seen"]),
+            **_identity_kwargs(payload),
         )
 
 
@@ -131,6 +224,11 @@ class ConceptAtom:
     status: str
     first_seen: str
     last_seen: str
+    content_key: str = ""
+    packet_id: str = ""
+    session_id: str = ""
+    evidence_message_ids: list[int] = field(default_factory=list)
+    source_kind: str = SOURCE_KIND_UNKNOWN
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,6 +238,7 @@ class ConceptAtom:
             "status": self.status,
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
+            **_identity_dict(self),
         }
 
     @classmethod
@@ -151,6 +250,7 @@ class ConceptAtom:
             status=str(payload["status"]),
             first_seen=str(payload["first_seen"]),
             last_seen=str(payload["last_seen"]),
+            **_identity_kwargs(payload),
         )
 
 
@@ -162,6 +262,11 @@ class QuestionAtom:
     status: str
     first_seen: str
     last_seen: str
+    content_key: str = ""
+    packet_id: str = ""
+    session_id: str = ""
+    evidence_message_ids: list[int] = field(default_factory=list)
+    source_kind: str = SOURCE_KIND_UNKNOWN
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -171,6 +276,7 @@ class QuestionAtom:
             "status": self.status,
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
+            **_identity_dict(self),
         }
 
     @classmethod
@@ -182,10 +288,35 @@ class QuestionAtom:
             status=str(payload["status"]),
             first_seen=str(payload["first_seen"]),
             last_seen=str(payload["last_seen"]),
+            **_identity_kwargs(payload),
         )
 
 
-def extract_claim_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]) -> list[ClaimAtom]:
+def _identity(
+    *,
+    kind: str,
+    text: str,
+    packet_id: str,
+    micro: MicroSummaryV2,
+    evidence_message_ids: list[int],
+    message_roles: MessageRoles | None,
+) -> dict[str, Any]:
+    roles = message_roles.get(micro.session_id) if message_roles else None
+    return {
+        "content_key": atom_content_key(kind, text),
+        "packet_id": packet_id,
+        "session_id": micro.session_id,
+        "evidence_message_ids": list(evidence_message_ids),
+        "source_kind": source_kind_for(evidence_message_ids, roles),
+    }
+
+
+def extract_claim_atoms(
+    *,
+    packet_id: str,
+    micro_summaries: list[MicroSummaryV2],
+    message_roles: MessageRoles | None = None,
+) -> list[ClaimAtom]:
     atoms: list[ClaimAtom] = []
     for micro in micro_summaries:
         claims = _claims_or_fallback(micro)
@@ -206,12 +337,25 @@ def extract_claim_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]
                     supports=[],
                     contradicts=[],
                     supersedes=[],
+                    **_identity(
+                        kind="claim",
+                        text=claim.text,
+                        packet_id=packet_id,
+                        micro=micro,
+                        evidence_message_ids=_evidence_ids(claim, micro),
+                        message_roles=message_roles,
+                    ),
                 )
             )
     return atoms
 
 
-def extract_decision_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]) -> list[DecisionAtom]:
+def extract_decision_atoms(
+    *,
+    packet_id: str,
+    micro_summaries: list[MicroSummaryV2],
+    message_roles: MessageRoles | None = None,
+) -> list[DecisionAtom]:
     atoms: list[DecisionAtom] = []
     for micro in micro_summaries:
         for decision in micro.decisions:
@@ -225,12 +369,25 @@ def extract_decision_atoms(*, packet_id: str, micro_summaries: list[MicroSummary
                     status="active",
                     first_seen=created_at,
                     last_seen=created_at,
+                    **_identity(
+                        kind="decision",
+                        text=decision.text,
+                        packet_id=packet_id,
+                        micro=micro,
+                        evidence_message_ids=_evidence_ids(decision, micro),
+                        message_roles=message_roles,
+                    ),
                 )
             )
     return atoms
 
 
-def extract_entity_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]) -> list[EntityAtom]:
+def extract_entity_atoms(
+    *,
+    packet_id: str,
+    micro_summaries: list[MicroSummaryV2],
+    message_roles: MessageRoles | None = None,
+) -> list[EntityAtom]:
     atoms: list[EntityAtom] = []
     seen: set[str] = set()
     for micro in micro_summaries:
@@ -249,12 +406,25 @@ def extract_entity_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2
                     status="active",
                     first_seen=created_at,
                     last_seen=created_at,
+                    **_identity(
+                        kind="entity",
+                        text=entity,
+                        packet_id=packet_id,
+                        micro=micro,
+                        evidence_message_ids=list(micro.message_ids),
+                        message_roles=message_roles,
+                    ),
                 )
             )
     return atoms
 
 
-def extract_concept_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]) -> list[ConceptAtom]:
+def extract_concept_atoms(
+    *,
+    packet_id: str,
+    micro_summaries: list[MicroSummaryV2],
+    message_roles: MessageRoles | None = None,
+) -> list[ConceptAtom]:
     atoms: list[ConceptAtom] = []
     seen: set[str] = set()
     for micro in micro_summaries:
@@ -272,12 +442,25 @@ def extract_concept_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV
                     status="active",
                     first_seen=created_at,
                     last_seen=created_at,
+                    **_identity(
+                        kind="concept",
+                        text=concept,
+                        packet_id=packet_id,
+                        micro=micro,
+                        evidence_message_ids=list(micro.message_ids),
+                        message_roles=message_roles,
+                    ),
                 )
             )
     return atoms
 
 
-def extract_question_atoms(*, packet_id: str, micro_summaries: list[MicroSummaryV2]) -> list[QuestionAtom]:
+def extract_question_atoms(
+    *,
+    packet_id: str,
+    micro_summaries: list[MicroSummaryV2],
+    message_roles: MessageRoles | None = None,
+) -> list[QuestionAtom]:
     atoms: list[QuestionAtom] = []
     seen: set[str] = set()
     for micro in micro_summaries:
@@ -295,6 +478,14 @@ def extract_question_atoms(*, packet_id: str, micro_summaries: list[MicroSummary
                     status="open",
                     first_seen=created_at,
                     last_seen=created_at,
+                    **_identity(
+                        kind="question",
+                        text=question,
+                        packet_id=packet_id,
+                        micro=micro,
+                        evidence_message_ids=list(micro.message_ids),
+                        message_roles=message_roles,
+                    ),
                 )
             )
     return atoms
@@ -312,6 +503,12 @@ def _claims_or_fallback(micro: MicroSummaryV2) -> list[EvidenceBackedText]:
             confidence=0.4,
         )
     ]
+
+
+def _evidence_ids(item: EvidenceBackedText, micro: MicroSummaryV2) -> list[int]:
+    """Item-level evidence when the summary cites it; otherwise the whole micro slice."""
+
+    return list(item.evidence_message_ids) or list(micro.message_ids)
 
 
 def _source_refs(*, packet_id: str, micro: MicroSummaryV2) -> list[str]:

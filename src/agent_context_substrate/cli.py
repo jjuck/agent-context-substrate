@@ -25,6 +25,7 @@ from .commands.artifacts import (
     handle_review_promotion_command,
     register_artifact_commands,
 )
+from .commands.atom_revisions import handle_atom_revisions_command, register_atom_revision_commands
 from .commands.build_context_packet import (
     build_llm_safety_options,
     build_summary_routing_hints,
@@ -204,6 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
 
     plan_wiki_patches = subparsers.add_parser("plan-wiki-patches", help="Plan dry-run wiki patch proposals from promotion candidates")
     plan_wiki_patches.add_argument("--promotion-file", required=True, help="Path to data/promotions/<packet_id>.json")
@@ -830,6 +832,12 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")
     search_parser.add_argument("--graph-depth", type=int, default=0)
+    search_parser.add_argument(
+        "--include-history",
+        action="store_true",
+        help="Also return atoms that approved revisions superseded, retracted or tombstoned",
+    )
+    search_parser.add_argument("--as-of", default=None, help="Evaluate atom revisions as reviewed at this ISO-8601 time")
     search_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     _add_project_root_argument(search_parser)
 
@@ -919,6 +927,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "extract-session":
         return handle_extract_session_command(args=args, paths=paths)
+
+    if args.command == "atom-revisions":
+        return handle_atom_revisions_command(args=args, paths=paths)
 
     if args.command == "extract-atoms":
         return handle_extract_atoms_command(args=args, paths=paths, export_atoms=export_atoms)
