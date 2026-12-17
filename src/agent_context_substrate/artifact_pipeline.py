@@ -9,6 +9,7 @@ from .atom_lifecycle import compute_atom_state, inactive_atom_refs, lifecycle_le
 from .atom_sources import load_message_roles
 from .atoms import (
     ClaimAtom,
+    atom_content_key,
     extract_claim_atoms,
     extract_concept_atoms,
     extract_decision_atoms,
@@ -190,7 +191,16 @@ def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
 
     candidates: list[PromotionCandidate] = []
     for claim_ref, originals in sorted(promoted_by_claim.items()):
-        start_key = key_by_claim.get(claim_ref)
+        # The promoted text identifies the statement durably; atom ids are positional and a
+        # re-extraction may reuse them for a different statement.
+        promoted_keys = {
+            atom_content_key("claim", str(original.get("proposed_change") or ""))
+            for original in originals
+            if original.get("proposed_change")
+        }
+        start_key = next((key for key in sorted(promoted_keys) if key in state.atoms), None)
+        if start_key is None:
+            start_key = key_by_claim.get(claim_ref)
         if start_key is None or state.atoms[start_key].status == "active":
             continue
         chain, terminal = _revision_chain(state, start_key)
