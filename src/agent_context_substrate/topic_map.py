@@ -4,8 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import re
+from typing import TYPE_CHECKING
 
 from .safe_paths import is_safe_project_artifact_path, is_safe_wiki_page_path, safe_child_path
+
+if TYPE_CHECKING:
+    from .atom_lifecycle import AtomLifecycleState
 
 
 @dataclass(frozen=True)
@@ -70,19 +74,20 @@ def build_topic_map(*, project_root: Path, wiki_root: Path) -> TopicMap:
     project_root = Path(project_root)
     wiki_root = Path(wiki_root)
     builder = _TopicMapBuilder()
+    ledger_state = _load_ledger_state(project_root)
 
     _add_context_packets(builder, project_root)
     _add_claim_atoms(builder, project_root)
-    _add_ledger_statements(builder, project_root)
+    _add_ledger_statements(builder, ledger_state)
     _add_structured_atoms(builder, project_root)
     _add_promotion_candidates(builder, project_root)
     _add_wiki_patches(builder, project_root)
     _add_applied_patch_log(builder, project_root)
     _add_wiki_pages(builder, wiki_root)
     _add_atom_relations(builder, project_root)
-    _add_revision_edges(builder, project_root)
+    _add_revision_edges(builder, ledger_state)
     _add_derived_from(builder)
-    _apply_lifecycle_status(builder, project_root)
+    _apply_lifecycle_status(builder, ledger_state)
 
     return TopicMap(
         schema_version=TOPIC_MAP_SCHEMA_VERSION,
@@ -263,16 +268,27 @@ def _add_claim_atoms(builder: _TopicMapBuilder, project_root: Path) -> None:
                 builder.add_edge(packet_node, claim_node, "contains_claim")
 
 
-def _add_ledger_statements(builder: _TopicMapBuilder, project_root: Path) -> None:
-    """Statements that exist only in the revision ledger (reviewed replacements) as searchable nodes."""
+def _load_ledger_state(project_root: Path) -> AtomLifecycleState | None:
+    """The folded revision ledger, computed once per build; ``None`` when there is no ledger."""
 
     from .atom_lifecycle import compute_atom_state, lifecycle_ledger_path
     from .paths import HarnessPaths
 
     paths = HarnessPaths(project_root=project_root)
     if not lifecycle_ledger_path(paths).exists():
+        return None
+    return compute_atom_state(paths)
+
+
+def _add_ledger_statements(builder: _TopicMapBuilder, state: AtomLifecycleState | None) -> None:
+    """Statements that exist only in the revision ledger (reviewed replacements) as searchable nodes.
+
+    Each gets one node, named after the revision that introduced it, so later revisions of
+    it (A -> B -> C) chain through that node in ``_add_revision_edges``.
+    """
+
+    if state is None:
         return
-    state = compute_atom_state(paths)
     for entry in state.atoms.values():
         if entry.atom_ids or not entry.introduced_by:
             continue
@@ -500,27 +516,11 @@ def _add_atom_relations(builder: _TopicMapBuilder, project_root: Path) -> None:
                     builder.add_edge(newer, source, "supersedes", metadata={"basis": "inferred"})
 
 
-def _add_revision_edges(builder: _TopicMapBuilder, project_root: Path) -> None:
+def _add_revision_edges(builder: _TopicMapBuilder, state: AtomLifecycleState | None) -> None:
     """Approved revisions from the atom ledger become evidence-backed ``supersedes`` edges."""
 
-    from .atom_lifecycle import compute_atom_state, lifecycle_ledger_path
-    from .paths import HarnessPaths
-
-    paths = HarnessPaths(project_root=project_root)
-    if not lifecycle_ledger_path(paths).exists():
+    if state is None:
         return
-    state = compute_atom_state(paths)
-    # Statements that exist only in the ledger get one node, named after the revision that
-    # introduced them, so later revisions of them (A -> B -> C) chain through it.
-    for entry in state.atoms.values():
-        if not entry.atom_ids and entry.introduced_by:
-            builder.add_node(
-                entry.node_ids()[0],
-                entry.kind,
-                entry.text,
-                source_path="data/atoms/lifecycle.jsonl",
-                metadata={"content_key": entry.content_key, "revision_event": entry.introduced_by},
-            )
     for event_id, event in state.events.items():  # ledger order
         if state.event_status.get(event_id) != "approved" or event.kind != "revise" or not event.new_key:
             continue
@@ -562,16 +562,13 @@ def _add_derived_from(builder: _TopicMapBuilder) -> None:
                 builder.add_edge(page_node, claim_node, "derived_from", metadata={"via": promotion_node})
 
 
-def _apply_lifecycle_status(builder: _TopicMapBuilder, project_root: Path) -> None:
+def _apply_lifecycle_status(builder: _TopicMapBuilder, state: AtomLifecycleState | None) -> None:
     """Mark atom nodes with their ledger status and edges touching inactive atoms as historical."""
 
-    from .atom_lifecycle import INACTIVE_ATOM_STATUSES, compute_atom_state, lifecycle_ledger_path
-    from .paths import HarnessPaths
+    from .atom_lifecycle import INACTIVE_ATOM_STATUSES
 
-    paths = HarnessPaths(project_root=project_root)
-    if not lifecycle_ledger_path(paths).exists():
+    if state is None:
         return
-    state = compute_atom_state(paths)
     inactive: set[str] = set()
     for entry in state.atoms.values():
         for node_id in entry.ref_ids():

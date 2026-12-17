@@ -6,11 +6,51 @@ from tempfile import TemporaryDirectory
 import json
 import os
 import subprocess
+import time
 
 from .codex_cli import resolve_codex_command
 
 
 CodexRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+WORKER_TEMP_PREFIX = ".acs-codex-worker-"
+# A worker run is bounded by its timeout (seconds to minutes); anything this old is a leftover.
+STALE_WORKER_TEMP_SECONDS = 6 * 60 * 60
+
+
+def sweep_stale_worker_dirs(
+    project_root: Path | str,
+    *,
+    max_age_seconds: float = STALE_WORKER_TEMP_SECONDS,
+    now: float | None = None,
+) -> list[Path]:
+    """Remove schema temp dirs left behind by killed or interrupted workers; never raises.
+
+    Only a real directory (not a link) named ``.acs-codex-worker-*`` that is older than
+    ``max_age_seconds`` and holds nothing but regular ``*.json`` files is removed, so a
+    directory that is in use or holds anything else is left alone.
+    """
+
+    removed: list[Path] = []
+    current = time.time() if now is None else now
+    try:
+        candidates = list(Path(project_root).glob(f"{WORKER_TEMP_PREFIX}*"))
+    except OSError:
+        return removed
+    for path in candidates:
+        try:
+            if path.is_symlink() or not path.is_dir() or current - path.stat().st_mtime < max_age_seconds:
+                continue
+            entries = list(path.iterdir())
+            if any(entry.is_symlink() or not entry.is_file() or entry.suffix != ".json" for entry in entries):
+                continue
+            for entry in entries:
+                entry.unlink()
+            path.rmdir()
+            removed.append(path)
+        except OSError:
+            continue
+    return removed
 
 
 class CodexExecRuntime:
@@ -40,7 +80,12 @@ class CodexExecRuntime:
         error_label: str,
     ) -> dict[str, object]:
         self.project_root.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".acs-codex-worker-", dir=self.project_root) as temp_dir:
+        sweep_stale_worker_dirs(self.project_root)
+        # On Windows a lingering codex child can still hold the schema file; a failed cleanup must
+        # not turn a successful run into an error (the next sweep removes the leftover).
+        with TemporaryDirectory(
+            prefix=WORKER_TEMP_PREFIX, dir=self.project_root, ignore_cleanup_errors=True
+        ) as temp_dir:
             schema_path = Path(temp_dir) / Path(schema_filename).name
             schema_path.write_text(json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8")
             result = self._run(
