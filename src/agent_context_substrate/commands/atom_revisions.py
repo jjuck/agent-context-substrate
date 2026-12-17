@@ -15,6 +15,7 @@ from ..atom_lifecycle import (
     review_atom_revision,
 )
 from ..artifact_pipeline import export_revision_promotion_candidates
+from ..derived_indexes import refresh_derived_indexes
 from ..paths import HarnessPaths
 
 AddProjectRootArgument = Callable[[argparse.ArgumentParser], None]
@@ -104,6 +105,8 @@ def handle_atom_revisions_command(*, args: Any, paths: HarnessPaths) -> int:
                 revision_promotions = export_revision_promotion_candidates(paths=paths)
                 if revision_promotions is not None:
                     print(f"wiki_review_candidates={revision_promotions}")
+            if status in {"approved", "rejected"}:
+                print(refresh_derived_indexes(paths.project_root, create=False).summary())
             if status in {"conflict", "stale"}:
                 print("note=not applied; re-propose against the current revision after checking the evidence")
             return 0 if status in {"approved", "rejected"} else 2

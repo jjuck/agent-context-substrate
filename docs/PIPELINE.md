@@ -218,12 +218,18 @@ Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `includ
 - 임시 파일에 만든 뒤 `os.replace`로 교체하므로 검색 중 반쯤 만들어진 인덱스를 읽지 않습니다. `meta` 테이블에 `schema_version`과 원본(wiki 페이지·atom 파일의 경로/mtime/크기) fingerprint를 기록합니다.
 - `search-knowledge --backend auto`(기본)는 인덱스가 `fresh`일 때만 lexical 순위와 두 FTS 순위를 RRF(Reciprocal Rank Fusion: 각 목록 순위 r마다 1/(60+r)을 더하는 병합)로 합칩니다. 인덱스가 없거나(`missing`), 스키마가 다르거나(`incompatible`), 원본이 바뀌었으면(`stale`) lexical만 씁니다. 그래서 오래된 인덱스가 새 지식을 가리지 않습니다. `--backend lexical`은 인덱스를 무시합니다. hybrid의 `score`는 RRF 값이라 lexical 점수와 크기가 다릅니다.
 - 상태 확인: `rebuild-search-index --status`.
-- 자동 재색인: 인덱스가 `fresh`가 아닐 때만 다시 만듭니다(`refresh_search_index`). 실패해도 파이프라인을 멈추지 않고 상태만 남기며, 검색은 lexical로 계속 맞게 동작합니다.
-  - Codex·Claude finalize의 wiki auto 단계가 끝나면 항상 실행합니다. 결과는 artifact의 `search_index_status`(`fresh`/`rebuilt`/`disabled`/`unavailable`/`error`)에 기록됩니다.
-  - `apply-wiki-patch --apply` 뒤에 실행하고 `search_index=<상태>`를 출력합니다.
-  - `extract-atoms` 뒤에는 인덱스가 이미 있을 때만 갱신합니다(어느 wiki를 색인할지 모르므로 새로 만들지 않음, 없으면 `search_index=missing`).
-  - wiki 경로는 인자로 받은 값, 없으면 기존 인덱스의 `meta.wiki_root`, 그것도 없으면 설정된 wiki root 순서로 정합니다.
-  - 끄려면 `ACS_SEARCH_INDEX_AUTO=0`.
+- 자동 갱신(`refresh_derived_indexes`): 검색 인덱스와 기본 TopicMap(`data/index/topic_map.json`, `.md`)을 함께 갱신합니다. 둘 다 원본에서 다시 만들 수 있는 파생물이라, 실패해도 파이프라인을 멈추지 않고 상태만 남깁니다. 검색은 원본 파일 기준으로 계속 맞게 동작합니다.
+  - 검색 인덱스는 `fresh`가 아닐 때만 다시 만듭니다. TopicMap은 변경 fingerprint가 없어 호출될 때마다 다시 만들며, 임시 파일에 쓴 뒤 교체합니다. `--report-id`로 만든 다른 `topic_map*.json`은 건드리지 않습니다.
+  - 상태 값: `fresh`/`rebuilt`/`missing`/`disabled`/`unavailable`/`error`.
+
+  | 시점 | 없을 때 새로 만듦 | 기록 |
+  | --- | --- | --- |
+  | Codex·Claude finalize의 wiki auto 단계 뒤 | 예 | artifact의 `search_index_status`, `topic_map_status` |
+  | `apply-wiki-patch --apply` 뒤 | 예 | `search_index=<상태> topic_map=<상태>` 출력 |
+  | `extract-atoms`, `review-promotion`, `atom-revisions approve/reject` 뒤 | 아니요(있을 때만 갱신) | 같은 형식 출력 |
+
+  - wiki 경로는 인자로 받은 값, 없으면 검색 인덱스의 `meta.wiki_root`, 그것도 없으면 설정된 wiki root 순서로 정합니다.
+  - 끄려면 `ACS_SEARCH_INDEX_AUTO=0`(검색 인덱스), `ACS_TOPIC_MAP_AUTO=0`(TopicMap).
 - 평가(`eval-retrieval --backend hybrid`): lexical 대비 MRR 0.789 → 0.817(ranking 범주 0.417 → 0.625), 다른 지표는 같고 latency는 fixture에서 약 10ms → 21ms입니다. 기준선은 `baseline.hybrid.json`입니다. 의역·언어 교차 질의는 여전히 못 찾습니다(어휘 기반의 한계).
 
 ### 검색 품질 평가 (`eval-retrieval`)

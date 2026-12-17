@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from ..paths import HarnessPaths
-from ..search_index import refresh_search_index
+from ..derived_indexes import refresh_derived_indexes
 
 ExportWikiPatchProposal = Callable[..., tuple[Path, Path, Any]]
 ApplyWikiPatchFile = Callable[..., Any]
@@ -45,7 +45,7 @@ def handle_apply_wiki_patch_command(*, args: Any, paths: HarnessPaths, apply_wik
     )
     if args.apply:
         wiki_root = Path(args.wiki_root).expanduser() if args.wiki_root else paths.wiki_root
-        print(f"search_index={refresh_search_index(paths.project_root, wiki_root).status}")
+        print(refresh_derived_indexes(paths.project_root, wiki_root).summary())
     return 0
 
 

@@ -124,7 +124,7 @@ def rebuild_search_index(project_root: Path | str, wiki_root: Path | str) -> Sea
 
 
 @dataclass(frozen=True)
-class SearchIndexRefresh:
+class IndexRefresh:
     """Outcome of an automatic refresh: fresh, rebuilt, disabled, unavailable or error."""
 
     status: str
@@ -137,7 +137,7 @@ def refresh_search_index(
     wiki_root: Path | str | None = None,
     *,
     create: bool = True,
-) -> SearchIndexRefresh:
+) -> IndexRefresh:
     """Rebuild the index when it is missing, stale or from an older schema; never raises.
 
     Called after pipelines change atoms or wiki pages. ``wiki_root`` defaults to the root
@@ -148,24 +148,24 @@ def refresh_search_index(
     """
 
     if os.environ.get(AUTO_REFRESH_ENV, "").strip().lower() in {"0", "false", "off", "no"}:
-        return SearchIndexRefresh(status="disabled", detail=f"{AUTO_REFRESH_ENV} is off")
+        return IndexRefresh(status="disabled", detail=f"{AUTO_REFRESH_ENV} is off")
     try:
         if not fts5_trigram_available():
-            return SearchIndexRefresh(status="unavailable", detail="sqlite lacks FTS5 trigram")
+            return IndexRefresh(status="unavailable", detail="sqlite lacks FTS5 trigram")
         project_root = Path(project_root)
         if not create and not search_index_path(project_root).exists():
-            return SearchIndexRefresh(status="missing")
+            return IndexRefresh(status="missing")
         root = Path(wiki_root) if wiki_root is not None else recorded_wiki_root(project_root)
         if root is None:
             from .paths import HarnessPaths
 
             root = Path(HarnessPaths(project_root=project_root).wiki_root)
         if index_status(project_root, root) == "fresh":
-            return SearchIndexRefresh(status="fresh")
+            return IndexRefresh(status="fresh")
         stats = rebuild_search_index(project_root, root)
-        return SearchIndexRefresh(status="rebuilt", documents=stats.documents)
+        return IndexRefresh(status="rebuilt", documents=stats.documents)
     except Exception as exc:  # noqa: BLE001 - derived index; must not fail the pipeline
-        return SearchIndexRefresh(status="error", detail=f"{type(exc).__name__}: {exc}")
+        return IndexRefresh(status="error", detail=f"{type(exc).__name__}: {exc}")
 
 
 def recorded_wiki_root(project_root: Path | str) -> Path | None:

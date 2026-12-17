@@ -32,7 +32,7 @@ from .paths import HarnessPaths
 from .process_lock import InterProcessFileLock
 from .recovery import build_recovery_brief
 from .safe_paths import safe_artifact_stem, safe_child_path
-from .search_index import SearchIndexRefresh, refresh_search_index
+from .derived_indexes import DerivedIndexRefresh, refresh_derived_indexes
 from .session_bundle import SessionBundle
 from .summary_pipeline import SummaryArtifactResult
 from .wiki_patches import (
@@ -64,7 +64,7 @@ class CodexWikiAutoResult:
     patch_json_path: Path | None
     patch_markdown_path: Path | None
     apply_result: WikiPatchApplyResult | None
-    search_index: SearchIndexRefresh | None = None
+    indexes: DerivedIndexRefresh | None = None
 
 
 class CodexThreadChangedError(RuntimeError):
@@ -444,11 +444,11 @@ def _run_codex_thread_finalize_pipeline_unlocked(
 
 
 def _run_codex_wiki_auto(**kwargs) -> CodexWikiAutoResult:
-    """Run wiki auto, then bring the search index up to date with the new atoms/pages."""
+    """Run wiki auto, then bring the search index and topic map up to date with the new atoms/pages."""
 
     result = _run_codex_wiki_auto_steps(**kwargs)
-    refreshed = refresh_search_index(kwargs["paths"].project_root, kwargs["wiki_root"])
-    return replace(result, search_index=refreshed)
+    refreshed = refresh_derived_indexes(kwargs["paths"].project_root, kwargs["wiki_root"])
+    return replace(result, indexes=refreshed)
 
 
 def _run_codex_wiki_auto_steps(
@@ -565,10 +565,8 @@ def _wiki_auto_artifact_paths(result: CodexWikiAutoResult | None) -> dict[str, s
         artifact_paths["wiki_apply_planned_count"] = str(len(result.apply_result.planned_patch_ids))
         artifact_paths["wiki_apply_applied_count"] = str(len(result.apply_result.applied_patch_ids))
         artifact_paths["wiki_apply_skipped_count"] = str(len(result.apply_result.skipped_patch_ids))
-    if result.search_index is not None:
-        artifact_paths["search_index_status"] = result.search_index.status
-        if result.search_index.detail:
-            artifact_paths["search_index_detail"] = result.search_index.detail
+    if result.indexes is not None:
+        artifact_paths.update(result.indexes.artifact_paths())
     return artifact_paths
 
 
