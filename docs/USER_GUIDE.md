@@ -2,15 +2,16 @@
 
 [English](./USER_GUIDE.en.md) · [한국어 README](../README.ko.md) · [Windows 설치](./WINDOWS_CODEX_APP_SETUP.ko.md)
 
-ACS는 Hermes와 Codex 세션을 로컬 context packet, 복구 브리프, 검색 가능한 근거로 정리합니다. 이 문서는 일상 사용을 다룹니다. 유지 관리는 [Operations](./OPERATIONS.md), artifact 처리 과정은 [Pipeline](./PIPELINE.md)을 참고하세요.
+ACS는 Hermes, Codex, Claude Code 세션을 로컬 context packet, 복구 브리프, 검색 가능한 근거로 정리합니다. 이 문서는 일상 사용을 다룹니다. 유지 관리는 [Operations](./OPERATIONS.md), artifact 처리 과정은 [Pipeline](./PIPELINE.md)을 참고하세요.
 
 ## 1. 작업 선택
 
 | 작업 | 시작 위치 |
 | --- | --- |
 | Windows Codex 설치 | [설치·hook 신뢰·진단 전용 가이드](./WINDOWS_CODEX_APP_SETUP.ko.md) |
+| Claude Code 설치 | [Claude Code 설치](./CLAUDE_CODE_SETUP.ko.md) |
 | Hermes 설치 | 3절 |
-| Codex thread 수동 처리 또는 watcher 실행 | 4절 |
+| Codex thread 수동 처리, queue 확인, watcher 실행 | 4절 |
 | 이전 맥락 검색·복구 | 5절 |
 | 검토할 wiki 변경 제안 | 6절 |
 | artifact 누락 진단 | 8절 |
@@ -27,7 +28,7 @@ ACS는 Hermes와 Codex 세션을 로컬 context packet, 복구 브리프, 검색
 | `HERMES_HOME/state.db` (보통 `~/.hermes/state.db`) | Hermes 원본 세션 |
 | `<CODEX_HOME>/state_5.sqlite`, `sessions/**/rollout-*.jsonl` | 로컬 Codex metadata/event. ACS는 읽기 전용으로 접근 |
 
-세션 처리, 검색, hit 확장에 같은 project/wiki root를 사용하세요. `--project-root .`는 현재 디렉터리의 ACS 데이터를 뜻하며 컴퓨터의 모든 프로젝트를 뜻하지 않습니다. Codex Stop hook은 설정된 project root로 범위도 제한합니다. payload의 `cwd`가 그 밖에 있으면 건너뜁니다. Watcher의 범위는 다르므로 4절을 참고하세요.
+세션 처리, 검색, hit 확장에 같은 project/wiki root를 사용하세요. `--project-root .`는 현재 디렉터리의 ACS 데이터를 뜻하며 컴퓨터의 모든 프로젝트를 뜻하지 않습니다. `project_root`는 workspace 경계가 아닙니다. 새 Codex 설치는 `workspace_scope="all"`을 사용하므로 어떤 workspace의 Stop도 처리 대상입니다. Restricted 설치(`workspace_scope="restricted"`와 `allowed_workspace_roots`)는 허용 목록 밖의 payload `cwd`를 건너뜁니다. Watcher의 범위는 다르므로 4절을 참고하세요.
 
 | Artifact | `<PROJECT_ROOT>` 아래 위치 |
 | --- | --- |
@@ -121,7 +122,18 @@ Gateway-source 세션은 기본적으로 제외됩니다. 환경 변수를 바�
 
 ## 4. MCP 없이 Codex 처리
 
-[Windows 설치 가이드](./WINDOWS_CODEX_APP_SETUP.ko.md)에 따라 설치하고 hook 신뢰를 검토하세요. Packaged integration은 Stop hook을 사용하며 watcher fallback을 제공합니다. MCP server는 없습니다.
+[Windows 설치 가이드](./WINDOWS_CODEX_APP_SETUP.ko.md)에 따라 설치하고 hook 신뢰를 검토하세요. MCP server는 없습니다. 새 설치는 `trigger_strategy=hook-enqueue`를 사용합니다. Plugin Stop hook은 `data/index/codex_jobs.sqlite3`에 durable job만 기록하고 singleton worker를 시작하며, worker가 백그라운드에서 finalize를 실행합니다(thread별 latest-wins, backoff 재시도, dead-letter 상태, 처리 전과 wiki 쓰기 전 rollout fingerprint 확인). 새 Stop event만 큐에 들어가며 과거 기록은 자동 backfill하지 않습니다. Hook은 **Codex app -> Settings -> Hooks**에서 신뢰하세요(CLI /hooks 또는 Hooks need review modal은 대체 경로). Hook 신뢰는 Full Access, approval mode, sandbox 설정과 별개입니다.
+
+Queue와 worker 확인, 수동 drain, 실패 job 복구:
+
+```powershell
+& $AcsCli codex-status --codex-home $AcsCodex
+& $AcsCli codex-worker --plugin-root '<INSTALLED_PLUGIN_ROOT>' --max-jobs 1
+& $AcsCli codex-jobs list --status dead_letter
+& $AcsCli codex-jobs retry --job-id '<ID>'
+```
+
+`codex-status`는 queue 건수(`queued`, `leased`, `retry`, `dead_letter`)와 worker heartbeat, 마지막 오류를 보여줍니다. `codex-jobs retry`는 원인 수정 뒤 drain에 쓸 `next_command`를 출력합니다.
 
 ACS checkout의 PowerShell에서 경로를 명시하세요.
 
@@ -144,11 +156,24 @@ $AcsCodex = "$env:USERPROFILE\.codex"
   --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
 ```
 
-이 명령은 dry-run이 아니라 실제 처리 명령입니다. 선택한 Codex home 전체에서 세션을 찾으며 Stop hook의 `cwd` 필터는 적용하지 않습니다. 조건에 맞는 오래된 thread도 선택한 ACS root로 export될 수 있습니다. Idle 기준을 높이면 최근 변경된 thread의 처리가 늦춰질 뿐, 오래된 thread가 제외되지는 않습니다.
+이 명령은 dry-run이 아니라 실제 처리 명령이며, 복구/backfill용이지 queue worker가 아닙니다. 선택한 Codex home 전체에서 세션을 찾으며 workspace 필터는 적용하지 않습니다. 조건에 맞는 오래된 thread도 선택한 ACS root로 export될 수 있습니다. Idle 기준을 높이면 최근 변경된 thread의 처리가 늦춰질 뿐, 오래된 thread가 제외되지는 않습니다.
 
 계속 감시하려면 `--once`를 빼세요. `--interval-seconds`로 polling 간격을 설정하고 Ctrl+C로 중지합니다. Watcher는 처리한 rollout fingerprint를 `data/index/codex_watcher_state.json`에 기록합니다.
 
-현재 Codex finalize는 packet-only summary 경로를 사용하며 `--summary-mode` flag가 없습니다. 그 결과에 claim 추출용 V2 artifact가 이미 포함되어 있다고 가정하지 마세요.
+새 Codex 설치의 기본값은 `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, `wiki_auto_min_score=0.85`입니다. `auto`는 hook을 끈 격리된 읽기 전용 `codex exec`에 제한된 JSON 입력을 주고 반환된 strict JSON을 검증합니다. Timeout, CLI 실패, 잘못된 JSON, lint 실패 시 heuristic summary로 fallback하고 `fallback_from` / `fallback_reason`을 기록합니다. ACS는 Codex CLI 로그인을 재사용하며 Codex OAuth token을 읽지 않습니다. `setup-codex`는 감지한 직접 `codex.exe`를 `codex_cli_command`로 고정합니다. 수동 finalize도 같은 정책 flag를 받습니다.
+
+```powershell
+& $AcsCli codex-finalize --thread-id '<THREAD_ID>' `
+  --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki `
+  --summary-mode auto --wiki-auto-mode apply-flexible --wiki-write-judge-mode auto
+& $AcsCli doctor-codex --summary-smoke
+```
+
+`doctor-codex --summary-smoke`는 로그인된 Codex runtime을 호출하는 선택적 확인입니다. Doctor가 Codex `config.toml`의 `service_tier="default"`를 보고하면 삭제하거나 `fast`, `flex` 같은 지원되는 값을 쓰세요.
+
+## 4a. Claude Code 세션 처리
+
+Claude Code도 같은 Stop hook, durable queue, worker 흐름을 따릅니다(`data/index/claude_jobs.sqlite3`, Codex와 finalize lock 공유). `setup-claude`로 설치한 뒤 `claude-status`, `claude-jobs`, `claude-worker`를 사용하세요. [Claude Code 설치](./CLAUDE_CODE_SETUP.ko.md)를 참고하세요.
 
 ## 5. 맥락 검색·복구
 
@@ -194,6 +219,8 @@ agent-context-substrate apply-wiki-patch \
   --wiki-root '<WIKI_ROOT>' --project-root .
 ```
 
+패키지된 Codex 자동화는 flexible patch(`apply-flexible`)를 계획합니다. 새 페이지는 root의 `<Title>.md`로 가고, category/type metadata, source, wikilink, index가 의미를 담습니다. Write judge가 정확한 candidate ID를 고르며 근거, 안전한 경로, 작업 유형, 현재 페이지 hash에 대한 기계적 검사도 계속 적용됩니다. Judge 실패나 낮은 신뢰도는 vault를 쓰지 않고 검토 필요 proposal을 남깁니다. Standalone `plan-wiki-patches`는 `--write-mode flexible`을 주지 않으면 기존 managed claim block을 유지하며, flexible proposal은 승인된 judge verdict가 없으면 proposal-only입니다.
+
 Planning은 `pending` candidate를 사용합니다. 생성된 JSON/Markdown의 근거, 대상, diff를 검토하세요. `review-promotion --candidate-id '<ID>' --preview-evidence --project-root .`는 상태를 바꾸지 않고 미리 보여줍니다. Planning과 기본 patch 적용은 wiki 페이지를 쓰지 않습니다.
 
 제안과 dry-run 결과를 검토한 뒤 apply 명령에 `--apply`를 추가해 다시 실행하세요. 사람의 검토는 workflow 요건이며 CLI가 강제하는 승인 gate는 아닙니다. 현재 alpha operation은 페이지 생성, managed claim block, section append를 다룹니다. 지원하지 않거나 충돌하는 변경은 건너뜁니다. 새 seed 페이지와 언어 metadata를 검토한 뒤 정리된 지식으로 사용하세요. 자세한 내용은 [Pipeline](./PIPELINE.md)을 참고하세요.
@@ -218,7 +245,8 @@ PowerShell에서는 `export` 대신 `$env:WIKI_PATH = $AcsWiki`를 사용하세�
 | Hermes `/harness`가 degraded | 경로/import 오류를 확인하고 ACS 환경에서 `doctor` 실행 |
 | Hermes 설정이 이전 값 | 변경 후 gateway/프로세스 재시작 |
 | Hermes 자동 finalize가 건너뛰어짐 | Source, 메시지 수, skip pattern, 정책 확인 |
-| Codex Stop hook 결과가 없음 | Windows 가이드에서 설치, 신뢰, runtime, `cwd` 범위 확인 |
+| Codex Stop hook 결과가 없음 | Windows 가이드에서 설치, 신뢰, runtime, `workspace_scope`, `codex-status`의 queue/worker 상태 확인 |
+| Codex job이 `retry` 또는 `dead_letter` | `codex-jobs list --status dead_letter`, 원인 수정 후 `codex-jobs retry --job-id <ID>` |
 | Packet이 reused | Ledger와 필수 artifact 확인. 정상 재사용일 수 있음 |
 | 검색 결과가 없음 | Project/wiki root가 일치하고 원본이 finalize로 export되었는지 확인 |
 | Claim 추출 입력이 없음 | 먼저 V2 summary 생성. Legacy packet만으로는 부족 |

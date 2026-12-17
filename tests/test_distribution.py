@@ -33,24 +33,101 @@ def test_init_wiki_creates_human_facing_vault_skeleton(tmp_path: Path) -> None:
     result = init_wiki(wiki_root)
 
     assert result.status == "initialized"
-    for relative_path in [
-        "01 지식",
-        "02 내 아이디어",
-        "03 인물과 조직",
-        "04 프로젝트",
-        "05 계획",
-        "06 원천 자료",
-        "90 보관",
-        "_system/templates/ko",
-        "_system/templates/en",
-        "_system/styles",
-    ]:
+    for relative_path in ["_system/guides", "_system/templates/ko", "_system/templates/en", "_system/styles"]:
         assert (wiki_root / relative_path).exists()
+    for legacy_folder in ["01 지식", "02 내 아이디어", "03 인물과 조직", "04 프로젝트", "05 계획", "06 원천 자료"]:
+        assert not (wiki_root / legacy_folder).exists()
     config_text = (wiki_root / "_system/config.yaml").read_text(encoding="utf-8")
     assert "default_language: ko" in config_text
     assert "supported_languages" in config_text
+    assert "placement_policy: emergent-root" in config_text
+    assert "category_registry:" not in config_text
+    assert (wiki_root / "_system/guides/wiki-principles.md").is_file()
+    assert (wiki_root / "_system/guides/ontology-seeds.md").is_file()
     assert (wiki_root / "index.md").is_file()
     assert (wiki_root / "log.md").is_file()
+
+
+def test_init_wiki_migrates_acs_generated_legacy_category_registry_config(tmp_path: Path) -> None:
+    wiki_root = tmp_path / "wiki"
+    system_dir = wiki_root / "_system"
+    system_dir.mkdir(parents=True)
+    (system_dir / "config.yaml").write_text(
+        "\n".join(
+            [
+                "wiki:",
+                "  default_language: ko",
+                "  supported_languages: [ko, en]",
+                "  filename_language: ko",
+                "  template_language: ko",
+                "  source_language_preserve: true",
+                "  category_registry:",
+                "    abstraction:",
+                "      folder: \"01 지식\"",
+                "      page_type: knowledge",
+                "      template: knowledge",
+                "      index_section: Abstractions",
+                "    knowledge:",
+                "      folder: \"01 지식\"",
+                "      page_type: knowledge",
+                "      template: knowledge",
+                "      index_section: Knowledge",
+                "    project:",
+                "      folder: \"04 프로젝트\"",
+                "      page_type: project",
+                "      template: project",
+                "      index_section: Projects",
+                "    source:",
+                "      folder: \"06 원천 자료\"",
+                "      page_type: source",
+                "      template: source",
+                "      index_section: Sources",
+                "    plan:",
+                "      folder: \"05 계획\"",
+                "      page_type: plan",
+                "      template: plan",
+                "      index_section: Plans",
+                "    decision:",
+                "      folder: \"01 지식\"",
+                "      page_type: decision",
+                "      template: decision",
+                "      index_section: Decisions",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = init_wiki(wiki_root)
+
+    config_text = (system_dir / "config.yaml").read_text(encoding="utf-8")
+    assert result.status == "initialized"
+    assert "placement_policy: emergent-root" in config_text
+    assert "category_registry:" not in config_text
+    assert list(system_dir.glob("config.yaml.bak-*"))
+
+
+def test_init_wiki_preserves_custom_category_registry_config(tmp_path: Path) -> None:
+    wiki_root = tmp_path / "wiki"
+    system_dir = wiki_root / "_system"
+    system_dir.mkdir(parents=True)
+    custom_config = """wiki:
+  default_language: en
+  placement_policy: registry-folder
+  category_registry:
+    research:
+      folder: "Research"
+      page_type: research-note
+      template: research-note
+      index_section: Research
+"""
+    (system_dir / "config.yaml").write_text(custom_config, encoding="utf-8")
+
+    init_wiki(wiki_root)
+
+    assert (system_dir / "config.yaml").read_text(encoding="utf-8") == custom_config
+    assert (wiki_root / "_system/guides/wiki-principles.md").is_file()
+    assert not list(system_dir.glob("config.yaml.bak-*"))
 
 
 def test_install_user_plugin_copies_assets_and_writes_local_config(tmp_path: Path) -> None:
@@ -114,6 +191,7 @@ def test_install_codex_plugin_copies_non_mcp_asset_and_writes_local_config(tmp_p
     marketplace_path = marketplace_root / ".agents" / "plugins" / "marketplace.json"
     codex_user_hooks_path = codex_home / "hooks.json"
     manifest_text = (plugin_dir / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
     codex_cache_plugin_dir = (
         codex_home / "plugins" / "cache" / "personal" / "agent-context-substrate" / json.loads(manifest_text)["version"]
     )
@@ -131,11 +209,15 @@ def test_install_codex_plugin_copies_non_mcp_asset_and_writes_local_config(tmp_p
     assert result.paths["codex_user_hooks_path"] == codex_user_hooks_path
     assert '"mcpServers"' not in manifest_text
     assert '"hooks"' not in manifest_text
+    assert all("codex-watch" not in prompt for prompt in manifest["interface"]["defaultPrompt"])
+    assert "durable queue" in manifest["interface"]["longDescription"]
     assert Path(local_config["project_root"]) == project_root
     assert Path(local_config["wiki_root"]) == wiki_root
     assert local_config["python_path_entries"] == [str(project_root / "src")]
     assert Path(local_config["hook_event_log_path"]) == project_root / "data" / "index" / "codex_hook_events.jsonl"
-    assert local_config["trigger_strategy"] == "hook-primary"
+    assert local_config["trigger_strategy"] == "hook-enqueue"
+    assert local_config["worker_max_attempts"] == 3
+    assert local_config["worker_lock_contention_retry_seconds"] == 60
     assert marketplace["plugins"][0]["name"] == "agent-context-substrate"
     assert marketplace["plugins"][0]["source"]["path"] == "./plugins/agent-context-substrate"
     assert marketplace["plugins"][0]["policy"]["installation"] == "INSTALLED_BY_DEFAULT"
@@ -144,6 +226,50 @@ def test_install_codex_plugin_copies_non_mcp_asset_and_writes_local_config(tmp_p
         'agent-context-substrate/hooks/codex_stop_finalize.py"'
     )
     assert "mcpServers" not in user_hooks
+
+
+def test_reinstall_codex_plugin_preserves_policy_but_refreshes_install_paths(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex-home"
+    original_project = tmp_path / "old-project"
+    plugin_dir = codex_home / "plugins" / "agent-context-substrate"
+    install_codex_plugin(
+        codex_home=codex_home,
+        project_root=original_project,
+        wiki_root=tmp_path / "old-wiki",
+    )
+    config_path = plugin_dir / "local_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update(
+        {
+            "workspace_scope": "restricted",
+            "allowed_workspace_roots": [str(tmp_path / "allowed")],
+            "summary_mode": "heuristic",
+            "wiki_auto_mode": "propose",
+            "trigger_strategy": "hook-primary",
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    new_project = tmp_path / "new-project"
+    new_wiki = tmp_path / "new-wiki"
+
+    reinstall_result = install_codex_plugin(
+        codex_home=codex_home,
+        project_root=new_project,
+        wiki_root=new_wiki,
+        overwrite=True,
+    )
+
+    updated = json.loads(config_path.read_text(encoding="utf-8"))
+    assert updated["workspace_scope"] == "restricted"
+    assert updated["allowed_workspace_roots"] == [str(tmp_path / "allowed")]
+    assert updated["summary_mode"] == "heuristic"
+    assert updated["wiki_auto_mode"] == "propose"
+    assert updated["trigger_strategy"] == "hook-primary"
+    assert updated["project_root"] == str(new_project)
+    assert updated["wiki_root"] == str(new_wiki)
+    assert updated["python_path_entries"] == [str(new_project / "src")]
+    assert "legacy synchronous hook-primary" in "\n".join(reinstall_result.messages)
+    assert "durably enqueues" not in "\n".join(reinstall_result.messages)
 
 
 def test_install_codex_plugin_user_hook_accepts_existing_bom_json(tmp_path: Path) -> None:
@@ -179,7 +305,7 @@ def test_codex_trigger_modes_preserve_mixed_groups_and_are_repeatable(tmp_path: 
         "command": f'python3 "{hook_script.as_posix()}"',
         "commandWindows": f'python "{hook_script}"',
         "timeout": 120,
-        "statusMessage": "Finalizing Codex thread into Agent Context Substrate",
+        "statusMessage": "Queueing Codex finalize job for Agent Context Substrate",
     }
     unrelated_handler = {"type": "command", "command": "echo preserved"}
     other_event = [{"hooks": [{"type": "command", "command": "echo session-start"}]}]
@@ -231,7 +357,7 @@ def test_codex_trigger_modes_preserve_mixed_groups_and_are_repeatable(tmp_path: 
         ):
             bundled = json.loads((installed_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             assert bool(bundled["hooks"].get("Stop")) is not user_mode
-        marketplace = json.loads((marketplace_root / ".agents" / "plugins" / "marketplace.json").read_text())
+        marketplace = json.loads((marketplace_root / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
         assert len([entry for entry in marketplace["plugins"] if entry["name"] == "agent-context-substrate"]) == 1
 
 
@@ -249,7 +375,7 @@ def test_codex_plugin_migration_retires_acs_only_user_file_with_backup(tmp_path:
         install_codex_plugin(**args, overwrite=True)
         assert not hooks_path.exists()
         assert config_path.read_bytes() == config
-        bundled = json.loads((codex_home / "plugins/agent-context-substrate/hooks/hooks.json").read_text())
+        bundled = json.loads((codex_home / "plugins/agent-context-substrate/hooks/hooks.json").read_text(encoding="utf-8"))
         assert len(bundled["hooks"]["Stop"]) == 1
     backups = list((codex_home / "_backups/hooks").glob("hooks.json.bak-*"))
     assert len(backups) == 1
@@ -262,12 +388,12 @@ def test_codex_plugin_migration_preserves_unrelated_user_metadata(tmp_path: Path
     args = dict(codex_home=codex_home, project_root=tmp_path / "project", wiki_root=tmp_path / "wiki")
     install_codex_plugin(**args, install_user_hook=True)
     hooks_path = codex_home / "hooks.json"
-    payload = json.loads(hooks_path.read_text())
+    payload = json.loads(hooks_path.read_text(encoding="utf-8"))
     payload["hooks"].update(extra.get("hooks", {}))
     payload.update({key: value for key, value in extra.items() if key != "hooks"})
-    hooks_path.write_text(json.dumps(payload))
+    hooks_path.write_text(json.dumps(payload), encoding="utf-8")
     install_codex_plugin(**args, overwrite=True)
-    result = json.loads(hooks_path.read_text())
+    result = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert result == {"hooks": {}, **extra}
 
 

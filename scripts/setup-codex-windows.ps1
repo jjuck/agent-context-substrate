@@ -13,9 +13,11 @@ param(
 #   powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -CheckOnly
 #   powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -InstallMissingTools -InstallObsidian
 #
-# Normal installs never use hook trust bypass flags. Review hooks with /hooks.
+# Normal installs never use hook trust bypass flags. Review hooks in Codex app -> Settings -> Hooks; CLI /hooks is an alternate path.
 
 $ErrorActionPreference = "Stop"
+$WikiRootExplicit = $PSBoundParameters.ContainsKey("WikiRoot")
+$DefaultWikiRootTemplate = "%USERPROFILE%\Documents\LLM Wiki"
 
 function Write-Step {
   param([string]$Message)
@@ -31,6 +33,41 @@ function Find-Command {
     }
   }
   return $null
+}
+
+function Find-CodexAppCli {
+  $Candidates = @()
+  if ($env:LOCALAPPDATA) {
+    $StandaloneBin = Join-Path $env:LOCALAPPDATA "Programs\OpenAI\Codex\bin"
+    $Candidates += Join-Path $StandaloneBin "codex.exe"
+    $CodexBin = Join-Path $env:LOCALAPPDATA "OpenAI\Codex\bin"
+    $Candidates += Join-Path $CodexBin "codex.exe"
+    if (Test-Path -LiteralPath $CodexBin) {
+      $Candidates += Get-ChildItem -LiteralPath $CodexBin -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName "codex.exe" }
+    }
+    $WindowsApps = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
+    if (Test-Path -LiteralPath $WindowsApps) {
+      $Candidates += Get-ChildItem -LiteralPath $WindowsApps -Directory -Filter "OpenAI.Codex_*" -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName "codex.exe" }
+      $Candidates += Join-Path $WindowsApps "codex.exe"
+    }
+  }
+  foreach ($Candidate in $Candidates) {
+    if ($Candidate -and (Test-Path -LiteralPath $Candidate)) {
+      return (Resolve-Path -LiteralPath $Candidate).Path
+    }
+  }
+  return $null
+}
+
+function Test-CodexNpmShim {
+  param([object]$Command)
+  if (-not $Command) {
+    return $false
+  }
+  $Source = [string]$Command.Source
+  return ($Source -match "\\npm\\codex\.(ps1|cmd|bat)$")
 }
 
 function Install-WingetPackage {
@@ -76,9 +113,6 @@ function Require-Tool {
 if (-not $ProjectRoot) {
   $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 }
-if (-not $WikiRoot) {
-  $WikiRoot = Join-Path $env:USERPROFILE "Documents\LLM Wiki"
-}
 if (-not $CodexHome) {
   $CodexHome = Join-Path $env:USERPROFILE ".codex"
 }
@@ -86,17 +120,30 @@ if (-not $CodexHome) {
 Write-Step "Project root: $ProjectRoot"
 Write-Step "Codex SQLite: $CodexHome\state_5.sqlite"
 Write-Step "Codex rollouts: $CodexHome\sessions\...\rollout-*.jsonl"
-Write-Step "LLM Wiki root: $WikiRoot"
+if ($WikiRootExplicit) {
+  Write-Step "LLM Wiki root: $WikiRoot"
+} else {
+  Write-Step "LLM Wiki root default template: $DefaultWikiRootTemplate"
+}
 Write-Step "ACS artifacts: $ProjectRoot\data\..."
 
 $Python = Require-Tool -Commands @("py", "python") -PackageId "Python.Python.3.13" -DisplayName "Python 3.13"
 $Git = Require-Tool -Commands @("git") -PackageId "Git.Git" -DisplayName "Git"
 $Obsidian = Require-Tool -Commands @("obsidian", "Obsidian") -PackageId "Obsidian.Obsidian" -DisplayName "Obsidian" -Optional
 $Codex = Find-Command @("codex")
+$CodexAppCli = Find-CodexAppCli
 if ($Codex) {
   Write-Step "Codex CLI found: $($Codex.Source)"
+  if (Test-CodexNpmShim $Codex) {
+    Write-Step "WARNING: PATH codex appears to be an npm shim. Prefer the Windows Codex app CLI direct path for plugin registration and hook review."
+  }
 } else {
-  Write-Step "Codex CLI was not found on PATH. The Codex app can still use installed files, but /hooks review needs Codex CLI or an equivalent Codex hook review surface."
+  Write-Step "Codex CLI was not found on PATH. The Codex app can still use copied files, but registry registration needs Codex CLI and hook trust needs Codex app -> Settings -> Hooks or an equivalent review surface."
+}
+if ($CodexAppCli) {
+  Write-Step "Codex direct CLI candidate: $CodexAppCli"
+} else {
+  Write-Step "Codex direct CLI candidate not found under %LOCALAPPDATA%\Programs\OpenAI\Codex\bin or %LOCALAPPDATA%\OpenAI\Codex\bin."
 }
 
 if ($CheckOnly) {
@@ -129,10 +176,12 @@ try {
     "setup-codex",
     "--codex-home", $CodexHome,
     "--project-root", $ProjectRoot,
-    "--wiki-root", $WikiRoot,
     "--personal-marketplace-root", $env:USERPROFILE,
     "--yes"
   )
+  if ($WikiRootExplicit) {
+    $SetupArgs += @("--wiki-root", $WikiRoot)
+  }
   if ($NonInteractive) {
     $SetupArgs += "--json"
   }
@@ -140,9 +189,19 @@ try {
   Write-Step "Running ACS Codex setup"
   & $Cli @SetupArgs
 
-  Write-Step "Run 'codex', then '/hooks', and trust the agent-context-substrate Stop hook. Do not use hook trust bypass flags for normal installs."
+  Write-Step "setup-codex pins a detected direct codex.exe path into local_config.json as codex_cli_command when available."
+  Write-Step "setup-codex registers agent-context-substrate@personal with Codex via 'codex plugin add' when Codex CLI is available; doctor-codex reports codex_plugin_registered."
+  Write-Step "Default workspace_scope is all, so any Codex workspace can finalize while ACS artifacts stay under ProjectRoot\data; restricted installs can configure allowed_workspace_roots."
+  Write-Step "Default local_config enables summary_mode=auto, wiki_auto_mode=apply-flexible, wiki_write_judge_mode=auto, and wiki_auto_min_score=0.85."
+  Write-Step "Restart Codex, open Codex app -> Settings -> Hooks, and trust the agent-context-substrate Stop hook. CLI /hooks is the alternate path. If a 'Hooks need review' modal appears, review the ACS hook command before choosing Trust all and continue."
+  Write-Step "Default setup installs the plugin Stop hook only. Use the documented user hook fallback only if plugin hooks are unavailable, to avoid duplicate Stop hooks."
+  Write-Step "Do not use hook trust bypass flags for normal installs."
   if ($Obsidian) {
-    Write-Step "Open Obsidian and choose this vault folder: $WikiRoot"
+    if ($WikiRootExplicit) {
+      Write-Step "Open Obsidian and choose this vault folder: $WikiRoot"
+    } else {
+      Write-Step "Open Obsidian and choose the effective vault folder resolved from: $DefaultWikiRootTemplate"
+    }
   }
 } finally {
   Pop-Location

@@ -7,22 +7,10 @@ import re
 
 from .models import ContextPacket
 from .paths import HarnessPaths
-from .safe_paths import is_safe_wiki_page_path, safe_child_path
+from .safe_paths import safe_child_path
+from .wiki_config import load_wiki_config, normalize_category
+from .wiki_pages import collect_durable_wiki_pages
 
-_DURABLE_DIRS = (
-    "entities",
-    "concepts",
-    "comparisons",
-    "queries",
-    "architectures",
-    "plans",
-    "01 지식",
-    "02 내 아이디어",
-    "03 인물과 조직",
-    "04 프로젝트",
-    "05 계획",
-    "06 원천 자료",
-)
 _WIKILINK_PATTERN = re.compile(r"\[\[([^\]|#]+)(?:#[^\]]+)?(?:\|[^\]]+)?\]\]")
 _SOURCES_PATTERN = re.compile(r"^sources:\s*\[(.*)\]\s*$", re.MULTILINE)
 _FRONTMATTER_KEY_PATTERN = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", re.MULTILINE)
@@ -96,11 +84,14 @@ class WikiLintReport:
     thin_content_pages: list[str]
     unexplained_english_terms_pages: list[str]
     insufficient_related_links_pages: list[str]
+    unregistered_category_pages: list[str]
 
     def to_dict(self) -> dict[str, object]:
         return {
             "wiki_root": self.wiki_root,
             "checked_pages": list(self.checked_pages),
+            "blocking_issue_count": count_lint_issues(self),
+            "advisory_count": count_lint_advisories(self),
             "missing_provenance_pages": list(self.missing_provenance_pages),
             "orphan_pages": list(self.orphan_pages),
             "pages_missing_from_index": list(self.pages_missing_from_index),
@@ -124,24 +115,66 @@ class WikiLintReport:
             "thin_content_pages": list(self.thin_content_pages),
             "unexplained_english_terms_pages": list(self.unexplained_english_terms_pages),
             "insufficient_related_links_pages": list(self.insufficient_related_links_pages),
+            "unregistered_category_pages": list(self.unregistered_category_pages),
         }
 
 
 def count_lint_issues(report: WikiLintReport) -> int:
-    """Count all actionable wiki lint issues in one place."""
+    """Count blocking wiki lint issues that should fail automation gates."""
 
     return sum(
         len(items)
+        for items in _blocking_issue_groups(report)
+    )
+
+
+def count_lint_advisories(report: WikiLintReport) -> int:
+    """Count non-blocking wiki quality hints for maintainer review."""
+
+    return sum(
+        len(items)
+        for items in _advisory_issue_groups(report)
+    )
+
+
+def _blocking_issue_groups(report: WikiLintReport) -> list[list[object]]:
+    return [
+        report.missing_provenance_pages,
+        report.orphan_pages,
+        report.pages_missing_from_index,
+        report.broken_wikilinks,
+        report.micro_summaries_missing_parent_unit,
+        report.micro_summaries_with_unknown_parent_unit,
+        report.unit_summaries_with_missing_micro_references,
+        report.packet_micro_summaries_unreferenced,
+        report.packets_missing_raw_pointers,
+        report.numeric_slug_pages,
+        report.session_id_slug_pages,
+        report.generated_summary_only_pages,
+        report.multiline_frontmatter_title_pages,
+        report.transient_command_title_pages,
+        report.smoke_or_test_pages,
+        report.session_derived_plan_pages,
+        report.excessive_critical_files_pages,
+    ]
+
+
+def _advisory_issue_groups(report: WikiLintReport) -> list[list[str]]:
+    return [
+        report.missing_lang_pages,
+        report.unsupported_lang_pages,
+        report.missing_required_sections_pages,
+        report.thin_content_pages,
+        report.unexplained_english_terms_pages,
+        report.insufficient_related_links_pages,
+        report.unregistered_category_pages,
+    ]
+
+
+def _human_quality_issue_count(report: WikiLintReport) -> int:
+    return sum(
+        len(items)
         for items in [
-            report.missing_provenance_pages,
-            report.orphan_pages,
-            report.pages_missing_from_index,
-            report.broken_wikilinks,
-            report.micro_summaries_missing_parent_unit,
-            report.micro_summaries_with_unknown_parent_unit,
-            report.unit_summaries_with_missing_micro_references,
-            report.packet_micro_summaries_unreferenced,
-            report.packets_missing_raw_pointers,
             report.numeric_slug_pages,
             report.session_id_slug_pages,
             report.generated_summary_only_pages,
@@ -156,6 +189,7 @@ def count_lint_issues(report: WikiLintReport) -> int:
             report.thin_content_pages,
             report.unexplained_english_terms_pages,
             report.insufficient_related_links_pages,
+            report.unregistered_category_pages,
         ]
     )
 
@@ -266,15 +300,7 @@ def _extract_wikilinks(text: str) -> list[str]:
 
 
 def _collect_durable_pages(wiki_root: Path) -> list[Path]:
-    pages: list[Path] = []
-    for directory_name in _DURABLE_DIRS:
-        directory = wiki_root / directory_name
-        if not directory.exists():
-            continue
-        pages.extend(
-            path for path in sorted(directory.rglob("*.md")) if is_safe_wiki_page_path(path, wiki_root)
-        )
-    return sorted(pages)
+    return collect_durable_wiki_pages(wiki_root)
 
 
 def _collect_packet_exports(paths: HarnessPaths) -> list[Path]:
@@ -331,6 +357,8 @@ def _lint_internal_artifacts(paths: HarnessPaths) -> dict[str, list[str]]:
 
 def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
     wiki_root = paths.wiki_root
+    wiki_config = load_wiki_config(wiki_root)
+    registered_categories = set(wiki_config.category_registry)
     page_paths = _collect_durable_pages(wiki_root)
     checked_pages = [path.relative_to(wiki_root).as_posix() for path in page_paths]
 
@@ -356,6 +384,7 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
     thin_content_pages: list[str] = []
     unexplained_english_terms_pages: list[str] = []
     insufficient_related_links_pages: list[str] = []
+    unregistered_category_pages: list[str] = []
 
     for path in page_paths:
         relative_path = path.relative_to(wiki_root).as_posix()
@@ -366,6 +395,13 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
         lowered = text.lower()
         title = fields.get("title", "")
         lang = fields.get("lang", "")
+        category = normalize_category(fields.get("category"))
+        if (
+            category
+            and wiki_config.should_report_unregistered_categories()
+            and category not in registered_categories
+        ):
+            unregistered_category_pages.append(relative_path)
         if path.stem.isdigit():
             numeric_slug_pages.append(relative_path)
         if _SESSION_ID_SLUG_PATTERN.match(path.stem):
@@ -396,10 +432,15 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
             thin_content_pages.append(relative_path)
         if lang == "ko" and _unexplained_acronyms(text):
             unexplained_english_terms_pages.append(relative_path)
-        if len(set(_extract_wikilinks(text))) < _MIN_RELATED_WIKILINKS:
+        wikilinks = set(_extract_wikilinks(text))
+        valid_related_links = {
+            target for target in wikilinks if target in page_name_to_path and page_name_to_path[target] != relative_path
+        }
+        required_related_links = min(_MIN_RELATED_WIKILINKS, max(0, len(page_name_to_path) - 1))
+        if len(valid_related_links) < required_related_links:
             insufficient_related_links_pages.append(relative_path)
 
-        for target in _extract_wikilinks(text):
+        for target in wikilinks:
             target_path = page_name_to_path.get(target)
             if target_path is None:
                 broken_link_pairs.add((relative_path, target))
@@ -407,6 +448,10 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
             inbound_links[target_path].add(relative_path)
 
     index_links = set(_extract_wikilinks(_read_text(wiki_root / "index.md")))
+    for target in index_links:
+        target_path = page_name_to_path.get(target)
+        if target_path is not None:
+            inbound_links[target_path].add("index.md")
     pages_missing_from_index = sorted(
         relative_path
         for path, relative_path in zip(page_paths, checked_pages, strict=False)
@@ -449,6 +494,7 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
         thin_content_pages=sorted(thin_content_pages),
         unexplained_english_terms_pages=sorted(unexplained_english_terms_pages),
         insufficient_related_links_pages=sorted(insufficient_related_links_pages),
+        unregistered_category_pages=sorted(unregistered_category_pages),
     )
 
 
@@ -462,7 +508,9 @@ def render_lint_report_markdown(report: WikiLintReport) -> str:
         f"- Orphan pages: **{len(report.orphan_pages)}**",
         f"- Missing from index: **{len(report.pages_missing_from_index)}**",
         f"- Broken wikilinks: **{len(report.broken_wikilinks)}**",
-        f"- Human-facing quality issues: **{sum(len(items) for items in [report.numeric_slug_pages, report.session_id_slug_pages, report.generated_summary_only_pages, report.multiline_frontmatter_title_pages, report.transient_command_title_pages, report.smoke_or_test_pages, report.session_derived_plan_pages, report.excessive_critical_files_pages, report.missing_lang_pages, report.unsupported_lang_pages, report.missing_required_sections_pages, report.thin_content_pages, report.unexplained_english_terms_pages, report.insufficient_related_links_pages])}**",
+        f"- Blocking issues: **{count_lint_issues(report)}**",
+        f"- Advisories: **{count_lint_advisories(report)}**",
+        f"- Human-facing quality issues: **{_human_quality_issue_count(report)}**",
         f"- Internal graph issues: **{sum(len(items) for items in [report.micro_summaries_missing_parent_unit, report.micro_summaries_with_unknown_parent_unit, report.unit_summaries_with_missing_micro_references, report.packet_micro_summaries_unreferenced, report.packets_missing_raw_pointers])}**",
         "",
         "## Missing Provenance",
@@ -507,6 +555,7 @@ def render_lint_report_markdown(report: WikiLintReport) -> str:
         ("Thin content", report.thin_content_pages),
         ("Unexplained English acronyms", report.unexplained_english_terms_pages),
         ("Insufficient related links", report.insufficient_related_links_pages),
+        ("Unregistered categories", report.unregistered_category_pages),
     ]
     lines.extend(["", "## Human-Facing Quality"])
     any_quality_issue = False

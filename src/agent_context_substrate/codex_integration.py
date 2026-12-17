@@ -4,10 +4,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
+from uuid import uuid4
 import json
 import os
 import time
 
+from .artifact_pipeline import (
+    apply_wiki_patch_file,
+    export_atoms,
+    export_promotion_candidates,
+    load_promotion_candidates,
+)
 from .codex_source import (
     CodexThreadRecord,
     build_codex_session_bundle,
@@ -15,20 +23,54 @@ from .codex_source import (
     export_codex_session_bundle,
     resolve_codex_home,
 )
-from .context_packet import build_context_packet, export_context_packet
-from .integration import IntegrationResult, _lint_issue_count
+from .finalize_artifacts import FinalizeArtifactOptions, build_finalize_artifacts, summary_artifact_paths
+from .integration import IntegrationResult
 from .ledger import SessionLedger
-from .lint import export_lint_report, lint_wiki
-from .naming import derive_goal, derive_task_title, derive_unit_title
+from .lint import count_lint_issues, export_lint_report, lint_wiki
+from .llm_runtime import AgentLLMRouter, LLMInputSafetyOptions
 from .paths import HarnessPaths
+from .process_lock import InterProcessFileLock
 from .recovery import build_recovery_brief
-from .summarizer import build_micro_summary, build_unit_summary
+from .safe_paths import safe_artifact_stem, safe_child_path
+from .session_bundle import SessionBundle
+from .summary_pipeline import SummaryArtifactResult
+from .wiki_patches import (
+    WikiPatchApplyResult,
+    WikiPatchProposal,
+    plan_wiki_patch_proposal,
+    render_wiki_patch_proposal_markdown,
+)
+from .codex_runtime_config import codex_config_digest, load_codex_runtime_config
+from .wiki_write_judge import (
+    WikiWriteDecision,
+    evaluate_wiki_write_with_judge,
+    export_wiki_write_decision,
+    normalize_wiki_auto_mode,
+    normalize_wiki_write_judge_mode,
+)
 
 
 @dataclass(frozen=True)
 class CodexWatchResult:
     processed_thread_ids: list[str]
     results: list[IntegrationResult]
+
+
+@dataclass(frozen=True)
+class CodexWikiAutoResult:
+    decision: WikiWriteDecision
+    decision_path: Path
+    patch_json_path: Path | None
+    patch_markdown_path: Path | None
+    apply_result: WikiPatchApplyResult | None
+
+
+class CodexThreadChangedError(RuntimeError):
+    """Raised when a queued Codex rollout is no longer the captured snapshot."""
+
+
+class CodexConfigChangedError(RuntimeError):
+    """Raised when canonical runtime policy changes during finalization."""
 
 
 class CodexWatcherState:
@@ -45,14 +87,18 @@ class CodexWatcherState:
         return payload if isinstance(payload, dict) else {}
 
     def mark_processed(self, thread: CodexThreadRecord, *, fingerprint: dict[str, int | str] | None = None) -> None:
-        payload = self.read()
-        processed_fingerprint = fingerprint or thread.fingerprint
-        payload[thread.thread_id] = {
-            **processed_fingerprint,
-            "processed_at": datetime.now(timezone.utc).isoformat(),
-        }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        with InterProcessFileLock(lock_path, timeout_seconds=30.0):
+            payload = self.read()
+            processed_fingerprint = fingerprint or thread.fingerprint
+            payload[thread.thread_id] = {
+                **processed_fingerprint,
+                "processed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_name(f".{self.path.name}.{uuid4().hex}.tmp")
+            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, self.path)
 
     def is_processed(self, thread: CodexThreadRecord) -> bool:
         entry = self.read().get(thread.thread_id)
@@ -91,6 +137,48 @@ def discover_due_codex_threads(
     return due
 
 
+def _assert_codex_thread_fingerprint(
+    *,
+    thread_id: str,
+    codex_home: Path | str | None,
+    expected: dict[str, int | str],
+) -> None:
+    current = _current_codex_thread_fingerprint(thread_id=thread_id, codex_home=codex_home)
+    if current is None or not _same_rollout_fingerprint(current, expected):
+        raise CodexThreadChangedError(f"Codex thread changed after it was queued: {thread_id}")
+
+
+def _current_codex_thread_fingerprint(
+    *,
+    thread_id: str,
+    codex_home: Path | str | None,
+) -> dict[str, int | str] | None:
+    return next(
+        (
+            thread.fingerprint
+            for thread in discover_codex_threads(codex_home=codex_home, include_archived=True)
+            if thread.thread_id == thread_id
+        ),
+        None,
+    )
+
+
+def _same_rollout_fingerprint(
+    left: dict[str, int | str],
+    right: dict[str, int | str],
+) -> bool:
+    try:
+        left_path = Path(str(left["rollout_path"])).resolve(strict=False)
+        right_path = Path(str(right["rollout_path"])).resolve(strict=False)
+        return (
+            os.path.normcase(str(left_path)) == os.path.normcase(str(right_path))
+            and int(left["mtime_ns"]) == int(right["mtime_ns"])
+            and int(left["size"]) == int(right["size"])
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def run_codex_thread_finalize_pipeline(
     *,
     thread_id: str,
@@ -102,8 +190,111 @@ def run_codex_thread_finalize_pipeline(
     goal: str | None = None,
     related_pages: list[str] | None = None,
     max_tool_output_chars: int = 12_000,
+    summary_mode: str | None = None,
+    summarizer_command: str | None = None,
+    summary_model: str | None = None,
+    summary_budget: str | None = None,
+    summary_cache: bool = False,
+    codex_cli_command: Path | str | None = None,
+    codex_timeout_seconds: int | None = None,
+    llm_safety: LLMInputSafetyOptions | None = None,
+    wiki_auto_mode: str = "off",
+    wiki_write_judge_mode: str = "off",
+    wiki_auto_min_score: float = 0.85,
+    wiki_write_judge_router: AgentLLMRouter | None = None,
+    expected_rollout_fingerprint: dict[str, int | str] | None = None,
+    expected_config_digest: str | None = None,
+    runtime_plugin_root: Path | str | None = None,
+    finalize_lock_timeout_seconds: float = 30.0,
 ) -> IntegrationResult:
+    project_root_path = Path(project_root).resolve()
+    captured_fingerprint = expected_rollout_fingerprint or _current_codex_thread_fingerprint(
+        thread_id=thread_id,
+        codex_home=codex_home,
+    )
+    if captured_fingerprint is None:
+        raise KeyError(f"Codex thread not found: {thread_id}")
+
+    if bool(expected_config_digest) != bool(runtime_plugin_root):
+        raise ValueError("expected_config_digest and runtime_plugin_root must be provided together")
+
+    def ensure_fresh_inputs() -> None:
+        _assert_codex_thread_fingerprint(
+            thread_id=thread_id,
+            codex_home=codex_home,
+            expected=captured_fingerprint,
+        )
+        if expected_config_digest is not None and runtime_plugin_root is not None:
+            current_digest = codex_config_digest(load_codex_runtime_config(runtime_plugin_root))
+            if current_digest != expected_config_digest:
+                raise CodexConfigChangedError("canonical Codex runtime config changed during finalization")
+
+    freshness_guard: Callable[[], None] = ensure_fresh_inputs
+    lock_path = project_root_path / "data" / "index" / "codex_finalize.lock"
+    with InterProcessFileLock(lock_path, timeout_seconds=finalize_lock_timeout_seconds):
+        return _run_codex_thread_finalize_pipeline_unlocked(
+            thread_id=thread_id,
+            codex_home=codex_home,
+            project_root=project_root_path,
+            wiki_root=wiki_root,
+            task_title=task_title,
+            unit_title=unit_title,
+            goal=goal,
+            related_pages=related_pages,
+            max_tool_output_chars=max_tool_output_chars,
+            summary_mode=summary_mode,
+            summarizer_command=summarizer_command,
+            summary_model=summary_model,
+            summary_budget=summary_budget,
+            summary_cache=summary_cache,
+            codex_cli_command=codex_cli_command,
+            codex_timeout_seconds=codex_timeout_seconds,
+            llm_safety=llm_safety,
+            wiki_auto_mode=wiki_auto_mode,
+            wiki_write_judge_mode=wiki_write_judge_mode,
+            wiki_auto_min_score=wiki_auto_min_score,
+            wiki_write_judge_router=wiki_write_judge_router,
+            freshness_guard=freshness_guard,
+            source_fingerprint=captured_fingerprint,
+            config_digest=expected_config_digest,
+        )
+
+
+def _run_codex_thread_finalize_pipeline_unlocked(
+    *,
+    thread_id: str,
+    codex_home: Path | str | None,
+    project_root: Path | str,
+    wiki_root: Path | str,
+    task_title: str | None,
+    unit_title: str | None,
+    goal: str | None,
+    related_pages: list[str] | None,
+    max_tool_output_chars: int,
+    summary_mode: str | None,
+    summarizer_command: str | None,
+    summary_model: str | None,
+    summary_budget: str | None,
+    summary_cache: bool,
+    codex_cli_command: Path | str | None,
+    codex_timeout_seconds: int | None,
+    llm_safety: LLMInputSafetyOptions | None,
+    wiki_auto_mode: str,
+    wiki_write_judge_mode: str,
+    wiki_auto_min_score: float,
+    wiki_write_judge_router: AgentLLMRouter | None,
+    freshness_guard: Callable[[], None] | None,
+    source_fingerprint: dict[str, int | str],
+    config_digest: str | None,
+    session_loader: Callable[[Path], tuple[SessionBundle, Path]] | None = None,
+    macro_context: str | None = None,
+) -> IntegrationResult:
+    """Finalize one agent session; ``session_loader`` swaps the Codex source for another adapter."""
     related_pages = list(related_pages or [])
+    wiki_auto_mode = normalize_wiki_auto_mode(wiki_auto_mode)
+    wiki_write_judge_mode = normalize_wiki_write_judge_mode(wiki_write_judge_mode)
+    if wiki_auto_mode != "off" and not summary_mode:
+        summary_mode = "auto"
     codex_home_path = resolve_codex_home(codex_home)
     with _temporary_wiki_root(Path(wiki_root)):
         paths = HarnessPaths(project_root=Path(project_root).resolve())
@@ -112,40 +303,67 @@ def run_codex_thread_finalize_pipeline(
         packet_id = thread_id
         partial_artifact_paths: dict[str, str] = {}
         try:
-            session_bundle = build_codex_session_bundle(
-                thread_id=thread_id,
-                codex_home=codex_home_path,
-                max_tool_output_chars=max_tool_output_chars,
-            )
-            raw_export_path = export_codex_session_bundle(bundle=session_bundle, project_root=paths.project_root)
-            resolved_task_title = task_title or derive_task_title(session_bundle=session_bundle, session_id=thread_id)
-            resolved_unit_title = unit_title or derive_unit_title(
+            if freshness_guard is not None:
+                freshness_guard()
+            if session_loader is None:
+                session_bundle = build_codex_session_bundle(
+                    thread_id=thread_id,
+                    codex_home=codex_home_path,
+                    max_tool_output_chars=max_tool_output_chars,
+                )
+                raw_export_path = export_codex_session_bundle(bundle=session_bundle, project_root=paths.project_root)
+            else:
+                session_bundle, raw_export_path = session_loader(paths.project_root)
+            finalize_artifacts = build_finalize_artifacts(
                 session_bundle=session_bundle,
-                task_title=resolved_task_title,
+                raw_export_path=raw_export_path,
+                paths=paths,
+                options=FinalizeArtifactOptions(
+                    session_id=thread_id,
+                    packet_id=packet_id,
+                    task_title=task_title,
+                    unit_title=unit_title,
+                    goal=goal,
+                    macro_context=macro_context
+                    or f"Recover Codex thread {thread_id} without replaying the full raw transcript.",
+                    related_pages=tuple(related_pages),
+                    summary_mode=summary_mode,
+                    summarizer_command=summarizer_command,
+                    summary_routing_hints=_build_codex_summary_routing_hints(
+                        summary_model=summary_model,
+                        summary_budget=summary_budget,
+                        codex_cli_command=codex_cli_command,
+                        codex_project_root=paths.project_root,
+                        codex_timeout_seconds=codex_timeout_seconds,
+                    ),
+                    summary_cache=summary_cache,
+                    llm_safety=llm_safety,
+                ),
             )
-            unit_id = f"{packet_id}-unit-1"
-            micro_summary = build_micro_summary(
-                session_bundle=session_bundle,
-                micro_id=f"{packet_id}-micro-1",
-                parent_unit_id=unit_id,
-            )
-            resolved_goal = goal or derive_goal(resolved_task_title, micro_summary)
-            unit_summary = build_unit_summary(
-                unit_id=unit_id,
-                session_id=thread_id,
-                title=resolved_unit_title,
-                goal=resolved_goal,
-                micro_summaries=[micro_summary],
-                related_pages=related_pages,
-            )
-            packet = build_context_packet(
-                packet_id=packet_id,
-                task_title=resolved_task_title,
-                macro_context=f"Recover Codex thread {thread_id} without replaying the full raw transcript.",
-                unit_summary=unit_summary,
-                micro_summaries=[micro_summary],
-            )
-            packet_json_path, packet_markdown_path = export_context_packet(packet=packet, paths=paths)
+            packet_json_path = finalize_artifacts.packet_json_path
+            packet_markdown_path = finalize_artifacts.packet_markdown_path
+            summary_artifacts: SummaryArtifactResult | None = finalize_artifacts.summary_artifacts
+            wiki_auto_result: CodexWikiAutoResult | None = None
+            if freshness_guard is not None:
+                freshness_guard()
+            if wiki_auto_mode != "off" and summary_artifacts is not None:
+                wiki_auto_result = _run_codex_wiki_auto(
+                    packet_id=packet_id,
+                    paths=paths,
+                    wiki_root=Path(wiki_root),
+                    wiki_auto_mode=wiki_auto_mode,
+                    wiki_write_judge_mode=wiki_write_judge_mode,
+                    wiki_auto_min_score=wiki_auto_min_score,
+                    wiki_write_judge_router=wiki_write_judge_router,
+                    summary_model=summary_model,
+                    summary_budget=summary_budget,
+                    codex_cli_command=codex_cli_command,
+                    codex_timeout_seconds=codex_timeout_seconds,
+                    llm_safety=llm_safety,
+                    freshness_guard=freshness_guard,
+                )
+            if freshness_guard is not None:
+                freshness_guard()
             lint_report = lint_wiki(paths)
             lint_json_path, lint_markdown_path = export_lint_report(
                 report=lint_report,
@@ -154,16 +372,27 @@ def run_codex_thread_finalize_pipeline(
             )
             artifact_paths = {
                 "promotion_mode": "packet-only",
-                "summary_mode": "",
+                "summary_mode": summary_mode or "",
                 "summary_judge_mode": "off",
+                "wiki_auto_mode": wiki_auto_mode,
+                "wiki_write_judge_mode": wiki_write_judge_mode,
+                "rollout_fingerprint": json.dumps(
+                    source_fingerprint,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                "config_digest": config_digest or "",
                 "raw_export_path": str(raw_export_path),
                 "packet_json_path": str(packet_json_path),
                 "packet_markdown_path": str(packet_markdown_path),
                 "lint_json_path": str(lint_json_path),
                 "lint_markdown_path": str(lint_markdown_path),
             }
+            artifact_paths.update(summary_artifact_paths(summary_artifacts))
+            artifact_paths.update(_wiki_auto_artifact_paths(wiki_auto_result))
             partial_artifact_paths = dict(artifact_paths)
-            lint_issue_count = _lint_issue_count(lint_report)
+            lint_issue_count = count_lint_issues(lint_report)
             ledger.mark_completed(
                 session_id=thread_id,
                 pipeline="session_finalize",
@@ -194,6 +423,13 @@ def run_codex_thread_finalize_pipeline(
                 recovery_json_path=recovery_brief.recovery_json_path,
                 lint_issue_count=lint_issue_count,
                 skipped=False,
+                summary_micro_path=summary_artifacts.micro_path if summary_artifacts is not None else None,
+                summary_unit_path=summary_artifacts.unit_path if summary_artifacts is not None else None,
+                summary_evidence_path=summary_artifacts.evidence_path if summary_artifacts is not None else None,
+                wiki_decision_path=wiki_auto_result.decision_path if wiki_auto_result is not None else None,
+                wiki_patch_path=wiki_auto_result.patch_json_path if wiki_auto_result is not None else None,
+                wiki_patch_markdown_path=wiki_auto_result.patch_markdown_path if wiki_auto_result is not None else None,
+                wiki_apply_result=wiki_auto_result.apply_result if wiki_auto_result is not None else None,
             )
         except Exception as exc:
             ledger.mark_failed(
@@ -205,6 +441,143 @@ def run_codex_thread_finalize_pipeline(
             raise
 
 
+def _run_codex_wiki_auto(
+    *,
+    packet_id: str,
+    paths: HarnessPaths,
+    wiki_root: Path,
+    wiki_auto_mode: str,
+    wiki_write_judge_mode: str,
+    wiki_auto_min_score: float,
+    wiki_write_judge_router: AgentLLMRouter | None,
+    summary_model: str | None,
+    summary_budget: str | None,
+    codex_cli_command: Path | str | None,
+    codex_timeout_seconds: int | None,
+    llm_safety: LLMInputSafetyOptions | None,
+    freshness_guard: Callable[[], None] | None = None,
+) -> CodexWikiAutoResult:
+    export_atoms(packet_id=packet_id, paths=paths)
+    promotion_json_path, _promotion_markdown_path = export_promotion_candidates(packet_id=packet_id, paths=paths)
+    candidates = load_promotion_candidates(promotion_json_path)
+    write_mode = "managed" if wiki_auto_mode == "apply-managed" else "flexible"
+    proposal = plan_wiki_patch_proposal(
+        packet_id=packet_id,
+        candidates=candidates,
+        wiki_root=wiki_root,
+        write_mode=write_mode,
+        judge_mode=wiki_write_judge_mode,
+    )
+    decision = evaluate_wiki_write_with_judge(
+        packet_id=packet_id,
+        candidates=candidates,
+        proposal=proposal,
+        mode=wiki_write_judge_mode,
+        router=wiki_write_judge_router,
+        routing_hints=_build_codex_wiki_judge_routing_hints(
+            summary_model=summary_model,
+            summary_budget=summary_budget,
+            codex_cli_command=codex_cli_command,
+            codex_project_root=paths.project_root,
+            codex_timeout_seconds=codex_timeout_seconds,
+        ),
+        min_score=wiki_auto_min_score,
+        llm_safety=llm_safety or LLMInputSafetyOptions(),
+    )
+    decision_path = export_wiki_write_decision(packet_id=packet_id, decision=decision, project_root=paths.project_root)
+    if freshness_guard is not None:
+        freshness_guard()
+    if not candidates:
+        return CodexWikiAutoResult(
+            decision=decision,
+            decision_path=decision_path,
+            patch_json_path=None,
+            patch_markdown_path=None,
+            apply_result=None,
+        )
+    should_apply = decision.approved_for_auto_apply(wiki_auto_mode)
+    selected_candidates = candidates
+    if should_apply:
+        selected_ids = set(decision.candidate_ids)
+        selected_candidates = [candidate for candidate in candidates if candidate.candidate_id in selected_ids]
+    final_proposal = plan_wiki_patch_proposal(
+        packet_id=packet_id,
+        candidates=selected_candidates,
+        wiki_root=wiki_root,
+        write_mode=write_mode,
+        judge_mode=wiki_write_judge_mode,
+        judge_verdict="approved" if should_apply else decision.decision,
+    )
+    patch_json_path, patch_markdown_path = _export_codex_wiki_patch_proposal(paths=paths, proposal=final_proposal)
+    if freshness_guard is not None:
+        freshness_guard()
+    apply_result = apply_wiki_patch_file(
+        patch_file=patch_json_path,
+        paths=paths,
+        wiki_root=wiki_root,
+        dry_run=not should_apply,
+        pre_apply_guard=freshness_guard,
+    )
+    return CodexWikiAutoResult(
+        decision=decision,
+        decision_path=decision_path,
+        patch_json_path=patch_json_path,
+        patch_markdown_path=patch_markdown_path,
+        apply_result=apply_result,
+    )
+
+
+def _export_codex_wiki_patch_proposal(*, paths: HarnessPaths, proposal: WikiPatchProposal) -> tuple[Path, Path]:
+    wiki_patches_dir = paths.project_root / "data" / "wiki_patches"
+    wiki_patches_dir.mkdir(parents=True, exist_ok=True)
+    safe_packet_id = safe_artifact_stem(proposal.packet_id, label="packet id")
+    json_path = safe_child_path(wiki_patches_dir, safe_packet_id, ".json", label="packet id")
+    markdown_path = safe_child_path(wiki_patches_dir, safe_packet_id, ".md", label="packet id")
+    json_path.write_text(json.dumps(proposal.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    markdown_path.write_text(render_wiki_patch_proposal_markdown(proposal), encoding="utf-8")
+    return json_path, markdown_path
+
+
+def _wiki_auto_artifact_paths(result: CodexWikiAutoResult | None) -> dict[str, str]:
+    if result is None:
+        return {}
+    artifact_paths = {
+        "wiki_decision_path": str(result.decision_path),
+        "wiki_write_decision": result.decision.decision,
+        "wiki_write_score": str(result.decision.score),
+    }
+    if result.patch_json_path is not None:
+        artifact_paths["wiki_patch_path"] = str(result.patch_json_path)
+    if result.patch_markdown_path is not None:
+        artifact_paths["wiki_patch_markdown_path"] = str(result.patch_markdown_path)
+    if result.apply_result is not None:
+        artifact_paths["wiki_apply_dry_run"] = str(result.apply_result.dry_run)
+        artifact_paths["wiki_apply_planned_count"] = str(len(result.apply_result.planned_patch_ids))
+        artifact_paths["wiki_apply_applied_count"] = str(len(result.apply_result.applied_patch_ids))
+        artifact_paths["wiki_apply_skipped_count"] = str(len(result.apply_result.skipped_patch_ids))
+    return artifact_paths
+
+
+def _build_codex_wiki_judge_routing_hints(
+    *,
+    summary_model: str | None,
+    summary_budget: str | None,
+    codex_cli_command: Path | str | None,
+    codex_project_root: Path,
+    codex_timeout_seconds: int | None,
+) -> dict[str, object]:
+    hints: dict[str, object] = {"codex_project_root": str(codex_project_root)}
+    if summary_model:
+        hints["model"] = summary_model
+    if summary_budget:
+        hints["budget"] = summary_budget
+    if codex_cli_command:
+        hints["codex_cli_command"] = str(codex_cli_command)
+    if codex_timeout_seconds is not None:
+        hints["codex_timeout_seconds"] = codex_timeout_seconds
+    return hints
+
+
 def run_codex_watch_once(
     *,
     codex_home: Path | str | None,
@@ -213,6 +586,18 @@ def run_codex_watch_once(
     idle_seconds: int,
     state_path: Path | str | None = None,
     max_tool_output_chars: int = 12_000,
+    summary_mode: str | None = None,
+    summarizer_command: str | None = None,
+    summary_model: str | None = None,
+    summary_budget: str | None = None,
+    summary_cache: bool = False,
+    codex_cli_command: Path | str | None = None,
+    codex_timeout_seconds: int | None = None,
+    llm_safety: LLMInputSafetyOptions | None = None,
+    wiki_auto_mode: str = "off",
+    wiki_write_judge_mode: str = "off",
+    wiki_auto_min_score: float = 0.85,
+    wiki_write_judge_router: AgentLLMRouter | None = None,
 ) -> CodexWatchResult:
     state = CodexWatcherState(state_path or default_codex_watcher_state_path(project_root))
     results: list[IntegrationResult] = []
@@ -225,6 +610,18 @@ def run_codex_watch_once(
             project_root=project_root,
             wiki_root=wiki_root,
             max_tool_output_chars=max_tool_output_chars,
+            summary_mode=summary_mode,
+            summarizer_command=summarizer_command,
+            summary_model=summary_model,
+            summary_budget=summary_budget,
+            summary_cache=summary_cache,
+            codex_cli_command=codex_cli_command,
+            codex_timeout_seconds=codex_timeout_seconds,
+            llm_safety=llm_safety,
+            wiki_auto_mode=wiki_auto_mode,
+            wiki_write_judge_mode=wiki_write_judge_mode,
+            wiki_auto_min_score=wiki_auto_min_score,
+            wiki_write_judge_router=wiki_write_judge_router,
         )
         if thread.fingerprint == fingerprint:
             state.mark_processed(thread, fingerprint=fingerprint)
@@ -242,6 +639,18 @@ def run_codex_watch_loop(
     idle_seconds: int,
     state_path: Path | str | None = None,
     max_tool_output_chars: int = 12_000,
+    summary_mode: str | None = None,
+    summarizer_command: str | None = None,
+    summary_model: str | None = None,
+    summary_budget: str | None = None,
+    summary_cache: bool = False,
+    codex_cli_command: Path | str | None = None,
+    codex_timeout_seconds: int | None = None,
+    llm_safety: LLMInputSafetyOptions | None = None,
+    wiki_auto_mode: str = "off",
+    wiki_write_judge_mode: str = "off",
+    wiki_auto_min_score: float = 0.85,
+    wiki_write_judge_router: AgentLLMRouter | None = None,
 ) -> None:
     while True:
         run_codex_watch_once(
@@ -251,8 +660,40 @@ def run_codex_watch_loop(
             idle_seconds=idle_seconds,
             state_path=state_path,
             max_tool_output_chars=max_tool_output_chars,
+            summary_mode=summary_mode,
+            summarizer_command=summarizer_command,
+            summary_model=summary_model,
+            summary_budget=summary_budget,
+            summary_cache=summary_cache,
+            codex_cli_command=codex_cli_command,
+            codex_timeout_seconds=codex_timeout_seconds,
+            llm_safety=llm_safety,
+            wiki_auto_mode=wiki_auto_mode,
+            wiki_write_judge_mode=wiki_write_judge_mode,
+            wiki_auto_min_score=wiki_auto_min_score,
+            wiki_write_judge_router=wiki_write_judge_router,
         )
         time.sleep(interval_seconds)
+
+
+def _build_codex_summary_routing_hints(
+    *,
+    summary_model: str | None,
+    summary_budget: str | None,
+    codex_cli_command: Path | str | None,
+    codex_project_root: Path,
+    codex_timeout_seconds: int | None,
+) -> dict[str, object]:
+    hints: dict[str, object] = {"codex_project_root": str(codex_project_root)}
+    if summary_model:
+        hints["model"] = summary_model
+    if summary_budget:
+        hints["budget"] = summary_budget
+    if codex_cli_command:
+        hints["codex_cli_command"] = str(codex_cli_command)
+    if codex_timeout_seconds is not None:
+        hints["codex_timeout_seconds"] = codex_timeout_seconds
+    return hints
 
 
 @contextmanager

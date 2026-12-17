@@ -20,6 +20,11 @@ REQUIRED_ASSET_FILES = [
     "codex_plugin/agent-context-substrate/skills/agent-context-substrate/SKILL.md",
     "codex_plugin/agent-context-substrate/hooks/hooks.json",
     "codex_plugin/agent-context-substrate/hooks/codex_stop_finalize.py",
+    "claude_plugin/.claude-plugin/marketplace.json",
+    "claude_plugin/agent-context-substrate/.claude-plugin/plugin.json",
+    "claude_plugin/agent-context-substrate/skills/agent-context-substrate/SKILL.md",
+    "claude_plugin/agent-context-substrate/hooks/hooks.json",
+    "claude_plugin/agent-context-substrate/hooks/claude_stop_finalize.py",
     "context_engine/agent_context_substrate/formatting.py",
     "context_engine/agent_context_substrate/recovery_loader.py",
     "context_engine/agent_context_substrate/retrieval_tools.py",
@@ -86,6 +91,9 @@ def test_codex_plugin_bundles_default_stop_hook_without_manifest_hooks() -> None
     assert stop_handlers[0]["type"] == "command"
     assert "codex_stop_finalize.py" in stop_handlers[0]["command"]
     assert "commandWindows" in stop_handlers[0]
+    # Shell-neutral launcher: PowerShell and cmd both run it without %VAR% expansion.
+    assert "runpy.run_path" in stop_handlers[0]["commandWindows"]
+    assert "os.environ['PLUGIN_ROOT']" in stop_handlers[0]["commandWindows"]
 
 
 def test_user_plugin_registers_single_wiki_language_command() -> None:

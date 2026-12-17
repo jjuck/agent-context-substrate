@@ -11,13 +11,18 @@
 | Codex home | `%USERPROFILE%\.codex` |
 | Codex metadata | `<CODEX_HOME>\state_5.sqlite` |
 | Codex rollout | `<CODEX_HOME>\sessions\...\rollout-*.jsonl` |
+| 일반 Codex workspace | `%USERPROFILE%\Documents\Codex`. ACS checkout을 포함할 필요 없음 |
 | ACS project root | Clone한 `agent-context-substrate` checkout |
 | ACS artifact | `<PROJECT_ROOT>\data\...` |
-| LLM Wiki | `%USERPROFILE%\Documents\LLM Wiki` |
+| Durable queue / worker 상태 | `<PROJECT_ROOT>\data\index\codex_jobs.sqlite3` / `codex_worker_status.json` |
+| LLM Wiki | `%USERPROFILE%\Documents\LLM Wiki` (이식 가능한 default template. `--wiki-root`로 변경) |
 | 설치된 plugin | `<CODEX_HOME>\plugins\agent-context-substrate` |
+| Plugin registry | `codex plugin list`의 `agent-context-substrate@personal` (`Personal` 또는 `Created by you`로 표시될 수 있음) |
 | User hook (명시적 선택) | `<CODEX_HOME>\hooks.json` |
 
-`project_root`는 ACS artifact 범위이자 Stop hook의 `cwd` 필터입니다. 기본 checkout root가 **다른 repository의 작업까지 자동 수집하지는 않습니다**. Stop payload의 `cwd`가 설정된 root 밖이면 건너뜁니다. 의도한 범위를 선택하세요. 수동 finalize와 watcher의 세션 선택 방식은 다릅니다.
+`project_root`는 ACS artifact root이며 workspace 경계가 아닙니다. 새 설치는 `workspace_scope="all"`을 사용하므로 어떤 Codex workspace의 Stop도 처리 대상이고 artifact는 `<PROJECT_ROOT>\data\...` 아래에 남습니다. 허용 목록이 필요할 때만 `workspace_scope="restricted"`와 명시적 `allowed_workspace_roots`를 설정하세요. 이 경우 `cwd`가 해당 root 밖인 Stop은 건너뜁니다. 수동 finalize와 watcher의 세션 선택 방식은 다릅니다.
+
+Wiki root는 `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`, `WIKI_PATH`, 설치된 `local_config.json["wiki_root"]`, `%USERPROFILE%\Documents\LLM Wiki` 순서로 결정됩니다. `--wiki-root`를 명시하지 않으면 setup은 사용자 이름이 박힌 절대 경로 대신 template을 저장합니다.
 
 ACS checkout과 `.venv`를 유지하세요. Editable install이며 설치된 hook은 설정된 Python/project 경로를 참조합니다. 이동하거나 삭제하면 설정/설치를 갱신해야 합니다.
 
@@ -31,6 +36,8 @@ Python 3.11+, Git, PowerShell, 로컬 세션 파일을 제공하는 Codex runtim
 | Git | `-InstallMissingTools`, winget `Git.Git` |
 | Obsidian | `-InstallObsidian`, winget `Obsidian.Obsidian` |
 | Codex 앱/CLI | 별도 설치. Bootstrap에서 설치하지 않음 |
+
+일부 환경에서는 PATH의 `codex`가 Windows Codex 앱 CLI가 아니라 npm shim(`%APPDATA%\npm\codex.ps1`, `codex.cmd`)으로 해석됩니다. Setup script와 `doctor-codex`는 PATH 후보 전체와 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, `%LOCALAPPDATA%\OpenAI\Codex\bin`의 직접 `codex.exe` 후보를 보고합니다. 직접 `codex.exe`를 찾으면 `setup-codex`가 `local_config.json`에 `codex_cli_command`로 고정하므로 `summary_mode=auto`가 PATH 순서에 의존하지 않습니다.
 
 도구 설치 후 PATH 갱신을 위해 새 terminal이 필요할 수 있습니다. Script는 `.venv`를 만들 때 `py -3`를 우선 사용합니다. Python이 여러 버전이면 생성된 interpreter를 확인하세요.
 
@@ -58,9 +65,31 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -InstallMissingTools -InstallObsidian
 ```
 
-Script는 `.venv` 생성, pip 갱신, `pip install -e .`로 ACS 설치 후 명시한 경로로 `setup-codex --yes`를 실행합니다. Setup은 wiki 초기화, bundled hook이 포함된 plugin/config 설치, 개인 marketplace/cache 등록, 로컬 진단을 수행합니다. `--yes`는 setup 선택을 수락하며 hook 신뢰를 부여하지 않습니다.
+Script는 `.venv` 생성, pip 갱신, `pip install -e .`로 ACS 설치 후 명시한 경로로 `setup-codex --yes`를 실행합니다. Setup은 wiki 초기화, bundled hook이 포함된 plugin/config 설치, 개인 marketplace/cache 등록, 사용 가능한 Codex CLI가 있으면 plugin registry 등록, 로컬 진단을 수행합니다. `--yes`는 setup 선택을 수락하며 hook 신뢰를 부여하지 않습니다.
 
-0.2.2에서는 Stop 실행 경로를 하나만 설치합니다. `setup-codex`, wizard, 진단 복구의 기본값은 bundled plugin hook이며 전역 ACS user hook을 추가하지 않습니다. `setup-codex`와 `install-codex-plugin`은 `--install-user-hook`을 명시하면 user hook으로 전환하고 설치본의 bundled hook을 비웁니다. `setup-codex --no-user-hook`은 bundled 기본값을 선택하는 호환 옵션으로 유지되며 `--install-user-hook`과 함께 사용할 수 없습니다. Bundled 방식으로 되돌릴 때는 user hook에서 ACS handler만 제거하고 다른 handler는 보존합니다. Doctor는 bundled hook이 설치되어 있으면 user hook 부재를 경고하지 않습니다. Watcher는 별도로 시작하는 fallback입니다.
+`doctor-codex`가 `codex_plugin_registered=missing`을 보고하면 plugin 파일은 있으나 Codex가 plugin을 설치된 것으로 보지 않는 상태입니다. 수동으로 등록하세요.
+
+```powershell
+codex plugin add agent-context-substrate@personal --json
+```
+
+새 설치는 설치된 `local_config.json`에 다음 기본값을 씁니다.
+
+```json
+{
+  "trigger_strategy": "hook-enqueue",
+  "workspace_scope": "all",
+  "allowed_workspace_roots": [],
+  "summary_mode": "auto",
+  "wiki_auto_mode": "apply-flexible",
+  "wiki_write_judge_mode": "auto",
+  "wiki_auto_min_score": 0.85
+}
+```
+
+`hook-enqueue`에서 Stop hook은 `data/index/codex_jobs.sqlite3`에 durable job만 기록하고, 기회가 될 때 singleton `codex-worker`를 시작한 뒤 바로 반환합니다. Worker가 finalize pipeline(격리된 `codex exec` 요약과 heuristic fallback, 이후 write judge가 승인하는 flexible wiki patch)을 실행합니다. Job은 thread별 latest-wins이며 lease와 retry backoff를 사용하고 소진되면 dead-letter가 됩니다. Worker는 처리 전과 wiki 쓰기 직전에 rollout fingerprint를 다시 확인합니다. 새 Stop event만 큐에 들어가며 설치가 과거 기록을 backfill하지 않습니다. Judge를 쓸 수 없거나 `wiki_auto_min_score` 미만이면 ACS는 review-required proposal만 남기고 vault에 쓰지 않습니다.
+
+0.2.2에서는 Stop 실행 경로를 하나만 설치합니다. `setup-codex`, wizard, 진단 복구의 기본값은 bundled plugin hook이며 전역 ACS user hook을 추가하지 않습니다. `setup-codex`와 `install-codex-plugin`은 `--install-user-hook`을 명시하면 user hook으로 전환하고 설치본의 bundled hook을 비웁니다. `setup-codex --no-user-hook`은 bundled 기본값을 선택하는 호환 옵션으로 유지되며 `--install-user-hook`과 함께 사용할 수 없습니다. Bundled 방식으로 되돌릴 때는 user hook에서 ACS handler만 제거하고 다른 handler는 보존합니다. Doctor는 bundled hook이 설치되어 있으면 `codex_user_hook_installed=not-required`로 보고합니다. Watcher는 별도로 시작하는 fallback입니다.
 
 Windows bundled 명령은 shell별 `%PLUGIN_ROOT%` 확장 대신 Python에서 환경변수를 읽습니다. Marketplace cache는 manifest 버전 경로를 사용하며 실행 중인 host가 참조할 수 있는 이전 cache를 보존합니다. 재설치 후 Codex에서 개인 plugin을 갱신/재설치하고, 실제 로드된 버전과 hook을 확인한 다음 이전 cache 정리를 판단하세요.
 
@@ -97,25 +126,36 @@ $AcsCodex = "$env:USERPROFILE\.codex"
 
 `doctor-codex`는 로컬 파일, 설정 일치, interpreter 버전, 데이터 디렉터리 쓰기 가능 여부를 확인합니다. `--fail-on-issues` 사용 시 필수 항목 실패는 0이 아닌 exit code를 반환합니다. 경고가 있어도 `ok=True`일 수 있습니다. `hook_support`는 ACS의 지원 가정을 표시하고 `hook_primary_installed`는 hook 파일을 확인합니다. 어느 값도 Codex가 hook을 로드·활성화·신뢰·실행했다는 증거가 아닙니다. 원본 metadata 존재 여부와 runtime 동작은 따로 확인해야 합니다.
 
+`codex_plugin_registered`와, restricted 모드에서는 `codex_hook_recent_workspace_skips`(`allowed_workspace_roots` 밖의 최근 Stop)도 확인하세요. `codex-status`는 `trigger_strategy`, queue 경로와 건수(`queued`, `leased`, `retry`, `dead_letter`), 가장 오래된 대기 시간, worker 상태·heartbeat 경과·마지막 오류를 보고합니다. 대기 job이 없는 `idle` worker는 정상입니다.
+
+`auto` 요약 경로에는 동작하는 Codex CLI가 필요합니다. 로그인된 Codex runtime을 호출하는 선택적 smoke로 확인하세요.
+
+```powershell
+& $AcsCli doctor-codex --summary-smoke --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
+```
+
+Doctor가 `%USERPROFILE%\.codex\config.toml`의 `service_tier="default"`를 보고하면 해당 줄을 지우거나 `fast`, `flex` 같은 지원되는 값으로 바꾸세요. 생략하면 표준 속도입니다.
+
 ## 5. Hook 활성화와 신뢰
 
 ACS는 plugin 디렉터리 아래 기본 `hooks/hooks.json`을 제공합니다. 공식 [plugin packaging 문서](https://developers.openai.com/plugins/build/plugins)는 기본 hook 탐색을 설명합니다. 탐색이나 plugin 설치/활성화가 non-managed command hook의 신뢰를 부여하지는 않습니다.
 
-사용 중인 Codex runtime에서 ACS plugin이 활성화되어 있는지 확인하세요. Hook 검토는 공식 [hooks 문서](https://developers.openai.com/docs/hooks)의 안내대로 Codex CLI를 열고 `/hooks`를 입력하세요.
+사용 중인 Codex runtime에서 ACS plugin이 활성화되어 있는지 확인한 뒤 Codex를 재시작하세요. Hook 검토는 앱에서 먼저 하세요. **Codex app -> Settings -> Hooks**를 열고 `agent-context-substrate` Stop hook을 찾아 명령이 설치된 ACS hook을 가리키는지 확인한 뒤 신뢰하세요. 버튼 이름은 빌드마다 다릅니다(Trust, Allow, Enable, "Hooks need review" 창의 `Trust all and continue`). CLI /hooks 또는 Hooks need review modal은 대체 경로입니다. CLI에서는 공식 [hooks 문서](https://developers.openai.com/docs/hooks)대로 `codex`를 열고 `/hooks`를 입력하세요. `codex`가 npm shim이면 setup/doctor가 보고한 직접 경로를 쓰세요.
 
-```powershell
-codex
-```
-
-```text
-/hooks
-```
-
-`agent-context-substrate`, `codex_stop_finalize.py`, `Finalizing Codex thread into Agent Context Substrate`에 해당하는 명령/경로를 검토하고 제공되는 검토 화면에서 신뢰를 부여하세요. 사용 중인 runtime의 제어 기능을 따르세요. 이 가이드는 GUI 상태를 테스트했다고 주장하거나 특정 버튼 이름을 전제하지 않습니다.
+`agent-context-substrate`, `codex_stop_finalize.py`, `Queueing Codex finalize job for Agent Context Substrate`에 해당하는 명령/경로를 검토하세요. 설치를 돕는 agent는 사용자 대신 hook을 신뢰하기 전에 먼저 물어야 합니다.
 
 Full Access, sandbox 설정, approval mode는 hook 신뢰와 별개입니다. 재설치/복구를 포함해 hook 정의나 명령이 바뀌면 다시 검토해야 할 수 있습니다. ACS setup은 이 단계를 우회하지 않습니다. Runtime에 hook 검토 화면이 없거나 Stop event를 놓치면 수동 finalize나 watcher를 사용하세요.
 
-실제 실행을 검증하려면 설정된 범위 안의 thread에서 Stop event가 발생한 뒤 해당 packet/recovery/ledger artifact를 확인하세요. 설치된 파일이나 정상 doctor report만으로는 충분하지 않습니다. `data/index/codex_hook_events.jsonl`에서 `finalized`는 처리 완료, `skipped`는 미처리를 뜻합니다. 설치본을 구분할 수 있도록 plugin root, script path, 실행 Python도 기록합니다. 범위 밖이라 건너뛴 경우에도 Codex 화면에는 hook 성공으로 표시될 수 있습니다.
+실제 실행을 검증하려면 설정된 범위 안의 thread에서 Stop event가 발생한 뒤 해당 packet/recovery/ledger artifact를 확인하세요. 설치된 파일이나 정상 doctor report만으로는 충분하지 않습니다. `data/index/codex_hook_events.jsonl`에서 `enqueued`는 hook이 job을 기록했다는 뜻, `finalized`는 worker가 처리를 마쳤다는 뜻, `skipped`는 미처리를 뜻합니다. 설치본을 구분할 수 있도록 plugin root, script path, 실행 Python도 기록합니다. 범위 밖이라 건너뛴 경우(restricted 모드)에도 Codex 화면에는 hook 성공으로 표시될 수 있습니다. Codex UI 라벨이 여전히 `Running Stop hook: Finalizing Codex thread into Agent Context Substrate`로 보일 수 있으며, `hook-enqueue`에서는 enqueue 단계만을 뜻하므로 대기 job이 0이 될 때까지 `codex-status`도 확인하세요.
+
+`retry`나 `dead_letter` job은 성공이 아닙니다. 확인하고 복구하세요.
+
+```powershell
+& $AcsCli codex-jobs list --status dead_letter
+& $AcsCli codex-jobs retry --job-id '<ID>'
+```
+
+이후 `codex-jobs retry`가 출력하는 `next_command`로 drain하세요.
 
 ## 6. 수동 finalize 및 watcher fallback
 
@@ -134,7 +174,7 @@ Thread를 확인한 뒤 선택한 ID를 처리하세요.
   --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
 ```
 
-`--once`는 조건에 맞는 idle thread의 artifact를 쓰며 dry-run이 아닙니다. Watcher는 hook의 project `cwd` 필터 없이 선택한 Codex home을 탐색하므로 다른 프로젝트의 오래된 세션도 `$AcsRoot`로 export할 수 있습니다. `--idle-seconds`를 높이면 최근 변경된 세션 처리가 늦춰질 뿐 오래된 세션은 여전히 대상이 될 수 있습니다. `processed=0`은 처리할 미처리 thread가 없었다는 뜻이며 hook 실행을 증명하지 않습니다. 계속 감시하려면 `--once`를 빼고 Ctrl+C로 중지하세요.
+`--once`는 조건에 맞는 idle thread의 artifact를 쓰며 dry-run이 아닙니다. 복구/backfill 도구이지 queue worker가 아니므로 상시 서비스로 무심코 실행하지 마세요. Watcher는 workspace 필터 없이 선택한 Codex home을 탐색하므로 다른 프로젝트의 오래된 세션도 `$AcsRoot`로 export할 수 있습니다. `--idle-seconds`를 높이면 최근 변경된 세션 처리가 늦춰질 뿐 오래된 세션은 여전히 대상이 될 수 있습니다. `processed=0`은 처리할 미처리 thread가 없었다는 뜻이며 hook 실행을 증명하지 않습니다. 계속 감시하려면 `--once`를 빼고 Ctrl+C로 중지하세요.
 
 ## 7. 진단·복구 및 wiki 열기
 
@@ -142,7 +182,8 @@ Thread를 확인한 뒤 선택한 ID를 처리하세요.
 | --- | --- |
 | CLI executable이 없음 | `.venv` Python과 pip 출력 확인. Python 3.11+인지 확인 |
 | 필수 doctor 항목 실패 | 해당 항목과 명시한 project/wiki/Codex 경로 확인 |
-| Doctor는 정상인데 자동 packet 없음 | Plugin 활성화, hook 신뢰, Stop event 전달, `cwd` 범위 확인 |
+| Doctor는 정상인데 자동 packet 없음 | Plugin 활성화, hook 신뢰, Stop event 전달, `codex-status`의 queue/worker 상태, `workspace_scope` 확인 |
+| `codex_plugin_registered=missing` | `codex plugin add agent-context-substrate@personal --json` 실행 |
 | Codex 원본 파일 없음 | Runtime이 사용하는 Codex home에 로컬 세션이 있는지 확인 |
 | 이동/갱신 후 hook 중지 | 설치 설정, Python 경로, hook 정의, 신뢰 비교 |
 | Obsidian에 vault 없음 | 선택한 wiki 폴더를 직접 vault로 열기 |

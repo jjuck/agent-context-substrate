@@ -2,15 +2,16 @@
 
 [한국어](./USER_GUIDE.md) · [README](../README.md) · [Windows setup](./WINDOWS_CODEX_APP_SETUP.md)
 
-ACS turns Hermes and Codex sessions into local context packets, recovery briefs, and searchable evidence. This guide covers daily use; [Operations](./OPERATIONS.md) covers maintenance and [Pipeline](./PIPELINE.md) describes artifact processing.
+ACS turns Hermes, Codex, and Claude Code sessions into local context packets, recovery briefs, and searchable evidence. This guide covers daily use; [Operations](./OPERATIONS.md) covers maintenance and [Pipeline](./PIPELINE.md) describes artifact processing.
 
 ## 1. Choose a task
 
 | Task | Start here |
 | --- | --- |
 | Install for Windows Codex | [Canonical setup, trust, and diagnosis guide](./WINDOWS_CODEX_APP_SETUP.md) |
+| Install for Claude Code | [Claude Code setup](./CLAUDE_CODE_SETUP.md) |
 | Install for Hermes | Section 3 |
-| Finalize a Codex thread or run a watcher | Section 4 |
+| Finalize a Codex thread, inspect the queue, or run a watcher | Section 4 |
 | Find and recover past context | Section 5 |
 | Propose a reviewed wiki update | Section 6 |
 | Diagnose missing artifacts | Section 8 |
@@ -27,7 +28,7 @@ The default is `packet-only`: raw export → summaries → context packet → li
 | `HERMES_HOME/state.db` (normally `~/.hermes/state.db`) | Original Hermes sessions |
 | `<CODEX_HOME>/state_5.sqlite` and `sessions/**/rollout-*.jsonl` | Local Codex metadata/events, read-only for ACS |
 
-Use the same project and wiki roots when finalizing, searching, and expanding hits. `--project-root .` means the current directory's ACS data, not every project on the machine. The Codex Stop hook also filters by the configured project root: a payload `cwd` outside it is skipped. The watcher has different scope; see section 4.
+Use the same project and wiki roots when finalizing, searching, and expanding hits. `--project-root .` means the current directory's ACS data, not every project on the machine. `project_root` is not a workspace boundary: new Codex installs use `workspace_scope="all"`, so a Stop in any workspace is eligible. Restricted installs (`workspace_scope="restricted"` with `allowed_workspace_roots`) skip a payload `cwd` outside the allowlist. The watcher has different scope; see section 4.
 
 | Artifact | Location under `<PROJECT_ROOT>` |
 | --- | --- |
@@ -36,7 +37,7 @@ Use the same project and wiki roots when finalizing, searching, and expanding hi
 | Packets | `data/exports/context_packets/<id>.{json,md}` |
 | Recovery | `data/exports/recovery/<id>.json` |
 | Lint reports | `data/exports/lint/` |
-| Ledger / watcher state | `data/index/` |
+| Ledger / watcher state / durable queues | `data/index/` (`codex_jobs.sqlite3`, `claude_jobs.sqlite3`) |
 | Optional evidence / V2 summaries | `data/exports/evidence/`, `data/exports/summaries/` |
 | Optional claims / promotions / patches | `data/atoms/`, `data/promotions/`, `data/wiki_patches/` |
 
@@ -121,7 +122,18 @@ Gateway-source sessions are excluded by default. Changed environment settings re
 
 ## 4. Finalize Codex without MCP
 
-Install and review hook trust using the [Windows setup guide](./WINDOWS_CODEX_APP_SETUP.md). The packaged integration uses a Stop hook with watcher fallback; it has no MCP server.
+Install and review hook trust using the [Windows setup guide](./WINDOWS_CODEX_APP_SETUP.md). The packaged integration has no MCP server. New installs use `trigger_strategy=hook-enqueue`: the plugin Stop hook only records a durable job in `data/index/codex_jobs.sqlite3` and starts a singleton worker, which runs finalize in the background (latest-wins per thread, retries with backoff, dead-letter state, rollout-fingerprint checks before processing and before any wiki write). Only new Stop events are queued; history is never backfilled automatically. Trust the hook in **Codex app -> Settings -> Hooks** (CLI /hooks is the alternate path). Hook trust is separate from Full Access, approval mode, and sandbox settings.
+
+Check the queue and worker, drain it manually, and recover failed jobs:
+
+```powershell
+& $AcsCli codex-status --codex-home $AcsCodex
+& $AcsCli codex-worker --plugin-root '<INSTALLED_PLUGIN_ROOT>' --max-jobs 1
+& $AcsCli codex-jobs list --status dead_letter
+& $AcsCli codex-jobs retry --job-id '<ID>'
+```
+
+`codex-status` shows queue counts (`queued`, `leased`, `retry`, `dead_letter`) plus worker heartbeat and last error. `codex-jobs retry` prints the `next_command` to drain after you fix the cause.
 
 From the ACS checkout in PowerShell, define explicit paths:
 
@@ -148,7 +160,20 @@ This is a processing command, not a dry-run. It discovers sessions across the se
 
 Omit `--once` for continuous polling; use `--interval-seconds` to set the polling interval and Ctrl+C to stop. The watcher records processed rollout fingerprints in `data/index/codex_watcher_state.json`.
 
-Codex finalize currently uses its packet-only summary path and has no `--summary-mode` flag. Do not assume its output already includes the V2 artifacts needed for claim extraction.
+New Codex installs default to `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, and `wiki_auto_min_score=0.85`. `auto` runs an isolated, read-only `codex exec` (no hooks) with bounded JSON input and validates the strict JSON it returns; on timeout, CLI failure, invalid JSON, or lint failure it falls back to heuristic summaries and records `fallback_from` / `fallback_reason`. ACS reuses the Codex CLI login and never reads Codex OAuth tokens; `setup-codex` pins a detected direct `codex.exe` as `codex_cli_command`. Manual finalize accepts the same policy flags:
+
+```powershell
+& $AcsCli codex-finalize --thread-id '<THREAD_ID>' `
+  --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki `
+  --summary-mode auto --wiki-auto-mode apply-flexible --wiki-write-judge-mode auto
+& $AcsCli doctor-codex --summary-smoke
+```
+
+`doctor-codex --summary-smoke` is an opt-in check that calls the signed-in Codex runtime. If doctor reports `service_tier="default"` in Codex `config.toml`, remove it or use a supported tier such as `fast` or `flex`.
+
+## 4a. Finalize Claude Code sessions
+
+Claude Code follows the same Stop hook, durable queue, and worker flow (`data/index/claude_jobs.sqlite3`, shared finalize lock with Codex). Install with `setup-claude`, then use `claude-status`, `claude-jobs`, and `claude-worker`; see [Claude Code setup](./CLAUDE_CODE_SETUP.md).
 
 ## 5. Search and recover context
 
@@ -194,6 +219,8 @@ agent-context-substrate apply-wiki-patch \
   --wiki-root '<WIKI_ROOT>' --project-root .
 ```
 
+The packaged Codex automation plans flexible patches (`apply-flexible`): new pages go to root-level `<Title>.md`, and category/type metadata, sources, wikilinks, and the index carry meaning. A write judge picks exact candidate IDs; mechanical checks on evidence, safe paths, operation type, and current-page hash still apply, and a failed or low-confidence judge leaves a review-required proposal instead of writing. Standalone `plan-wiki-patches` keeps legacy managed claim blocks unless you pass `--write-mode flexible`; flexible proposals stay proposal-only unless they carry an approved judge verdict.
+
 Planning uses `pending` candidates; review the generated JSON/Markdown evidence, target, and diff. `review-promotion --candidate-id '<ID>' --preview-evidence --project-root .` previews without changing status. Planning and default patch application do not write wiki pages.
 
 After reviewing the proposal and dry-run result, repeat the apply command with `--apply`. Human review is a workflow requirement, not a CLI-enforced approval gate. Current alpha operations cover page creation, managed claim blocks, and section appends; unsupported or conflicting changes are skipped. Review new seed pages and their language metadata before treating them as curated knowledge. See [Pipeline](./PIPELINE.md) for details.
@@ -218,7 +245,8 @@ In PowerShell, set `$env:WIKI_PATH = $AcsWiki` instead of `export`. Lint writes 
 | Hermes `/harness` is degraded | Inspect paths/import errors; run `doctor` in the ACS environment |
 | Hermes settings are stale | Restart the gateway/process after changes |
 | Automatic Hermes finalize is skipped | Check source, message count, skip patterns, and policy |
-| Codex Stop hook produces nothing | Check installation, trust, runtime, and `cwd` scope in the Windows guide |
+| Codex Stop hook produces nothing | Check installation, trust, runtime, `workspace_scope`, and `codex-status` queue/worker state in the Windows guide |
+| Codex job is in `retry` or `dead_letter` | `codex-jobs list --status dead_letter`, fix the cause, then `codex-jobs retry --job-id <ID>` |
 | Packet is reused | Inspect ledger and required artifacts; reuse can be normal |
 | No search hits | Confirm matching project/wiki roots and that finalize exported the source |
 | Claim extraction lacks input | Build V2 summaries first; a legacy packet alone is insufficient |

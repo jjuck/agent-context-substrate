@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 from .artifact_pipeline import (
     apply_wiki_patch_file,
@@ -30,11 +31,20 @@ from .commands.build_context_packet import (
     export_v2_summary_artifacts,
     handle_build_context_packet_command,
 )
+from .commands.claude import (
+    handle_claude_finalize_command,
+    handle_claude_jobs_command,
+    handle_claude_status_command,
+    handle_claude_worker_command,
+    handle_setup_claude_command,
+)
 from .commands.codex import (
     default_wiki_root,
     handle_codex_finalize_command,
+    handle_codex_jobs_command,
     handle_codex_status_command,
     handle_codex_watch_command,
+    handle_codex_worker_command,
     handle_expand_hit_command,
     handle_search_knowledge_command,
 )
@@ -71,11 +81,113 @@ from .packet_builder import build_packet_from_session
 from .paths import HarnessPaths
 
 
+def configure_text_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def _add_project_root_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project-root",
         default=str(Path.cwd()),
         help="Project root containing the local data/ directory",
+    )
+
+
+def _add_claude_parsers(subparsers: argparse._SubParsersAction) -> None:
+    config_help = "Claude adapter config; default ~/.claude/agent-context-substrate/local_config.json"
+
+    setup_claude = subparsers.add_parser(
+        "setup-claude",
+        help="Write the Claude Code adapter config (does not touch ~/.claude/settings.json)",
+    )
+    setup_claude.add_argument("--config", default=None, help=config_help)
+    setup_claude.add_argument("--claude-home", default=None, help="Claude config directory, usually ~/.claude")
+    setup_claude.add_argument("--codex-home", default=None, help="Codex home to copy shared ACS policy from")
+    setup_claude.add_argument(
+        "--from-codex",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help="Copy summary/wiki/worker policy from the installed Codex ACS config",
+    )
+    setup_claude.add_argument("--wiki-root", default=None, help="LLM Wiki root override")
+    setup_claude.add_argument("--python-executable", default=None, help="Python used by the hook and worker")
+    setup_claude.add_argument("--yes", action="store_true", help="Write the config instead of printing a dry run")
+    _add_project_root_argument(setup_claude)
+
+    claude_status = subparsers.add_parser("claude-status", help="Inspect Claude Code sessions and the durable queue")
+    claude_status.add_argument("--config", default=None, help=config_help)
+    claude_status.add_argument("--claude-home", default=None, help="Claude config directory, usually ~/.claude")
+
+    claude_worker = subparsers.add_parser("claude-worker", help="Drain durable Claude Stop jobs with a singleton worker")
+    claude_worker.add_argument("--config", default=None, help=config_help)
+    claude_worker.add_argument("--worker-id", default=None, help="Optional worker identity override")
+    claude_worker.add_argument("--max-jobs", type=int, default=None, help="Optional maximum jobs to claim before exiting")
+
+    claude_jobs = subparsers.add_parser("claude-jobs", help="Inspect or requeue durable Claude jobs")
+    claude_jobs.add_argument("--config", default=None, help=config_help)
+    claude_job_actions = claude_jobs.add_subparsers(dest="jobs_action", required=True)
+    claude_jobs_list = claude_job_actions.add_parser("list", help="List recent durable jobs")
+    claude_jobs_list.add_argument(
+        "--status",
+        choices=["queued", "leased", "retry", "completed", "dead_letter", "superseded"],
+        default=None,
+    )
+    claude_jobs_list.add_argument("--limit", type=int, default=20)
+    claude_jobs_list.add_argument("--json", action="store_true")
+    claude_jobs_retry = claude_job_actions.add_parser("retry", help="Requeue one dead-letter job")
+    claude_jobs_retry.add_argument("--job-id", type=int, required=True)
+
+    claude_finalize = subparsers.add_parser("claude-finalize", help="Finalize one Claude Code session into ACS artifacts")
+    claude_finalize.add_argument("--session-id", required=True, help="Claude Code session id")
+    claude_finalize.add_argument("--transcript-path", default=None, help="Transcript JSONL; discovered when omitted")
+    claude_finalize.add_argument("--claude-home", default=None, help="Claude config directory, usually ~/.claude")
+    claude_finalize.add_argument("--wiki-root", required=True, help="Obsidian/LLM Wiki root")
+    claude_finalize.add_argument("--task-title", help="Optional packet task title override")
+    claude_finalize.add_argument("--unit-title", help="Optional unit title override")
+    claude_finalize.add_argument("--goal", help="Optional unit goal override")
+    claude_finalize.add_argument("--related-page", action="append", dest="related_pages", default=[])
+    claude_finalize.add_argument("--max-tool-output-chars", type=int, default=12_000)
+    claude_finalize.add_argument("--summary-mode", choices=["heuristic", "custom-command", "codex-cli", "auto"])
+    claude_finalize.add_argument("--summarizer-command")
+    claude_finalize.add_argument("--summary-cache", choices=["on", "off"], default="off")
+    claude_finalize.add_argument("--summary-model")
+    claude_finalize.add_argument("--summary-budget")
+    claude_finalize.add_argument("--codex-cli-command", help="Codex executable used as the summary LLM backend")
+    claude_finalize.add_argument("--codex-timeout-seconds", type=int, default=None)
+    claude_finalize.add_argument("--llm-redact", choices=["on", "off"], default="on")
+    claude_finalize.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    claude_finalize.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
+    claude_finalize.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
+    claude_finalize.add_argument("--expected-transcript-path", default=None, help=argparse.SUPPRESS)
+    claude_finalize.add_argument("--expected-transcript-mtime-ns", type=int, default=None, help=argparse.SUPPRESS)
+    claude_finalize.add_argument("--expected-transcript-size", type=int, default=None, help=argparse.SUPPRESS)
+    claude_finalize.add_argument("--runtime-config-path", default=None, help=argparse.SUPPRESS)
+    claude_finalize.add_argument("--expected-config-digest", default=None, help=argparse.SUPPRESS)
+    _add_wiki_auto_arguments(claude_finalize)
+    _add_project_root_argument(claude_finalize)
+
+
+def _add_wiki_auto_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wiki-auto-mode",
+        choices=["off", "propose", "apply-managed", "apply-flexible"],
+        default="off",
+        help="Automatically judge and optionally write LLM Wiki updates after finalize.",
+    )
+    parser.add_argument(
+        "--wiki-write-judge-mode",
+        choices=["off", "hybrid", "auto", "codex-cli"],
+        default="off",
+        help="LLM judge mode for deciding whether generated knowledge should be written into the LLM Wiki.",
+    )
+    parser.add_argument(
+        "--wiki-auto-min-score",
+        type=float,
+        default=0.85,
+        help="Minimum judge score required for automatic Wiki writes.",
     )
 
 
@@ -96,6 +208,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan_wiki_patches = subparsers.add_parser("plan-wiki-patches", help="Plan dry-run wiki patch proposals from promotion candidates")
     plan_wiki_patches.add_argument("--promotion-file", required=True, help="Path to data/promotions/<packet_id>.json")
     plan_wiki_patches.add_argument("--wiki-root", help="Wiki root used to inspect existing target pages")
+    plan_wiki_patches.add_argument(
+        "--write-mode",
+        choices=["managed", "flexible"],
+        default="managed",
+        help="Wiki proposal style: managed claim blocks or flexible rubric-guided page revisions.",
+    )
     _add_project_root_argument(plan_wiki_patches)
 
     apply_wiki_patch = subparsers.add_parser(
@@ -138,7 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build_packet.add_argument(
         "--summary-mode",
-        choices=["heuristic", "agent-llm", "hybrid", "custom-command"],
+        choices=["heuristic", "agent-llm", "hybrid", "custom-command", "codex-cli", "auto"],
         help="Optional v2 summary export mode. Default build remains legacy packet-only summaries.",
     )
     build_packet.add_argument(
@@ -158,6 +276,16 @@ def build_parser() -> argparse.ArgumentParser:
     build_packet.add_argument(
         "--summary-budget",
         help="Optional budget routing hint for host Agent LLM summary modes, e.g. cheap, balanced, or quality.",
+    )
+    build_packet.add_argument(
+        "--codex-cli-command",
+        help="Optional Codex executable path for --summary-mode codex-cli/auto; auto-detects when omitted.",
+    )
+    build_packet.add_argument(
+        "--codex-timeout-seconds",
+        type=int,
+        default=None,
+        help="Timeout for each codex exec summary call in codex-cli/auto modes.",
     )
     build_packet.add_argument(
         "--summary-judge-mode",
@@ -505,7 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="One-shot Windows Codex app setup for ACS plugin, wiki, hooks, and diagnostics",
     )
     setup_codex.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-    setup_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+    setup_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses %%USERPROFILE%%\\Documents\\LLM Wiki template")
     setup_codex.add_argument("--personal-marketplace-root", default=None, help="Optional personal marketplace root, usually the user home")
     setup_codex.add_argument("--yes", action="store_true", help="Accept the displayed defaults for non-interactive setup")
     setup_codex.add_argument("--dry-run", action="store_true", help="Print planned setup actions without writing files")
@@ -528,7 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interactive Windows Codex app setup wizard",
     )
     setup_codex_wizard.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-    setup_codex_wizard.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+    setup_codex_wizard.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses %%USERPROFILE%%\\Documents\\LLM Wiki template")
     setup_codex_wizard.add_argument("--personal-marketplace-root", default=None, help="Optional personal marketplace root")
     setup_codex_wizard.add_argument("--yes", action="store_true", help="Run without asking for confirmation")
     setup_codex_wizard.add_argument("--json", action="store_true", help="Print JSON instead of text")
@@ -536,18 +664,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor_codex = subparsers.add_parser("doctor-codex", help="Check Windows Codex app ACS setup health")
     doctor_codex.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-    doctor_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+    doctor_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses installed/env/default template")
+    doctor_codex.add_argument(
+        "--summary-smoke",
+        action="store_true",
+        help="Run a brief read-only codex exec smoke when summary_mode=auto/codex-cli is configured.",
+    )
     doctor_codex.add_argument("--json", action="store_true", help="Print JSON instead of text")
     doctor_codex.add_argument("--fail-on-issues", action="store_true", help="Return exit code 1 if required checks fail")
-    _add_project_root_argument(doctor_codex)
+    doctor_codex.add_argument("--project-root", default=None, help="ACS project root; default uses installed config")
 
     diagnose_codex = subparsers.add_parser("diagnose-codex", help="Explain and optionally repair safe Codex setup issues")
     diagnose_codex.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-    diagnose_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+    diagnose_codex.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses installed/env/default template")
     diagnose_codex.add_argument("--personal-marketplace-root", default=None, help="Optional personal marketplace root for --fix")
     diagnose_codex.add_argument("--fix", action="store_true", help="Repair safe local ACS files; does not bypass hook trust")
     diagnose_codex.add_argument("--json", action="store_true", help="Print JSON instead of text")
-    _add_project_root_argument(diagnose_codex)
+    diagnose_codex.add_argument("--project-root", default=None, help="ACS project root; default uses installed config")
 
     config_codex = subparsers.add_parser("config-codex", help="Inspect or update installed Codex plugin local_config.json")
     config_actions = config_codex.add_subparsers(dest="config_action", required=True)
@@ -559,19 +692,38 @@ def build_parser() -> argparse.ArgumentParser:
     ]:
         action_parser = config_actions.add_parser(action_name, help=help_text)
         action_parser.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-        action_parser.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+        action_parser.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses installed/env/default template")
         action_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
         _add_project_root_argument(action_parser)
     config_set = config_actions.add_parser("set", help="Set one local_config.json key")
     config_set.add_argument("--key", required=True, help="Config key to update")
     config_set.add_argument("--value", required=True, help="Config value; JSON scalars are accepted")
     config_set.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
-    config_set.add_argument("--wiki-root", default=None, help="LLM Wiki root; defaults to Documents/LLM Wiki")
+    config_set.add_argument("--wiki-root", default=None, help="LLM Wiki root; default uses installed/env/default template")
     config_set.add_argument("--json", action="store_true", help="Print JSON instead of text")
     _add_project_root_argument(config_set)
 
     codex_status = subparsers.add_parser("codex-status", help="Inspect Codex local session source and integration mode")
     codex_status.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
+
+    codex_worker = subparsers.add_parser("codex-worker", help="Drain durable Codex Stop jobs with a singleton worker")
+    codex_worker.add_argument("--plugin-root", required=True, help="Installed ACS Codex plugin root")
+    codex_worker.add_argument("--worker-id", default=None, help="Optional worker identity override")
+    codex_worker.add_argument("--max-jobs", type=int, default=None, help="Optional maximum jobs to claim before exiting")
+
+    codex_jobs = subparsers.add_parser("codex-jobs", help="Inspect or requeue durable Codex jobs")
+    codex_jobs.add_argument("--codex-home", default=None, help="Codex home directory, usually ~/.codex")
+    codex_job_actions = codex_jobs.add_subparsers(dest="jobs_action", required=True)
+    codex_jobs_list = codex_job_actions.add_parser("list", help="List recent durable jobs")
+    codex_jobs_list.add_argument(
+        "--status",
+        choices=["queued", "leased", "retry", "completed", "dead_letter", "superseded"],
+        default=None,
+    )
+    codex_jobs_list.add_argument("--limit", type=int, default=20)
+    codex_jobs_list.add_argument("--json", action="store_true")
+    codex_jobs_retry = codex_job_actions.add_parser("retry", help="Requeue one dead-letter job")
+    codex_jobs_retry.add_argument("--job-id", type=int, required=True)
 
     codex_finalize = subparsers.add_parser("codex-finalize", help="Finalize one Codex thread into ACS artifacts")
     codex_finalize.add_argument("--thread-id", required=True, help="Codex thread id from state_5.sqlite")
@@ -593,6 +745,43 @@ def build_parser() -> argparse.ArgumentParser:
         default=12_000,
         help="Maximum function_call_output characters retained in raw Codex exports",
     )
+    codex_finalize.add_argument(
+        "--summary-mode",
+        choices=["heuristic", "custom-command", "codex-cli", "auto"],
+        help="Optional v2 summary export mode for this Codex thread.",
+    )
+    codex_finalize.add_argument(
+        "--summarizer-command",
+        help="Command for --summary-mode custom-command. Receives JSON on stdin and returns JSON on stdout.",
+    )
+    codex_finalize.add_argument(
+        "--summary-cache",
+        choices=["on", "off"],
+        default="off",
+        help="Reuse v2 summary artifacts from data/cache/summaries when input/schema/mode match.",
+    )
+    codex_finalize.add_argument("--summary-model", help="Optional model hint for LLM summary modes.")
+    codex_finalize.add_argument("--summary-budget", help="Optional budget hint for LLM summary modes.")
+    codex_finalize.add_argument(
+        "--codex-cli-command",
+        help="Optional Codex executable path for --summary-mode codex-cli/auto; auto-detects when omitted.",
+    )
+    codex_finalize.add_argument(
+        "--codex-timeout-seconds",
+        type=int,
+        default=None,
+        help="Timeout for each codex exec summary call in codex-cli/auto modes.",
+    )
+    codex_finalize.add_argument("--llm-redact", choices=["on", "off"], default="on")
+    codex_finalize.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    codex_finalize.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
+    codex_finalize.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
+    codex_finalize.add_argument("--expected-rollout-path", default=None, help=argparse.SUPPRESS)
+    codex_finalize.add_argument("--expected-rollout-mtime-ns", type=int, default=None, help=argparse.SUPPRESS)
+    codex_finalize.add_argument("--expected-rollout-size", type=int, default=None, help=argparse.SUPPRESS)
+    codex_finalize.add_argument("--runtime-plugin-root", default=None, help=argparse.SUPPRESS)
+    codex_finalize.add_argument("--expected-config-digest", default=None, help=argparse.SUPPRESS)
+    _add_wiki_auto_arguments(codex_finalize)
     _add_project_root_argument(codex_finalize)
 
     codex_watch = subparsers.add_parser("codex-watch", help="Watch Codex rollout JSONL files and finalize idle threads")
@@ -608,7 +797,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=12_000,
         help="Maximum function_call_output characters retained in raw Codex exports",
     )
+    codex_watch.add_argument(
+        "--summary-mode",
+        choices=["heuristic", "custom-command", "codex-cli", "auto"],
+        help="Optional v2 summary export mode for finalized Codex threads.",
+    )
+    codex_watch.add_argument(
+        "--summarizer-command",
+        help="Command for --summary-mode custom-command. Receives JSON on stdin and returns JSON on stdout.",
+    )
+    codex_watch.add_argument("--summary-cache", choices=["on", "off"], default="off")
+    codex_watch.add_argument("--summary-model", help="Optional model hint for LLM summary modes.")
+    codex_watch.add_argument("--summary-budget", help="Optional budget hint for LLM summary modes.")
+    codex_watch.add_argument(
+        "--codex-cli-command",
+        help="Optional Codex executable path for --summary-mode codex-cli/auto; auto-detects when omitted.",
+    )
+    codex_watch.add_argument("--codex-timeout-seconds", type=int, default=None)
+    codex_watch.add_argument("--llm-redact", choices=["on", "off"], default="on")
+    codex_watch.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    codex_watch.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
+    codex_watch.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
+    _add_wiki_auto_arguments(codex_watch)
     _add_project_root_argument(codex_watch)
+
+    _add_claude_parsers(subparsers)
 
     search_parser = subparsers.add_parser("search-knowledge", help="Search wiki, packets, recovery, graph, and optional raw messages")
     search_parser.add_argument("--query", required=True, help="Search query")
@@ -629,6 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_text_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -667,6 +881,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "codex-status":
         return handle_codex_status_command(args=args)
+
+    if args.command == "codex-worker":
+        return handle_codex_worker_command(args=args)
+
+    if args.command == "codex-jobs":
+        return handle_codex_jobs_command(args=args)
+
+    if args.command == "setup-claude":
+        return handle_setup_claude_command(args=args)
+
+    if args.command == "claude-status":
+        return handle_claude_status_command(args=args)
+
+    if args.command == "claude-worker":
+        return handle_claude_worker_command(args=args)
+
+    if args.command == "claude-jobs":
+        return handle_claude_jobs_command(args=args)
+
+    if args.command == "claude-finalize":
+        return handle_claude_finalize_command(args=args)
 
     paths = HarnessPaths(project_root=Path(args.project_root).resolve())
 

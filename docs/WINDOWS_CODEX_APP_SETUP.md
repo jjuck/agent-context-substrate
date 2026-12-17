@@ -11,13 +11,18 @@ Use this guide to install ACS, review hook trust, and diagnose local setup. ACS 
 | Codex home | `%USERPROFILE%\.codex` |
 | Codex metadata | `<CODEX_HOME>\state_5.sqlite` |
 | Codex rollouts | `<CODEX_HOME>\sessions\...\rollout-*.jsonl` |
+| Ordinary Codex workspace | `%USERPROFILE%\Documents\Codex`; need not contain the ACS checkout |
 | ACS project root | Cloned `agent-context-substrate` checkout |
 | ACS artifacts | `<PROJECT_ROOT>\data\...` |
-| LLM Wiki | `%USERPROFILE%\Documents\LLM Wiki` |
+| Durable queue / worker status | `<PROJECT_ROOT>\data\index\codex_jobs.sqlite3` / `codex_worker_status.json` |
+| LLM Wiki | `%USERPROFILE%\Documents\LLM Wiki` (portable default template; `--wiki-root` overrides) |
 | Installed plugin | `<CODEX_HOME>\plugins\agent-context-substrate` |
+| Plugin registry | `agent-context-substrate@personal` in `codex plugin list` (may appear under `Personal` or `Created by you`) |
 | User hook (explicit opt-in) | `<CODEX_HOME>\hooks.json` |
 
-`project_root` is the ACS artifact scope and the Stop hook's `cwd` filter. The default checkout root does **not** automatically capture work in unrelated repositories. A Stop payload whose `cwd` is outside the configured root is skipped. Select the intended scope deliberately; manual finalize and watcher processing have different selection behavior.
+`project_root` is the ACS artifact root, not a workspace boundary. New installs use `workspace_scope="all"`, so a Stop in ordinary Codex workspaces (any active workspace) is eligible while artifacts stay under `<PROJECT_ROOT>\data\...`. Set `workspace_scope="restricted"` with explicit `allowed_workspace_roots` only when you need an allowlist; a Stop whose `cwd` is outside those roots is then skipped. Manual finalize and watcher processing have different selection behavior.
+
+The wiki root resolves from `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`, then `WIKI_PATH`, then the installed `local_config.json["wiki_root"]`, then `%USERPROFILE%\Documents\LLM Wiki`. Setup stores the template rather than a username-bound path unless `--wiki-root` is explicit.
 
 Keep the ACS checkout and its `.venv` available: this is an editable install, and the installed hook references the configured Python/project paths. Moving or deleting them requires updating the configuration/install.
 
@@ -31,6 +36,8 @@ Use Python 3.11+, Git, PowerShell, and a Codex runtime with local session files.
 | Git | `-InstallMissingTools`, winget `Git.Git` |
 | Obsidian | `-InstallObsidian`, winget `Obsidian.Obsidian` |
 | Codex app/CLI | Install separately; bootstrap does not install it |
+
+On some machines plain `codex` resolves to an npm shim (`%APPDATA%\npm\codex.ps1` or `codex.cmd`) rather than the Windows Codex app CLI. The setup script and `doctor-codex` list every PATH candidate plus the direct `codex.exe` locations under `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` and `%LOCALAPPDATA%\OpenAI\Codex\bin`. When a direct `codex.exe` is found, `setup-codex` pins it as `codex_cli_command` in `local_config.json`, so `summary_mode=auto` does not depend on PATH ordering.
 
 After installing tools, a new terminal may be needed to refresh PATH. The script prefers `py -3` when creating `.venv`; check the resulting interpreter if multiple Python versions are present.
 
@@ -58,9 +65,31 @@ For another wiki or Codex home, supply `-WikiRoot` and `-CodexHome`; `-ProjectRo
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-codex-windows.ps1 -InstallMissingTools -InstallObsidian
 ```
 
-The script creates `.venv`, upgrades pip, installs ACS with `pip install -e .`, and runs `setup-codex --yes` with explicit paths. Setup initializes the wiki, installs plugin/config with its bundled hook, registers a personal marketplace/cache entry, and runs local diagnostics. `--yes` accepts setup choices; it does not grant hook trust.
+The script creates `.venv`, upgrades pip, installs ACS with `pip install -e .`, and runs `setup-codex --yes` with explicit paths. Setup initializes the wiki, installs plugin/config with its bundled hook, registers a personal marketplace/cache entry, registers the plugin with Codex when a usable CLI exists, and runs local diagnostics. `--yes` accepts setup choices; it does not grant hook trust.
 
-In 0.2.2, installation selects one Stop trigger. `setup-codex`, the wizard, and diagnostic repair default to the bundled plugin hook, avoiding a global ACS user-hook entry. Both `setup-codex` and direct `install-codex-plugin` accept `--install-user-hook` to explicitly select the user hook and disable the bundled hook in installed copies. `setup-codex --no-user-hook` remains a compatibility option for the bundled default and cannot be combined with `--install-user-hook`. Switching back removes only ACS handlers from user hooks. Other handlers are preserved. Doctor does not warn about an absent user hook when the bundled hook is installed. The watcher remains a separately started fallback.
+If `doctor-codex` reports `codex_plugin_registered=missing`, the plugin files exist but Codex does not consider the plugin installed. Run the registration manually:
+
+```powershell
+codex plugin add agent-context-substrate@personal --json
+```
+
+New installs write these defaults to the installed `local_config.json`:
+
+```json
+{
+  "trigger_strategy": "hook-enqueue",
+  "workspace_scope": "all",
+  "allowed_workspace_roots": [],
+  "summary_mode": "auto",
+  "wiki_auto_mode": "apply-flexible",
+  "wiki_write_judge_mode": "auto",
+  "wiki_auto_min_score": 0.85
+}
+```
+
+With `hook-enqueue`, the Stop hook only records a durable job in `data/index/codex_jobs.sqlite3`, starts an opportunistic singleton `codex-worker`, and returns quickly. The worker runs the finalize pipeline (isolated `codex exec` summary with heuristic fallback, then a flexible wiki patch gated by the write judge). Jobs are latest-wins per thread, use leases and retry backoff, and end in dead-letter state when exhausted. The worker re-checks the rollout fingerprint before processing and before any wiki write. Only new Stop events are queued; installation does not backfill history. If the judge is unavailable or scores below `wiki_auto_min_score`, ACS leaves a review-required proposal and does not write the vault.
+
+In 0.2.2, installation selects one Stop trigger. `setup-codex`, the wizard, and diagnostic repair default to the bundled plugin hook, avoiding a global ACS user-hook entry. Both `setup-codex` and direct `install-codex-plugin` accept `--install-user-hook` to explicitly select the user hook and disable the bundled hook in installed copies. `setup-codex --no-user-hook` remains a compatibility option for the bundled default and cannot be combined with `--install-user-hook`. Switching back removes only ACS handlers from user hooks. Other handlers are preserved. Doctor reports `codex_user_hook_installed=not-required` when the bundled hook is installed. The watcher remains a separately started fallback.
 
 The Windows bundled command reads `PLUGIN_ROOT` inside Python instead of using shell-specific `%PLUGIN_ROOT%` expansion. Marketplace caches use the manifest version; older cached versions remain available to running hosts. After reinstalling, refresh/reinstall the personal plugin in Codex and inspect the loaded version and hooks before removing any old cache.
 
@@ -97,25 +126,36 @@ Change these variables if you chose custom paths. `config-codex paths` displays 
 
 `doctor-codex` checks local files, configuration consistency, interpreter version, and data-directory writability. Required failures produce a nonzero exit with `--fail-on-issues`; warnings can coexist with `ok=True`. Its `hook_support` result reflects an ACS capability assumption, and `hook_primary_installed` checks hook files. Neither proves that Codex loaded, enabled, trusted, or executed the hook. Source metadata availability and runtime behavior need separate inspection.
 
+Also read `codex_plugin_registered` and, in restricted mode, `codex_hook_recent_workspace_skips` (recent Stops outside `allowed_workspace_roots`). `codex-status` reports `trigger_strategy`, the queue path and counts (`queued`, `leased`, `retry`, `dead_letter`), oldest pending age, and the worker's status, heartbeat age, and last error; an `idle` worker with no pending jobs is normal.
+
+The `auto` summary path needs a working Codex CLI. Verify it with the opt-in smoke, which calls the signed-in Codex runtime:
+
+```powershell
+& $AcsCli doctor-codex --summary-smoke --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
+```
+
+If doctor reports `service_tier="default"` in `%USERPROFILE%\.codex\config.toml`, remove that line or use a supported value such as `fast` or `flex`; omitting it gives standard speed.
+
 ## 5. Enable and trust the hook
 
 ACS ships the default `hooks/hooks.json` under the plugin directory. Official [plugin packaging documentation](https://developers.openai.com/plugins/build/plugins) describes default hook discovery. Discovery and plugin installation/enabling do not grant trust to non-managed command hooks.
 
-Confirm the ACS plugin is enabled in your Codex runtime. For hook review, open Codex CLI and enter `/hooks` as described in the official [hooks documentation](https://developers.openai.com/docs/hooks):
+Confirm the ACS plugin is enabled in your Codex runtime, then restart Codex. Review the hook in the app first: open **Codex app -> Settings -> Hooks**, find the `agent-context-substrate` Stop hook, check that its command points at the installed ACS hook, and trust it. The button label varies by build (Trust, Allow, Enable, or `Trust all and continue` in the "Hooks need review" prompt). CLI /hooks is the alternate path: run `codex` and enter `/hooks` as described in the official [hooks documentation](https://developers.openai.com/docs/hooks); if `codex` is an npm shim, use the direct path reported by setup or doctor.
 
-```powershell
-codex
-```
-
-```text
-/hooks
-```
-
-Review the command/path associated with `agent-context-substrate`, `codex_stop_finalize.py`, and `Finalizing Codex thread into Agent Context Substrate`, then grant trust through the available review surface. Use your runtime's controls; this guide does not assert a tested GUI state or particular button label.
+Review the command/path associated with `agent-context-substrate`, `codex_stop_finalize.py`, and `Queueing Codex finalize job for Agent Context Substrate`. An installing agent should ask you before trusting the hook on your behalf.
 
 Full Access, sandbox settings, and approval mode are separate from hook trust. Review may be required again when hook definitions or commands change, including after reinstall/repair. ACS setup does not bypass this step. If the runtime lacks a hook review surface or misses Stop events, use manual finalize or the watcher.
 
-To verify actual execution, observe a Stop event for a thread inside the configured scope and inspect its packet/recovery/ledger artifacts. Installed files or a healthy doctor report alone are insufficient evidence. In `data/index/codex_hook_events.jsonl`, `finalized` means processing finished, while `skipped` means no processing occurred. Events include the plugin root, script path and launcher Python to distinguish installations. An outside-scope skip can appear as a successful hook run in Codex.
+To verify actual execution, observe a Stop event for a thread inside the configured scope and inspect its packet/recovery/ledger artifacts. Installed files or a healthy doctor report alone are insufficient evidence. In `data/index/codex_hook_events.jsonl`, `enqueued` means the hook recorded a job, `finalized` means the worker finished it, and `skipped` means no processing occurred. Events include the plugin root, script path and launcher Python to distinguish installations. An outside-scope skip (restricted mode) can appear as a successful hook run in Codex. The Codex UI label may still read `Running Stop hook: Finalizing Codex thread into Agent Context Substrate`; under `hook-enqueue` it covers only the enqueue handoff, so also check `codex-status` until pending jobs return to zero.
+
+A `retry` or `dead_letter` job is not a successful result. Inspect and recover it:
+
+```powershell
+& $AcsCli codex-jobs list --status dead_letter
+& $AcsCli codex-jobs retry --job-id '<ID>'
+```
+
+Then drain with the `next_command` that `codex-jobs retry` prints.
 
 ## 6. Manual finalize and watcher fallback
 
@@ -134,7 +174,7 @@ Manual processing does not require hook trust. For a one-pass watcher run:
   --codex-home $AcsCodex --project-root $AcsRoot --wiki-root $AcsWiki
 ```
 
-`--once` writes artifacts for eligible idle threads; it is not a dry-run. The watcher scans the selected Codex home without the hook's project `cwd` filter, so older sessions from other projects may be exported into `$AcsRoot`. Raising `--idle-seconds` delays recently modified sessions but still permits older ones. `processed=0` means no eligible unprocessed threads were processed; it does not prove hook execution. Omit `--once` to keep polling; stop with Ctrl+C.
+`--once` writes artifacts for eligible idle threads; it is not a dry-run. It is a recovery/backfill tool, not the queue worker, so do not run it blindly as a permanent service. The watcher scans the selected Codex home without any workspace filter, so older sessions from other projects may be exported into `$AcsRoot`. Raising `--idle-seconds` delays recently modified sessions but still permits older ones. `processed=0` means no eligible unprocessed threads were processed; it does not prove hook execution. Omit `--once` to keep polling; stop with Ctrl+C.
 
 ## 7. Diagnose, repair, and open the wiki
 
@@ -142,7 +182,8 @@ Manual processing does not require hook trust. For a one-pass watcher run:
 | --- | --- |
 | CLI executable missing | Inspect `.venv` Python and pip output; confirm Python 3.11+ |
 | Required doctor check fails | Read the named check and confirm explicit project/wiki/Codex paths |
-| Doctor is healthy but no automatic packet | Check plugin enablement, hook trust, Stop event delivery, and `cwd` scope |
+| Doctor is healthy but no automatic packet | Check plugin enablement, hook trust, Stop event delivery, queue/worker state in `codex-status`, and `workspace_scope` |
+| `codex_plugin_registered=missing` | Run `codex plugin add agent-context-substrate@personal --json` |
 | Codex source files missing | Confirm the Codex home used by your runtime contains local sessions |
 | Hook stops after a move/update | Compare installed config, Python path, hook definitions, and trust |
 | Obsidian has no vault | Open the chosen wiki folder as a vault manually |

@@ -10,14 +10,16 @@ import shutil
 
 import pytest
 
+import agent_context_substrate.codex_hook as codex_hook
 from agent_context_substrate.codex_hook import (
     CodexHookCommandRunnerResult,
     build_codex_stop_finalize_decision,
     run_codex_stop_finalize_hook,
 )
+from agent_context_substrate.codex_jobs import CodexJobQueue, default_codex_jobs_path
 
 
-def _write_plugin_config(plugin_root: Path, *, project_root: Path, wiki_root: Path, codex_home: Path) -> None:
+def _write_plugin_config(plugin_root: Path, *, project_root: Path, wiki_root: Path | str, codex_home: Path) -> None:
     plugin_root.mkdir(parents=True, exist_ok=True)
     (plugin_root / "local_config.json").write_text(
         json.dumps({"project_root": str(project_root), "wiki_root": str(wiki_root),
@@ -62,12 +64,150 @@ def test_stop_hook_decision_builds_codex_finalize_command_for_project_thread(tmp
     assert decision.cwd == project_root
 
 
-def test_stop_hook_decision_skips_non_project_cwd(tmp_path: Path) -> None:
+def test_stop_hook_decision_allows_any_workspace_by_default(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "acs-install"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    workspace = tmp_path / "external-drive" / "ordinary-workspace"
+    _write_plugin_config(plugin_root, project_root=project_root, wiki_root=wiki_root, codex_home=codex_home)
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(workspace),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert decision.command[decision.command.index("--project-root") + 1] == str(project_root.resolve(strict=False))
+    assert decision.cwd == project_root.resolve(strict=False)
+
+
+def test_stop_hook_decision_respects_configured_allowed_workspace_roots(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "acs-install"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    workspace_root = tmp_path / "team-workspaces"
+    workspace = workspace_root / "feature-a"
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "allowed_workspace_roots": [str(workspace_root)],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(workspace),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert decision.command[decision.command.index("--project-root") + 1] == str(project_root.resolve(strict=False))
+
+
+def test_stop_hook_prefers_env_wiki_root_over_local_config(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    config_wiki_root = tmp_path / "config-wiki"
+    env_wiki_root = tmp_path / "env-wiki"
+    codex_home = tmp_path / "codex"
+    _write_plugin_config(plugin_root, project_root=project_root, wiki_root=config_wiki_root, codex_home=codex_home)
+    monkeypatch.setenv("AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT", str(env_wiki_root))
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert decision.command[decision.command.index("--wiki-root") + 1] == str(env_wiki_root.resolve(strict=False))
+
+
+def test_stop_hook_expands_template_wiki_root_from_local_config(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex"
+    _write_plugin_config(
+        plugin_root,
+        project_root=project_root,
+        wiki_root="%USERPROFILE%\\Documents\\LLM Wiki",
+        codex_home=codex_home,
+    )
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert decision.command[decision.command.index("--wiki-root") + 1] == str((home / "Documents" / "LLM Wiki").resolve(strict=False))
+
+
+def test_stop_hook_skips_when_wiki_root_cannot_be_resolved(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    codex_home = tmp_path / "codex"
+    _write_plugin_config(
+        plugin_root,
+        project_root=project_root,
+        wiki_root="%MISSING_ACS_WIKI_ROOT%\\LLM Wiki",
+        codex_home=codex_home,
+    )
+    monkeypatch.delenv("AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT", raising=False)
+    monkeypatch.delenv("WIKI_PATH", raising=False)
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is False
+    assert decision.skip_reason == "no wiki root resolved"
+
+
+def test_stop_hook_decision_skips_cwd_outside_allowed_workspace_roots(tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     project_root = tmp_path / "project"
     wiki_root = tmp_path / "wiki"
     codex_home = tmp_path / "codex"
     _write_plugin_config(plugin_root, project_root=project_root, wiki_root=wiki_root, codex_home=codex_home)
+    config_path = plugin_root / "local_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update({"workspace_scope": "restricted", "allowed_workspace_roots": [str(project_root)]})
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
     decision = build_codex_stop_finalize_decision(
         payload={
@@ -80,7 +220,107 @@ def test_stop_hook_decision_skips_non_project_cwd(tmp_path: Path) -> None:
     )
 
     assert decision.should_finalize is False
-    assert decision.skip_reason == "cwd outside configured project_root"
+    assert decision.skip_reason == "cwd outside configured allowed_workspace_roots"
+
+
+def test_stop_hook_decision_passes_summary_config_to_codex_finalize(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    codex_cli = tmp_path / "Codex" / "bin" / "codex.exe"
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "summary_mode": "auto",
+                "summary_cache": True,
+                "summary_model": "gpt-5.4",
+                "summary_budget": "balanced",
+                "codex_cli_command": str(codex_cli),
+                "llm_redact": False,
+                "llm_max_input_chars": 2048,
+                "llm_allow_code_snippets": True,
+                "llm_path_policy": "allow",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert "--summary-mode" in decision.command
+    assert decision.command[decision.command.index("--summary-mode") + 1] == "auto"
+    assert "--summary-cache" in decision.command
+    assert decision.command[decision.command.index("--summary-cache") + 1] == "on"
+    assert "--summary-model" in decision.command
+    assert decision.command[decision.command.index("--summary-model") + 1] == "gpt-5.4"
+    assert "--summary-budget" in decision.command
+    assert decision.command[decision.command.index("--summary-budget") + 1] == "balanced"
+    assert "--codex-cli-command" in decision.command
+    assert decision.command[decision.command.index("--codex-cli-command") + 1] == str(codex_cli)
+    assert "--llm-redact" in decision.command
+    assert decision.command[decision.command.index("--llm-redact") + 1] == "off"
+    assert "--llm-max-input-chars" in decision.command
+    assert decision.command[decision.command.index("--llm-max-input-chars") + 1] == "2048"
+    assert "--llm-allow-code-snippets" in decision.command
+    assert decision.command[decision.command.index("--llm-allow-code-snippets") + 1] == "on"
+    assert "--llm-path-policy" in decision.command
+    assert decision.command[decision.command.index("--llm-path-policy") + 1] == "allow"
+    assert "False" not in decision.command
+    assert "True" not in decision.command
+
+
+def test_stop_hook_decision_passes_wiki_auto_config_to_codex_finalize(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "summary_mode": "auto",
+                "wiki_auto_mode": "apply-flexible",
+                "wiki_write_judge_mode": "auto",
+                "wiki_auto_min_score": 0.87,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    decision = build_codex_stop_finalize_decision(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-1",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert decision.should_finalize is True
+    assert "--wiki-auto-mode" in decision.command
+    assert decision.command[decision.command.index("--wiki-auto-mode") + 1] == "apply-flexible"
+    assert "--wiki-write-judge-mode" in decision.command
+    assert decision.command[decision.command.index("--wiki-write-judge-mode") + 1] == "auto"
+    assert "--wiki-auto-min-score" in decision.command
+    assert decision.command[decision.command.index("--wiki-auto-min-score") + 1] == "0.87"
 
 
 def test_stop_hook_runner_never_blocks_codex_on_finalize_failure(tmp_path: Path) -> None:
@@ -109,6 +349,235 @@ def test_stop_hook_runner_never_blocks_codex_on_finalize_failure(tmp_path: Path)
     assert calls
     assert output["continue"] is True
     assert "systemMessage" in output
+
+
+def test_stop_hook_enqueue_strategy_durably_queues_and_returns_without_finalizing(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    rollout_path = codex_home / "sessions" / "rollout-thread-queued.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_text('{"payload":{"type":"user_message","message":"hello"}}\n', encoding="utf-8")
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "trigger_strategy": "hook-enqueue",
+            }
+        ),
+        encoding="utf-8",
+    )
+    launches: list[Path] = []
+    launch_observed_events: list[list[str]] = []
+
+    def record_worker_launch(**kwargs) -> None:
+        launches.append(kwargs["plugin_root"])
+        event_path = project_root / "data" / "index" / "codex_hook_events.jsonl"
+        launch_observed_events.append(
+            [json.loads(line)["status"] for line in event_path.read_text(encoding="utf-8").splitlines()]
+            if event_path.exists()
+            else []
+        )
+
+    monkeypatch.setattr(codex_hook, "_start_codex_worker", record_worker_launch)
+    finalize_calls: list[list[str]] = []
+
+    def runner(command: list[str], **_kwargs) -> CodexHookCommandRunnerResult:
+        finalize_calls.append(command)
+        return CodexHookCommandRunnerResult(returncode=0)
+
+    output = run_codex_stop_finalize_hook(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-queued",
+            "turn_id": "turn-1",
+            "cwd": str(tmp_path / "workspace"),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+        runner=runner,
+    )
+
+    queue = CodexJobQueue(default_codex_jobs_path(project_root))
+    health = queue.health()
+    assert output == {"continue": True}
+    assert finalize_calls == []
+    assert launches == [plugin_root]
+    assert launch_observed_events == [["enqueued"]]
+    assert health.pending_count == 1
+    queued = queue.claim(worker_id="test", lease_seconds=30)
+    assert queued is not None
+    assert queued.thread_id == "thread-queued"
+    assert queued.payload["turn_id"] == "turn-1"
+    assert queued.payload["cwd"] == str(tmp_path / "workspace")
+
+
+def test_stop_hook_enqueue_strategy_coalesces_rapid_stops_to_latest_rollout(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    rollout_path = codex_home / "sessions" / "rollout-thread-queued.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_text("first\n", encoding="utf-8")
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "trigger_strategy": "hook-enqueue",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(codex_hook, "_start_codex_worker", lambda **_kwargs: None)
+    payload = {"hook_event_name": "Stop", "session_id": "thread-queued", "cwd": str(tmp_path)}
+
+    run_codex_stop_finalize_hook(payload={**payload, "turn_id": "turn-1"}, plugin_root=plugin_root)
+    rollout_path.write_text("first\nsecond\n", encoding="utf-8")
+    run_codex_stop_finalize_hook(payload={**payload, "turn_id": "turn-2"}, plugin_root=plugin_root)
+
+    queue = CodexJobQueue(default_codex_jobs_path(project_root))
+    health = queue.health()
+    latest = queue.claim(worker_id="test", lease_seconds=30)
+    assert health.pending_count == 1
+    assert health.superseded_count == 1
+    assert latest is not None
+    assert latest.payload["turn_id"] == "turn-2"
+
+
+def test_cached_hook_uses_the_canonical_installed_config(tmp_path: Path, monkeypatch) -> None:
+    codex_home = tmp_path / "codex"
+    canonical_root = codex_home / "plugins" / "agent-context-substrate"
+    cached_root = codex_home / "plugins" / "cache" / "personal" / "agent-context-substrate" / "0.2.0"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    rollout_path = codex_home / "sessions" / "rollout-thread-canonical.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_text("latest\n", encoding="utf-8")
+    canonical_root.mkdir(parents=True)
+    cached_root.mkdir(parents=True)
+    canonical_config = {
+        "project_root": str(project_root),
+        "wiki_root": str(wiki_root),
+        "codex_home": str(codex_home),
+        "trigger_strategy": "hook-enqueue",
+    }
+    (canonical_root / "local_config.json").write_text(json.dumps(canonical_config), encoding="utf-8")
+    (cached_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                **canonical_config,
+                "trigger_strategy": "hook-primary",
+                "canonical_config_path": str(canonical_root / "local_config.json"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(codex_hook, "_start_codex_worker", lambda **_kwargs: None)
+    finalize_calls: list[list[str]] = []
+
+    run_codex_stop_finalize_hook(
+        payload={"hook_event_name": "Stop", "session_id": "thread-canonical", "cwd": str(tmp_path)},
+        plugin_root=cached_root,
+        runner=lambda command, **_kwargs: (
+            finalize_calls.append(command) or CodexHookCommandRunnerResult(returncode=0)
+        ),
+    )
+
+    assert finalize_calls == []
+    assert CodexJobQueue(default_codex_jobs_path(project_root)).health().pending_count == 1
+
+
+def test_stop_hook_enqueue_failure_is_non_blocking_and_does_not_fall_back_to_sync(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    _write_plugin_config(plugin_root, project_root=project_root, wiki_root=wiki_root, codex_home=codex_home)
+    config_path = plugin_root / "local_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["trigger_strategy"] = "hook-enqueue"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_enqueue_codex_stop_job", lambda **_kwargs: (_ for _ in ()).throw(OSError("disk full")))
+    finalize_calls: list[list[str]] = []
+
+    output = run_codex_stop_finalize_hook(
+        payload={"hook_event_name": "Stop", "session_id": "thread-fails", "cwd": str(project_root)},
+        plugin_root=plugin_root,
+        runner=lambda command, **_kwargs: (
+            finalize_calls.append(command) or CodexHookCommandRunnerResult(returncode=0)
+        ),
+    )
+
+    assert output["continue"] is True
+    assert "enqueue hook failed" in output["systemMessage"]
+    assert finalize_calls == []
+
+
+def test_stop_hook_surfaces_corrupt_canonical_config_instead_of_silently_skipping(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "cached-plugin"
+    canonical_path = tmp_path / "codex" / "plugins" / "agent-context-substrate" / "local_config.json"
+    plugin_root.mkdir(parents=True)
+    canonical_path.parent.mkdir(parents=True)
+    canonical_path.write_text("{broken", encoding="utf-8")
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(tmp_path / "project"),
+                "wiki_root": str(tmp_path / "wiki"),
+                "codex_home": str(tmp_path / "codex"),
+                "canonical_config_path": str(canonical_path),
+                "trigger_strategy": "hook-enqueue",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    output = run_codex_stop_finalize_hook(
+        payload={"hook_event_name": "Stop", "session_id": "thread-corrupt", "cwd": str(tmp_path)},
+        plugin_root=plugin_root,
+    )
+
+    assert output["continue"] is True
+    assert "missing or invalid local_config.json" in output["systemMessage"]
+    assert "Run codex-status and doctor-codex first" in output["systemMessage"]
+    assert "only for explicit history recovery/backfill" in output["systemMessage"]
+
+
+def test_stop_hook_subprocess_protocol_is_utf8(tmp_path: Path, monkeypatch) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    _write_plugin_config(plugin_root, project_root=project_root, wiki_root=wiki_root, codex_home=codex_home)
+
+    def fake_run(command, **kwargs):
+        assert kwargs["encoding"] == "utf-8"
+        assert kwargs["errors"] == "replace"
+        assert kwargs["env"]["PYTHONUTF8"] == "1"
+        assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+        return subprocess.CompletedProcess(command, 0, stdout="정리 완료", stderr="")
+
+    monkeypatch.setattr("agent_context_substrate.codex_hook.subprocess.run", fake_run)
+
+    output = run_codex_stop_finalize_hook(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": "thread-utf8-output",
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+    )
+
+    assert output == {"continue": True}
 
 
 def test_stop_hook_success_marks_watcher_state_processed(tmp_path: Path) -> None:
@@ -141,6 +610,49 @@ def test_stop_hook_success_marks_watcher_state_processed(tmp_path: Path) -> None
     assert state["thread-1"]["rollout_path"] == str(rollout_path)
 
 
+def test_stop_hook_success_marks_timestamp_rollout_suffix_as_processed(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    thread_id = "019ec59d-f820-7cc3-989f-37501a096c4d"
+    rollout_path = codex_home / "sessions" / "2026" / "06" / "14" / f"rollout-2026-06-14T201500Z-{thread_id}.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_text('{"payload":{"type":"user_message","message":"hello"}}\n', encoding="utf-8")
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "workspace_scope": "restricted",
+                "allowed_workspace_roots": [str(project_root)],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def runner(command: list[str], *, cwd: Path, timeout_seconds: int) -> CodexHookCommandRunnerResult:
+        return CodexHookCommandRunnerResult(returncode=0, stdout="", stderr="")
+
+    output = run_codex_stop_finalize_hook(
+        payload={
+            "hook_event_name": "Stop",
+            "session_id": thread_id,
+            "cwd": str(project_root),
+        },
+        plugin_root=plugin_root,
+        python_executable="python",
+        runner=runner,
+    )
+
+    state_path = project_root / "data" / "index" / "codex_watcher_state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert output["continue"] is True
+    assert state[thread_id]["rollout_path"] == str(rollout_path)
+
+
 def test_packaged_stop_hook_script_accepts_utf8_stdin_on_windows_paths(tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     project_root = tmp_path / "project-\uac00"
@@ -161,6 +673,11 @@ def test_packaged_stop_hook_script_accepts_utf8_stdin_on_windows_paths(tmp_path:
                 "python_executable": sys.executable,
                 "python_path_entries": [str(Path(__file__).resolve().parents[1] / "src")],
                 "hook_timeout_seconds": 60,
+                "summary_mode": "auto",
+                "summary_cache": True,
+                "codex_cli_command": str(tmp_path / "missing-codex.exe"),
+                "llm_redact": False,
+                "llm_allow_code_snippets": True,
             },
             ensure_ascii=False,
         ),
@@ -211,6 +728,170 @@ def test_packaged_stop_hook_script_accepts_utf8_stdin_on_windows_paths(tmp_path:
     assert events[-1]["session_id"] == "thread-utf8"
     assert events[-1]["plugin_root"] == str(plugin_root)
     assert Path(events[-1]["script_path"]).name == "codex_stop_finalize.py"
+    summary_path = project_root / "data" / "exports" / "summaries" / "thread-utf8-micro-v2.json"
+    summary_payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary_payload["metadata"]["fallback_from"] == "auto"
+    assert summary_payload["metadata"]["fallback_reason"] == "codex_cli_unavailable"
+
+
+def test_packaged_stop_hook_script_allows_default_codex_workspace_outside_artifact_root(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "acs-install"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    home = tmp_path / "home"
+    workspace = home / "Documents" / "Codex" / "2026-06-21" / "ordinary-workspace"
+    rollout_path = codex_home / "sessions" / "rollout-thread-workspace.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    project_root.mkdir()
+    wiki_root.mkdir()
+    plugin_root.mkdir()
+    workspace.mkdir(parents=True)
+    rollout_path.write_text('{"payload":{"type":"user_message","message":"hello from workspace"}}\n', encoding="utf-8")
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "python_executable": sys.executable,
+                "python_path_entries": [str(Path(__file__).resolve().parents[1] / "src")],
+                "hook_timeout_seconds": 60,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    script_path = (
+        files("agent_context_substrate")
+        / "assets"
+        / "codex_plugin"
+        / "agent-context-substrate"
+        / "hooks"
+        / "codex_stop_finalize.py"
+    )
+    payload = json.dumps(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "thread-workspace",
+            "cwd": str(workspace),
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    env = {
+        **{key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+        "PLUGIN_ROOT": str(plugin_root),
+        "USERPROFILE": str(home),
+        "HOME": str(home),
+    }
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+
+    completed = subprocess.run(
+        [sys.executable, str(script_path)],
+        input=payload,
+        capture_output=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+
+    state = json.loads((project_root / "data" / "index" / "codex_watcher_state.json").read_text(encoding="utf-8"))
+    events = [
+        json.loads(line)
+        for line in (project_root / "data" / "index" / "codex_hook_events.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert completed.returncode == 0
+    assert json.loads(completed.stdout.decode("utf-8")) == {"continue": True}
+    assert state["thread-workspace"]["rollout_path"] == str(rollout_path)
+    assert events[-1]["status"] == "finalized"
+    assert events[-1]["cwd"] == str(workspace)
+
+
+def test_packaged_stop_hook_script_marks_timestamp_rollout_suffix_processed(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    project_root = tmp_path / "project"
+    wiki_root = tmp_path / "wiki"
+    codex_home = tmp_path / "codex"
+    thread_id = "019ec59d-f820-7cc3-989f-37501a096c4d"
+    rollout_path = codex_home / "sessions" / "2026" / "06" / "14" / f"rollout-2026-06-14T201500Z-{thread_id}.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    project_root.mkdir()
+    wiki_root.mkdir()
+    plugin_root.mkdir()
+    rollout_path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-06-14T20:15:00Z",
+                        "payload": {"type": "user_message", "message": "hello from latest Codex"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-06-14T20:16:00Z",
+                        "payload": {"type": "agent_message", "message": "done"},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (plugin_root / "local_config.json").write_text(
+        json.dumps(
+            {
+                "project_root": str(project_root),
+                "wiki_root": str(wiki_root),
+                "codex_home": str(codex_home),
+                "python_executable": sys.executable,
+                "python_path_entries": [str(Path(__file__).resolve().parents[1] / "src")],
+                "hook_timeout_seconds": 60,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    script_path = (
+        files("agent_context_substrate")
+        / "assets"
+        / "codex_plugin"
+        / "agent-context-substrate"
+        / "hooks"
+        / "codex_stop_finalize.py"
+    )
+    payload = json.dumps(
+        {
+            "hook_event_name": "Stop",
+            "session_id": thread_id,
+            "cwd": str(project_root),
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    env = {
+        **{key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+        "PLUGIN_ROOT": str(plugin_root),
+    }
+
+    completed = subprocess.run(
+        [sys.executable, str(script_path)],
+        input=payload,
+        capture_output=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+
+    state = json.loads((project_root / "data" / "index" / "codex_watcher_state.json").read_text(encoding="utf-8"))
+    assert completed.returncode == 0
+    assert json.loads(completed.stdout.decode("utf-8")) == {"continue": True}
+    assert state[thread_id]["rollout_path"] == str(rollout_path)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows commandWindows launcher regression")
@@ -226,7 +907,8 @@ def test_packaged_windows_command_launches_from_unrelated_cwd(tmp_path: Path, sh
     cwd = tmp_path / "unrelated"
     cwd.mkdir()
     (plugin_root / "local_config.json").write_text(json.dumps({
-        "project_root": str(project_root), "wiki_root": str(tmp_path / "wiki")
+        "project_root": str(project_root), "wiki_root": str(tmp_path / "wiki"),
+        "workspace_scope": "restricted",
     }), encoding="utf-8")
     command = json.loads((asset / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"][0]["commandWindows"]
     env = {**os.environ, "PLUGIN_ROOT": str(plugin_root),
@@ -243,7 +925,7 @@ def test_packaged_windows_command_launches_from_unrelated_cwd(tmp_path: Path, sh
     assert json.loads(completed.stdout) == {"continue": True}
     event = json.loads((project_root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8"))
     assert event["status"] == "skipped"
-    assert event["detail"] == "cwd outside configured project_root"
+    assert event["detail"] == "cwd outside configured allowed_workspace_roots"
     assert event["plugin_root"] == str(plugin_root)
 
 
@@ -256,7 +938,9 @@ def test_packaged_hook_failure_is_ascii_json_with_utf8_child_output(tmp_path: Pa
     # A failing CLI fixture proves stderr survives Windows code pages and produces valid JSON.
     module = tmp_path / "module/agent_context_substrate"
     module.mkdir(parents=True)
-    (module / "__init__.py").write_text("", encoding="utf-8")
+    # Shadow only cli.py; every other submodule (codex_hook, ...) still resolves to the real package.
+    real_package = Path(sys.modules["agent_context_substrate"].__file__).resolve().parent
+    (module / "__init__.py").write_text(f"__path__.append({str(real_package)!r})\n", encoding="utf-8")
     (module / "cli.py").write_text("import sys\nprint('실패: 경로 확인', file=sys.stderr)\nsys.exit(7)\n", encoding="utf-8")
     (plugin_root / "local_config.json").write_text(json.dumps({
         "project_root": str(project_root), "wiki_root": str(tmp_path / "wiki"),
