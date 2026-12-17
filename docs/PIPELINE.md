@@ -187,15 +187,39 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 
 ## 7. 검색, lint, recovery 품질
 
-`search_knowledge(...)`와 `expand_hit(...)`는 read-only이며 현재 vectorless lexical retrieval입니다. Hermes context engine은 `wiki_knowledge_search`/`wiki_knowledge_expand`를 노출하고 Codex는 `search-knowledge`/`expand-hit` CLI를 사용합니다.
+`search_knowledge(...)`와 `expand_hit(...)`는 read-only이며 vectorless retrieval입니다(lexical 점수 + 선택적 SQLite FTS5 인덱스). Hermes context engine은 `wiki_knowledge_search`/`wiki_knowledge_expand`를 노출하고 Codex는 `search-knowledge`/`expand-hit` CLI를 사용합니다.
 
 | Mode | 입력 |
 | --- | --- |
-| `knowledge` | wiki Markdown, packet 내부 unit/micro summaries, topic map, promotion/patch/applied records |
+| `knowledge` | wiki Markdown, packet 내부 unit/micro summaries, atoms(claim/decision/concept/entity/question), topic map, promotion/patch/applied records |
 | `recovery` | RecoveryBrief와 packet recovery 필드; source priority를 먼저 적용 |
 | `graph` | 저장된 topic-map nodes/edges/paths; graph depth로 주변 연결 확장 |
 
-Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. V2 export 파일이나 atom JSONL 전체가 독립 검색 source라고 가정하지 마세요. 정정으로 비활성화된 atom은 topic map·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
+Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. knowledge 모드는 `data/atoms/*.jsonl`을 직접 검색합니다. 같은 `content_key`(여러 세션에서 나온 같은 문장)의 atom은 hit 하나로 묶이고, provenance에 모든 atom id와 source ref가, snippet에 근거 미리보기와 등장 횟수가 붙습니다. 이미 atom hit로 답한 topic-map atom node는 knowledge 모드에서 반복하지 않습니다(graph 모드는 그대로). `expand-hit`는 atom 행 원문과 `source_refs`, `evidence_message_ids`, `source_kinds`를 돌려줍니다. 정정으로 비활성화된 atom은 검색·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
+
+### SQLite FTS5 인덱스 (`rebuild-search-index`)
+
+`rebuild-search-index`는 wiki 페이지와 atom 그룹을 `data/index/search.sqlite`에 색인합니다. FTS5(SQLite 내장 전문 검색)의 두 tokenizer를 씁니다. `trigram`은 3글자 부분 문자열 단위라 한국어 조사·어미가 붙은 단어나 식별자 일부도 찾고, `unicode61`은 단어·접두어 단위로 BM25(문서 길이를 보정한 단어 빈도 점수) 순위를 냅니다.
+
+- 임시 파일에 만든 뒤 `os.replace`로 교체하므로 검색 중 반쯤 만들어진 인덱스를 읽지 않습니다. `meta` 테이블에 `schema_version`과 원본(wiki 페이지·atom 파일의 경로/mtime/크기) fingerprint를 기록합니다.
+- `search-knowledge --backend auto`(기본)는 인덱스가 `fresh`일 때만 lexical 순위와 두 FTS 순위를 RRF(Reciprocal Rank Fusion: 각 목록 순위 r마다 1/(60+r)을 더하는 병합)로 합칩니다. 인덱스가 없거나(`missing`), 스키마가 다르거나(`incompatible`), 원본이 바뀌었으면(`stale`) lexical만 씁니다. 그래서 오래된 인덱스가 새 지식을 가리지 않습니다. `--backend lexical`은 인덱스를 무시합니다. hybrid의 `score`는 RRF 값이라 lexical 점수와 크기가 다릅니다.
+- 상태 확인: `rebuild-search-index --status`. wiki나 atom을 바꾼 뒤 다시 실행하세요. finalize가 자동으로 재색인하지는 않습니다.
+- 평가(`eval-retrieval --backend hybrid`): lexical 대비 MRR 0.789 → 0.817(ranking 범주 0.417 → 0.625), 다른 지표는 같고 latency는 fixture에서 약 10ms → 21ms입니다. 기준선은 `baseline.hybrid.json`입니다. 의역·언어 교차 질의는 여전히 못 찾습니다(어휘 기반의 한계).
+
+### 검색 품질 평가 (`eval-retrieval`)
+
+검색 방식을 바꾸기 전후를 같은 기준으로 비교하려고 고정 corpus 평가를 둡니다. corpus는 `project/`(project root), `wiki/`, `queries.jsonl`로 구성되며, 평가는 임시 복사본에서 topic map을 다시 만든 뒤 실행하므로 fixture를 수정하지 않습니다.
+
+- 각 질의는 `expected`(정답 hit id: `wiki:<path>`, `claim:<atom_id>` 등 provenance 항목) 또는 `abstain: true`(아무것도 나오지 않아야 함)를 가집니다. `forbidden`(상위 k에 나오면 안 되는 id, 예: 대체된 지식), `as_of`, `include_history`, `mode`도 지정할 수 있습니다.
+- 지표: Recall@5/10(정답 하나 이상), full-evidence recall(정답 전부), MRR(첫 정답 순위의 역수 평균), forbidden rate, abstain accuracy, p50/p95 latency(질의별 중앙값 기준). 카테고리(symbol, korean, paraphrase, multi_session, update, point_in_time, ranking, abstain)별 지표도 냅니다.
+- 기준선: `tests/fixtures/retrieval_eval/baseline.lexical.json`은 현재 lexical 검색의 품질 지표입니다(latency는 기계마다 달라 제외). 테스트가 이 값과 일치하는지 확인하므로, 검색을 개선했다면 `--write-baseline`으로 갱신하고 변경 이유를 커밋에 남깁니다.
+
+```bash
+agent-context-substrate eval-retrieval --corpus tests/fixtures/retrieval_eval \
+  --baseline tests/fixtures/retrieval_eval/baseline.lexical.json --fail-on-regression
+```
+
+현재 lexical 기준선에서 의역(paraphrase)·언어 교차 질의와 순위(ranking) 질의가 약점입니다. 이후 검색 변경(atom source, FTS 인덱스)은 이 지표가 나빠지지 않을 때만 기본값이 됩니다.
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 

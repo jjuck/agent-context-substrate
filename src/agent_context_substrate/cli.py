@@ -26,6 +26,7 @@ from .commands.artifacts import (
     register_artifact_commands,
 )
 from .commands.atom_revisions import handle_atom_revisions_command, register_atom_revision_commands
+from .commands.retrieval_eval import handle_eval_retrieval_command, register_retrieval_eval_command
 from .commands.build_context_packet import (
     build_llm_safety_options,
     build_summary_routing_hints,
@@ -47,6 +48,7 @@ from .commands.codex import (
     handle_codex_watch_command,
     handle_codex_worker_command,
     handle_expand_hit_command,
+    handle_rebuild_search_index_command,
     handle_search_knowledge_command,
 )
 from .commands.codex_setup import (
@@ -206,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_retrieval_eval_command(subparsers)
 
     plan_wiki_patches = subparsers.add_parser("plan-wiki-patches", help="Plan dry-run wiki patch proposals from promotion candidates")
     plan_wiki_patches.add_argument("--promotion-file", required=True, help="Path to data/promotions/<packet_id>.json")
@@ -837,9 +840,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also return atoms that approved revisions superseded, retracted or tombstoned",
     )
+    search_parser.add_argument(
+        "--backend",
+        choices=["auto", "hybrid", "lexical"],
+        default="auto",
+        help="auto/hybrid fuse with the FTS index when it is fresh; lexical ignores the index",
+    )
     search_parser.add_argument("--as-of", default=None, help="Evaluate atom revisions as reviewed at this ISO-8601 time")
     search_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     _add_project_root_argument(search_parser)
+
+    index_parser = subparsers.add_parser(
+        "rebuild-search-index",
+        help="Rebuild data/index/search.sqlite (SQLite FTS5 over wiki pages and atoms)",
+    )
+    index_parser.add_argument("--wiki-root", default=default_wiki_root(), help="Obsidian/LLM Wiki root")
+    index_parser.add_argument("--status", action="store_true", help="Only report missing/incompatible/stale/fresh")
+    _add_project_root_argument(index_parser)
 
     expand_parser = subparsers.add_parser("expand-hit", help="Expand a retrieval hit id into full content")
     expand_parser.add_argument("--hit-id", required=True, help="Retrieval hit id from search-knowledge")
@@ -911,6 +928,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "claude-finalize":
         return handle_claude_finalize_command(args=args)
 
+    if args.command == "eval-retrieval":
+        return handle_eval_retrieval_command(args=args)
+
     paths = HarnessPaths(project_root=Path(args.project_root).resolve())
 
     if args.command == "codex-finalize":
@@ -918,6 +938,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "codex-watch":
         return handle_codex_watch_command(args=args)
+
+    if args.command == "rebuild-search-index":
+        return handle_rebuild_search_index_command(args=args)
 
     if args.command == "search-knowledge":
         return handle_search_knowledge_command(args=args)

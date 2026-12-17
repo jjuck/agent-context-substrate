@@ -22,6 +22,7 @@ from ..codex_source import (
     resolve_codex_home,
 )
 from ..retrieval import expand_hit, search_knowledge
+from ..search_index import fts5_trigram_available, index_status, rebuild_search_index
 from ..summarizer_backends import LLMInputSafetyOptions
 from ..codex_worker import (
     CODEX_FINALIZE_LOCK_BUSY_EXIT_CODE,
@@ -327,6 +328,7 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         graph_depth=args.graph_depth,
         include_history=getattr(args, "include_history", False),
         as_of=getattr(args, "as_of", None),
+        backend=getattr(args, "backend", "auto"),
     )
     if args.json:
         print(json.dumps([hit.to_dict() for hit in hits], ensure_ascii=False, indent=2))
@@ -345,6 +347,21 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         print(hit.snippet)
         if hit.provenance:
             print("provenance=" + ", ".join(hit.provenance))
+    return 0
+
+
+def handle_rebuild_search_index_command(*, args: Any) -> int:
+    project_root = Path(args.project_root).expanduser()
+    wiki_root = Path(args.wiki_root).expanduser()
+    if args.status:
+        print(f"status={index_status(project_root, wiki_root)}")
+        return 0
+    if not fts5_trigram_available():
+        print("error=sqlite build lacks FTS5 trigram tokenizer; search stays lexical")
+        return 1
+    stats = rebuild_search_index(project_root, wiki_root)
+    print(f"index={stats.path}")
+    print(f"documents={stats.documents}")
     return 0
 
 

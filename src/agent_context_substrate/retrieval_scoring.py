@@ -54,6 +54,7 @@ def source_rank(source_type: str) -> int:
         "packet": 3,
         "unit_summary": 4,
         "micro_summary": 5,
+        "atom": 6,
         "topic_map_node": 6,
         "topic_map_edge": 7,
         "topic_map_path": 8,
