@@ -54,3 +54,6 @@ data/logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Schema temp dirs of Codex workers (swept automatically when stale)
+.acs-codex-worker-*/

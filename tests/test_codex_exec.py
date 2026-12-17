@@ -102,3 +102,51 @@ def test_codex_exec_runtime_recovers_rotated_desktop_cli_path(tmp_path: Path, mo
 
     assert runtime.run_text(prompt="test", error_label="worker") == "recovered"
     assert calls[0][0] == str(current_codex)
+
+
+def test_sweep_removes_only_stale_schema_only_worker_dirs(tmp_path: Path) -> None:
+    import os
+
+    from agent_context_substrate.codex_exec import sweep_stale_worker_dirs
+
+    def worker_dir(name: str, files: dict[str, str], age: float) -> Path:
+        path = tmp_path / f".acs-codex-worker-{name}"
+        path.mkdir()
+        for filename, text in files.items():
+            (path / filename).write_text(text, encoding="utf-8")
+        stamp = 1_000_000.0 - age
+        os.utime(path, (stamp, stamp))
+        return path
+
+    stale = worker_dir("stale", {"micro-summary-schema.json": "{}"}, age=7 * 3600)
+    empty = worker_dir("empty", {}, age=7 * 3600)
+    fresh = worker_dir("fresh", {"decision-schema.json": "{}"}, age=60)
+    foreign = worker_dir("foreign", {"notes.txt": "keep me"}, age=7 * 3600)
+    unrelated = tmp_path / "data"
+    unrelated.mkdir()
+
+    removed = sweep_stale_worker_dirs(tmp_path, now=1_000_000.0)
+
+    assert sorted(removed) == sorted([stale, empty])
+    assert not stale.exists() and not empty.exists()
+    assert fresh.exists() and foreign.exists() and unrelated.exists()
+
+
+def test_structured_run_sweeps_leftovers_and_cleans_its_own_dir(tmp_path: Path) -> None:
+    import os
+
+    leftover = tmp_path / ".acs-codex-worker-old"
+    leftover.mkdir()
+    (leftover / "micro-summary-schema.json").write_text("{}", encoding="utf-8")
+    os.utime(leftover, (1.0, 1.0))
+    fake_codex = tmp_path / "codex.exe"
+    fake_codex.write_text("", encoding="utf-8")
+
+    def runner(command: list[str], **kwargs):
+        stdout = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}})
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+    runtime = CodexExecRuntime(codex_command=str(fake_codex), project_root=tmp_path, runner=runner)
+    runtime.run_structured(prompt="x", schema={"type": "object"}, schema_filename="s.json", error_label="w")
+
+    assert not list(tmp_path.glob(".acs-codex-worker-*"))
