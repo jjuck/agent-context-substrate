@@ -289,3 +289,37 @@ def test_approved_revision_survives_reextraction_of_its_target(tmp_path: Path) -
     assert state.atoms[atom_content_key("claim", reworded)].atom_ids == ["p1-claim-1"]
     assert state.atoms[atom_content_key("claim", OLD)].atom_ids == []
 
+
+def test_promotion_ancestry_survives_reextraction_reusing_the_atom_id(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _promote_applied(paths)
+    first = _approve_revision(paths)
+    export_revision_promotion_candidates(paths=paths)
+    claims = paths.project_root / "data" / "atoms" / "claims.jsonl"
+    rows = [json.loads(line) for line in claims.read_text(encoding="utf-8").splitlines()]
+    reworded = "Topic map storage is JSON-based"
+    rows[0].update(text=reworded, content_key=atom_content_key("claim", reworded))  # same atom id, new text
+    claims.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    candidates = {
+        c["candidate_id"]: c for c in json.loads(export_revision_promotion_candidates(paths=paths).read_text(encoding="utf-8"))
+    }
+
+    pending = candidates[f"atom-revisions-p1-candidate-1-{atom_content_key('claim', NEW)}-{first}"]
+    assert pending["status"] == "pending" and pending["proposed_change"] == NEW
+
+
+def test_reproposing_a_conflicted_revision_against_the_new_base_is_a_new_event(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _approve_revision(paths)  # target revision 0 -> 1
+    args = dict(paths=paths, kind="retract", target=atom_content_key("claim", OLD), evidence_refs=["x"],
+                event_time=T1, reason="late")
+    stale, _ = propose_atom_revision(**args, base_revision=0)
+    assert review_atom_revision(paths=paths, event_id=stale.event_id, decision="approved") == "conflict"
+
+    retry, created = propose_atom_revision(**args, base_revision=1)
+    again, created_again = propose_atom_revision(**args, base_revision=1)
+
+    assert created and retry.event_id != stale.event_id and retry.base_revision == 1
+    assert not created_again and again.event_id == retry.event_id
+
