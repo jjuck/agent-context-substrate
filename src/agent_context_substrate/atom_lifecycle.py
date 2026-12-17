@@ -56,6 +56,10 @@ class AtomRevisionEvent:
     reason: str
     new_key: str = ""
     new_text: str = ""
+    # Snapshot of the target at proposal time, so replaying an approved event still works
+    # after re-extraction drops or rewords the original atom rows.
+    target_text: str = ""
+    target_atom_ids: list[str] = field(default_factory=list)
 
     def to_record(self) -> dict[str, Any]:
         return {"record": "proposal", **asdict(self)}
@@ -75,6 +79,8 @@ class AtomRevisionEvent:
             reason=str(payload.get("reason") or ""),
             new_key=str(payload.get("new_key") or ""),
             new_text=str(payload.get("new_text") or ""),
+            target_text=str(payload.get("target_text") or ""),
+            target_atom_ids=[str(item) for item in payload.get("target_atom_ids", []) or []],
         )
 
 
@@ -216,7 +222,19 @@ def fold_lifecycle(
         if record.get("decision") == "rejected":
             event_status[event_id] = "rejected"
             continue
-        event_status[event_id] = _apply(atoms, events[event_id])
+        event = events[event_id]
+        if event.target_key not in atoms:
+            # The extraction that produced the target was regenerated; a reviewed approval
+            # must not be undone by that, so restore the target from the proposal snapshot.
+            # Atom ids re-used by the new extraction belong to that statement now.
+            live_ids = {atom_id for entry in atoms.values() for atom_id in entry.atom_ids}
+            atoms[event.target_key] = AtomStateEntry(
+                content_key=event.target_key,
+                kind=event.target_kind,
+                text=event.target_text,
+                atom_ids=[atom_id for atom_id in event.target_atom_ids if atom_id not in live_ids],
+            )
+        event_status[event_id] = _apply(atoms, event)
         if record.get("forced_weak_evidence"):
             weak_approvals.add(event_id)
     return AtomLifecycleState(
@@ -232,6 +250,16 @@ def _apply(atoms: dict[str, AtomStateEntry], event: AtomRevisionEvent) -> str:
         return "conflict"
     if target.last_event_time and _parse_time(event.event_time) < _parse_time(target.last_event_time):
         return "stale"
+    if event.kind == "revise":
+        existing = atoms.get(event.new_key)
+        if (
+            existing is not None
+            and existing.status in INACTIVE_ATOM_STATUSES
+            and existing.last_event_time
+            and _parse_time(event.event_time) < _parse_time(existing.last_event_time)
+        ):
+            # Older evidence must not resurrect a statement retired by a newer event.
+            return "stale"
     target.revision += 1
     target.last_event_time = event.event_time
     target.events.append(event.event_id)
@@ -364,6 +392,8 @@ def propose_atom_revision(
             reason=reason.strip(),
             new_key=new_key,
             new_text=clean_text,
+            target_text=target_entry.text,
+            target_atom_ids=list(target_entry.atom_ids),
         )
         _append_record(paths, event.to_record())
         return event, True

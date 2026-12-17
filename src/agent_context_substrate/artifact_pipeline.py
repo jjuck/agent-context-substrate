@@ -158,8 +158,12 @@ _PROMOTED_STATUSES = {"accepted", "applied"}
 def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
     """Turn approved revisions of already-promoted claims into reviewable wiki candidates.
 
-    The wiki is never edited here: candidates go through plan-wiki-patches / apply like any other.
-    Returns the promotion file path, or None when no promoted claim was revised.
+    Each promoted claim is followed through its revision ancestry (A -> B -> C) to the
+    statement that is current now, so one candidate proposes C. A pending candidate for an
+    intermediate statement that is no longer current is marked ``superseded``; accepted or
+    applied ones stay as history. The wiki is never edited here: candidates go through
+    plan-wiki-patches / apply like any other. Returns the promotion file path, or None
+    when no promoted claim was revised.
     """
 
     state = compute_atom_state(paths)
@@ -177,44 +181,63 @@ def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
         for evidence in item.get("evidence", []) or []:
             if str(evidence).startswith("claim:"):
                 promoted_by_claim.setdefault(str(evidence), []).append(item)
+    key_by_claim = {
+        f"claim:{atom_id}": entry.content_key
+        for entry in state.atoms.values()
+        if entry.kind == "claim"
+        for atom_id in entry.atom_ids
+    }
 
     candidates: list[PromotionCandidate] = []
-    for event_id, event in state.events.items():
-        if state.event_status[event_id] != "approved" or event.target_kind != "claim":
+    for claim_ref, originals in sorted(promoted_by_claim.items()):
+        start_key = key_by_claim.get(claim_ref)
+        if start_key is None or state.atoms[start_key].status == "active":
             continue
-        target = state.atoms.get(event.target_key)
-        if target is None:
-            continue
-        for atom_id in target.atom_ids:
-            for original in promoted_by_claim.get(f"claim:{atom_id}", []):
-                candidate_id = f"{REVISION_PROMOTIONS_ID}-{event_id}-{original.get('candidate_id')}"
-                revise = event.kind == "revise"
-                candidates.append(
-                    PromotionCandidate(
-                        candidate_id=candidate_id,
-                        packet_id=REVISION_PROMOTIONS_ID,
-                        kind="wiki_update",
-                        target_page=str(original.get("target_page") or ""),
-                        reason=(
-                            f"Approved {event.kind} {event_id} changes claim {atom_id}, which was "
-                            f"{original.get('status')} as {original.get('candidate_id')}. Review the page before applying."
-                        ),
-                        evidence=[f"revision:{event_id}", *event.evidence_refs, f"supersedes-claim:{atom_id}"],
-                        proposed_change=event.new_text if revise else f"Remove or correct: {target.text}",
-                        proposed_action="update_existing" if revise else "review_required",
-                        confidence=0.8,
-                        status=str(previous.get(candidate_id, {}).get("status") or "pending"),
-                        category=_optional_text(original.get("category")),
-                        language=_optional_text(original.get("language")),
-                        page_type=_optional_text(original.get("page_type")),
-                        placement_reason=_optional_text(original.get("placement_reason")),
-                    )
+        chain, terminal = _revision_chain(state, start_key)
+        atom_id = claim_ref.removeprefix("claim:")
+        revised = terminal.status == "active"
+        event_refs = [f"revision:{event_id}" for event_id, _ in chain]
+        evidence_refs = [ref for _, event in chain for ref in event.evidence_refs]
+        last_event_id = chain[-1][0] if chain else ""
+        for original in originals:
+            # The last approved event is part of the identity: retiring a statement that an
+            # earlier (already applied) correction introduced is a new change needing review.
+            candidate_id = (
+                f"{REVISION_PROMOTIONS_ID}-{original.get('candidate_id')}-{terminal.content_key}-{last_event_id}"
+            )
+            candidates.append(
+                PromotionCandidate(
+                    candidate_id=candidate_id,
+                    packet_id=REVISION_PROMOTIONS_ID,
+                    kind="wiki_update",
+                    target_page=str(original.get("target_page") or ""),
+                    reason=(
+                        f"Approved revisions ({', '.join(event_id for event_id, _ in chain) or last_event_id}) changed "
+                        f"claim {atom_id}, which was {original.get('status')} as {original.get('candidate_id')}. "
+                        "Review the page before applying."
+                    ),
+                    evidence=[*event_refs, *dict.fromkeys(evidence_refs), f"supersedes-claim:{atom_id}"],
+                    proposed_change=terminal.text if revised else f"Remove or correct: {terminal.text}",
+                    proposed_action="update_existing" if revised else "review_required",
+                    confidence=0.8,
+                    status=str(previous.get(candidate_id, {}).get("status") or "pending"),
+                    category=_optional_text(original.get("category")),
+                    language=_optional_text(original.get("language")),
+                    page_type=_optional_text(original.get("page_type")),
+                    placement_reason=_optional_text(original.get("placement_reason")),
                 )
+            )
     if not candidates and not previous:
         return None
+    current_ids = {candidate.candidate_id for candidate in candidates}
+    retired = [
+        {**item, "status": "superseded"} if item.get("status") == "pending" else item
+        for candidate_id, item in previous.items()
+        if candidate_id not in current_ids
+    ]
     promotions_dir.mkdir(parents=True, exist_ok=True)
     json_path.write_text(
-        json.dumps([candidate.to_dict() for candidate in candidates], ensure_ascii=False, indent=2),
+        json.dumps([candidate.to_dict() for candidate in candidates] + retired, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     (promotions_dir / f"{REVISION_PROMOTIONS_ID}.md").write_text(
@@ -222,6 +245,29 @@ def export_revision_promotion_candidates(*, paths: HarnessPaths) -> Path | None:
         encoding="utf-8",
     )
     return json_path
+
+
+def _revision_chain(state, start_key: str):
+    """Approved events from ``start_key`` to its current statement, and that statement's entry."""
+
+    approved_by_target = {
+        event.target_key: (event_id, event)
+        for event_id, event in state.events.items()
+        if state.event_status.get(event_id) == "approved"
+    }
+    chain = []
+    entry = state.atoms[start_key]
+    seen = {start_key}
+    while entry.status != "active":
+        step = approved_by_target.get(entry.content_key)
+        if step is None:
+            break
+        chain.append(step)
+        if step[1].kind != "revise" or step[1].new_key in seen or step[1].new_key not in state.atoms:
+            break
+        seen.add(step[1].new_key)
+        entry = state.atoms[step[1].new_key]
+    return chain, entry
 
 
 def _load_json_list(path: Path) -> list[object]:

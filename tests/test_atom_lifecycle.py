@@ -244,3 +244,34 @@ def test_atom_revisions_cli_round_trip(tmp_path: Path, capsys) -> None:
     saved = json.loads((paths.project_root / "data" / "atoms" / "state.json").read_text(encoding="utf-8"))
     assert saved["atoms"][A]["status"] == "superseded"
     assert cli.main(["atom-revisions", "approve", "--event-id", "rev-missing", *root]) == 1
+
+
+def test_older_revision_cannot_resurrect_a_newer_tombstone(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    _write_atoms(paths, claims=[("a1", "Use JSON for the topic map"), ("b1", "Use SQLite for the topic map")])
+    tomb, _ = propose_atom_revision(
+        paths=paths, kind="tombstone", target=B, evidence_refs=["codex-thread:t1#messages=5"], event_time=T2,
+        reason="dropped",
+    )
+    assert review_atom_revision(paths=paths, event_id=tomb.event_id, decision="approved") == "approved"
+    late, _ = _revise_a_to_b(paths, event_time=T1)
+
+    assert review_atom_revision(paths=paths, event_id=late.event_id, decision="approved") == "stale"
+    state = compute_atom_state(paths)
+    assert state.atoms[B].status == "tombstoned"
+    assert state.atoms[A].status == "active"  # the target is left untouched too
+
+
+def test_newer_revision_may_reactivate_an_older_tombstone(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    _write_atoms(paths, claims=[("a1", "Use JSON for the topic map"), ("b1", "Use SQLite for the topic map")])
+    tomb, _ = propose_atom_revision(
+        paths=paths, kind="tombstone", target=B, evidence_refs=["codex-thread:t1#messages=5"], event_time=T0,
+        reason="dropped",
+    )
+    review_atom_revision(paths=paths, event_id=tomb.event_id, decision="approved")
+    newer, _ = _revise_a_to_b(paths, event_time=T1)
+
+    assert review_atom_revision(paths=paths, event_id=newer.event_id, decision="approved") == "approved"
+    assert compute_atom_state(paths).atoms[B].status == "active"
+

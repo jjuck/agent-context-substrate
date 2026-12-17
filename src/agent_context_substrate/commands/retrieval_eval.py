@@ -41,7 +41,10 @@ def handle_eval_retrieval_command(*, args: Any) -> int:
         Path(args.write_baseline).write_text(
             json.dumps(quality_metrics(report), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+    comparison = _compare(report, Path(args.baseline)) if args.baseline else None
     if args.json:
+        if comparison is not None:
+            report = {**report, "baseline_comparison": comparison}
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         for key, value in quality_metrics(report).items():
@@ -49,17 +52,25 @@ def handle_eval_retrieval_command(*, args: Any) -> int:
                 print(f"{key}={value}")
         print(f"latency_ms_p50={report['latency_ms']['p50']} latency_ms_p95={report['latency_ms']['p95']}")
         print(f"misses={','.join(report['misses']) or '-'}")
-    if not args.baseline:
+        if comparison is not None:
+            for key, change in comparison["deltas"].items():
+                print(f"delta {key}: {change['baseline']} -> {change['current']}")
+            print(f"regressions={','.join(comparison['regressions']) or '-'}")
+    if comparison is None:
         return 0
-    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    regressions = []
+    return 1 if comparison["regressions"] and args.fail_on_regression else 0
+
+
+def _compare(report: dict[str, Any], baseline_path: Path) -> dict[str, Any]:
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    regressions: list[str] = []
+    deltas: dict[str, dict[str, float]] = {}
     for key, before, after in compare_to_baseline(report, baseline):
         if before is None or math.isnan(after):
             continue
         worse = after > before if any(token in key for token in LOWER_IS_BETTER) else after < before
         if worse:
             regressions.append(key)
-        if not args.json and before != after:
-            print(f"delta {key}: {before} -> {after}")
-    print(f"regressions={','.join(regressions) or '-'}")
-    return 1 if regressions and args.fail_on_regression else 0
+        if before != after:
+            deltas[key] = {"baseline": before, "current": after}
+    return {"baseline": str(baseline_path), "regressions": regressions, "deltas": deltas}
