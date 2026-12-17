@@ -30,6 +30,8 @@ from .retrieval_types import RetrievalHit
 from .wiki_pages import collect_durable_wiki_pages
 
 SCHEMA_VERSION = 1
+# Set to 0/false/off to stop pipelines from rebuilding the index automatically.
+AUTO_REFRESH_ENV = "ACS_SEARCH_INDEX_AUTO"
 RRF_K = 60
 TRIGRAM_MIN_TERM = 3
 MAX_CANDIDATES = 50
@@ -107,13 +109,70 @@ def rebuild_search_index(project_root: Path | str, wiki_root: Path | str) -> Sea
                     )
             connection.executemany(
                 "INSERT INTO meta VALUES (?, ?)",
-                [("schema_version", str(SCHEMA_VERSION)), ("fingerprint", fingerprint), ("documents", str(len(documents)))],
+                [
+                    ("schema_version", str(SCHEMA_VERSION)),
+                    ("fingerprint", fingerprint),
+                    ("documents", str(len(documents))),
+                    ("wiki_root", str(wiki_root.resolve())),
+                ],
             )
             connection.commit()
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
     return SearchIndexStats(path=target, documents=len(documents), fingerprint=fingerprint)
+
+
+@dataclass(frozen=True)
+class IndexRefresh:
+    """Outcome of an automatic refresh: fresh, rebuilt, disabled, unavailable or error."""
+
+    status: str
+    documents: int = 0
+    detail: str = ""
+
+
+def refresh_search_index(
+    project_root: Path | str,
+    wiki_root: Path | str | None = None,
+    *,
+    create: bool = True,
+) -> IndexRefresh:
+    """Rebuild the index when it is missing, stale or from an older schema; never raises.
+
+    Called after pipelines change atoms or wiki pages. ``wiki_root`` defaults to the root
+    recorded in the existing index, then to the project's configured wiki root. With
+    ``create=False`` a missing index is left missing (status ``missing``), for callers
+    that do not know which wiki the user searches. Failures are returned, not raised:
+    search stays correct without the index (lexical fallback).
+    """
+
+    if os.environ.get(AUTO_REFRESH_ENV, "").strip().lower() in {"0", "false", "off", "no"}:
+        return IndexRefresh(status="disabled", detail=f"{AUTO_REFRESH_ENV} is off")
+    try:
+        if not fts5_trigram_available():
+            return IndexRefresh(status="unavailable", detail="sqlite lacks FTS5 trigram")
+        project_root = Path(project_root)
+        if not create and not search_index_path(project_root).exists():
+            return IndexRefresh(status="missing")
+        root = Path(wiki_root) if wiki_root is not None else recorded_wiki_root(project_root)
+        if root is None:
+            from .paths import HarnessPaths
+
+            root = Path(HarnessPaths(project_root=project_root).wiki_root)
+        if index_status(project_root, root) == "fresh":
+            return IndexRefresh(status="fresh")
+        stats = rebuild_search_index(project_root, root)
+        return IndexRefresh(status="rebuilt", documents=stats.documents)
+    except Exception as exc:  # noqa: BLE001 - derived index; must not fail the pipeline
+        return IndexRefresh(status="error", detail=f"{type(exc).__name__}: {exc}")
+
+
+def recorded_wiki_root(project_root: Path | str) -> Path | None:
+    path = search_index_path(Path(project_root))
+    meta = _read_meta(path) if path.exists() else None
+    value = (meta or {}).get("wiki_root")
+    return Path(value) if value else None
 
 
 def index_status(project_root: Path | str, wiki_root: Path | str) -> str:

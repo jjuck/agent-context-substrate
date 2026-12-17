@@ -28,6 +28,11 @@ data/index/session_ledger.json.lock
 data/index/topic_map.json
 data/index/topic_map.md
 data/index/codex_hook_events.jsonl
+data/index/search.sqlite
+data/index/search.sqlite-*
+data/index/.tmp-*
+data/index/claude_jobs.sqlite3
+data/index/claude_jobs.sqlite3-*
 data/index/codex_watcher_state.json
 data/index/codex_watcher_state.json.lock
 data/index/codex_jobs.sqlite3*

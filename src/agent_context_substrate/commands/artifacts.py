@@ -7,6 +7,7 @@ from typing import Any
 
 from ..paths import HarnessPaths
 from ..raw_extract import export_session_bundle
+from ..derived_indexes import refresh_derived_indexes
 from ..semantic_lint import render_semantic_lint_report
 from ..topic_map import build_topic_map, export_topic_map
 
@@ -105,6 +106,7 @@ def handle_extract_atoms_command(*, args: Any, paths: HarnessPaths, export_atoms
     atom_paths = export_atoms(packet_id=args.packet_id, paths=paths)
     for atom_path in atom_paths:
         print(atom_path)
+    print(refresh_derived_indexes(paths.project_root, create=False).summary())
     return 0
 
 
@@ -167,6 +169,8 @@ def handle_review_promotion_command(
             note=getattr(args, "note", None),
         )
         print(f"updated {updated.get('candidate_id', candidate_id)} status={updated.get('status')} file={updated_path}")
+    if candidate_ids:
+        print(refresh_derived_indexes(paths.project_root, create=False).summary())
     return 0
 
 
