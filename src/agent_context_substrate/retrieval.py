@@ -99,7 +99,7 @@ def search_knowledge(
     atom_hits = search_atoms(terms, project_root)
     hits.extend(atom_hits)
     hits.extend(_without_atom_duplicates(_search_topic_map(terms, project_root), atom_hits))
-    hits.extend(_search_promotions(terms, project_root))
+    hits.extend(_search_promotions(terms, project_root, include_history=include_history))
     hits.extend(_search_wiki_patches(terms, project_root))
     if include_raw:
         hits.extend(_search_raw_messages(terms, project_root))
@@ -149,6 +149,8 @@ def _hit_atom_refs(hit: RetrievalHit) -> set[str]:
         elif item.startswith("topic-map-edge:"):
             endpoints = item.removeprefix("topic-map-edge:").rsplit(":", 1)[0]
             refs.update(endpoints.split("->", 1))
+        elif item.startswith("topic-map-path:"):
+            refs.update(item.removeprefix("topic-map-path:").split("->"))
         else:
             refs.add(item)
     return refs

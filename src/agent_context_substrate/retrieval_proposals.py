@@ -14,7 +14,11 @@ _WIKI_PATCH_PREFIX = ("data", "wiki_patches")
 _APPLIED_PATCH_PREFIX = ("data", "wiki_patches")
 
 
-def search_promotions(terms: list[str], project_root: Path) -> list[RetrievalHit]:
+RETIRED_PROMOTION_STATUSES = frozenset({"superseded"})
+
+
+def search_promotions(terms: list[str], project_root: Path, *, include_history: bool = False) -> list[RetrievalHit]:
+    """Search promotion candidates; retired (superseded) ones only with ``include_history``."""
     promotions_dir = project_root / "data" / "promotions"
     if not promotions_dir.exists():
         return []
@@ -28,6 +32,8 @@ def search_promotions(terms: list[str], project_root: Path) -> list[RetrievalHit
         rel_path = path.relative_to(project_root).as_posix()
         for candidate in payload:
             if not isinstance(candidate, dict):
+                continue
+            if not include_history and str(candidate.get("status", "")) in RETIRED_PROMOTION_STATUSES:
                 continue
             content = json_search_text(candidate)
             score = score_text(content, terms)

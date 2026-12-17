@@ -117,7 +117,9 @@ def test_revising_a_promoted_claim_creates_a_review_candidate_not_a_wiki_write(t
     path = export_revision_promotion_candidates(paths=paths)
 
     candidates = json.loads(path.read_text(encoding="utf-8"))
-    assert [candidate["candidate_id"] for candidate in candidates] == [f"atom-revisions-{event_id}-p1-candidate-1"]
+    assert [candidate["candidate_id"] for candidate in candidates] == [
+        f"atom-revisions-p1-candidate-1-{atom_content_key('claim', NEW)}-{event_id}"
+    ]
     assert candidates[0]["target_page"] == "20 지식/topic-map.md"
     assert candidates[0]["proposed_change"] == NEW
     assert candidates[0]["status"] == "pending"
@@ -159,3 +161,131 @@ def test_lint_reports_unapplied_weak_and_waiting_revisions(tmp_path: Path) -> No
     assert ("atom_revision_weak_decision", f"revision:{weak.event_id}") in codes
     assert any(code == "atom_revision_backlog" for code, _ in codes)
     assert not any(ref == f"revision:{first}" for _, ref in codes)
+
+
+def test_successive_revisions_of_a_promoted_claim_propose_the_current_statement(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    promotions_dir = paths.project_root / "data" / "promotions"
+    promotions_dir.mkdir(parents=True)
+    (promotions_dir / "p1.json").write_text(json.dumps([{
+        "candidate_id": "p1-candidate-1", "packet_id": "p1", "kind": "wiki_update", "target_page": "20 지식/map.md",
+        "reason": "r", "evidence": ["claim:p1-claim-1"], "proposed_change": OLD, "proposed_action": "update_existing",
+        "confidence": 0.7, "status": "applied",
+    }]), encoding="utf-8")
+    first = _approve_revision(paths)
+    export_revision_promotion_candidates(paths=paths)
+
+    newest = "Use DuckDB for the topic map storage"
+    second, _ = propose_atom_revision(
+        paths=paths, kind="revise", target=atom_content_key("claim", NEW), new_text=newest,
+        evidence_refs=["codex-thread:t1#messages=9"], event_time="2026-12-03T09:00:00+00:00", reason="again",
+    )
+    review_atom_revision(paths=paths, event_id=second.event_id, decision="approved")
+    candidates = {
+        c["candidate_id"]: c
+        for c in json.loads(export_revision_promotion_candidates(paths=paths).read_text(encoding="utf-8"))
+    }
+
+    current = candidates[f"atom-revisions-p1-candidate-1-{atom_content_key('claim', newest)}-{second.event_id}"]
+    assert current["proposed_change"] == newest and current["status"] == "pending"
+    assert current["evidence"][:2] == [f"revision:{first}", f"revision:{second.event_id}"]
+    obsolete = candidates[f"atom-revisions-p1-candidate-1-{atom_content_key('claim', NEW)}-{first}"]
+    assert obsolete["status"] == "superseded"
+
+    # The retired candidate is history: hidden from default search, kept with include_history.
+    def candidate_ids(**kwargs) -> set[str]:
+        hits = search_knowledge("SQLite topic map storage", project_root=paths.project_root,
+                                wiki_root=paths.project_root / "wiki", limit=50, **kwargs)
+        return {p for hit in hits for p in hit.provenance if p.startswith("promotion:")}
+
+    assert f"promotion:{obsolete['candidate_id']}" not in candidate_ids()
+    assert f"promotion:{obsolete['candidate_id']}" in candidate_ids(include_history=True)
+
+
+def test_graph_paths_through_superseded_claims_are_hidden(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _approve_revision(paths)
+    export_topic_map(
+        topic_map=build_topic_map(project_root=paths.project_root, wiki_root=paths.project_root / "wiki"),
+        project_root=paths.project_root,
+    )
+
+    def paths_found(**kwargs) -> list[str]:
+        hits = search_knowledge("topic map storage", project_root=paths.project_root,
+                                wiki_root=paths.project_root / "wiki", mode="graph", graph_depth=1, limit=200, **kwargs)
+        return [p for hit in hits for p in hit.provenance if p.startswith("topic-map-path:") and "p1-claim-1" in p]
+
+    assert paths_found() == []
+    assert paths_found(include_history=True)
+
+
+def _promote_applied(paths: HarnessPaths) -> None:
+    promotions_dir = paths.project_root / "data" / "promotions"
+    promotions_dir.mkdir(parents=True)
+    (promotions_dir / "p1.json").write_text(json.dumps([{
+        "candidate_id": "p1-candidate-1", "packet_id": "p1", "kind": "wiki_update", "target_page": "20 지식/map.md",
+        "reason": "r", "evidence": ["claim:p1-claim-1"], "proposed_change": OLD, "proposed_action": "update_existing",
+        "confidence": 0.7, "status": "applied",
+    }]), encoding="utf-8")
+
+
+def test_retiring_an_applied_correction_gets_its_own_pending_candidate(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    _promote_applied(paths)
+    first = _approve_revision(paths)
+    path = export_revision_promotion_candidates(paths=paths)
+    applied = json.loads(path.read_text(encoding="utf-8"))
+    applied[0]["status"] = "applied"
+    path.write_text(json.dumps(applied), encoding="utf-8")
+
+    tomb, _ = propose_atom_revision(
+        paths=paths, kind="tombstone", target=atom_content_key("claim", NEW),
+        evidence_refs=["codex-thread:t1#messages=12"], event_time="2026-12-04T09:00:00+00:00", reason="dropped",
+    )
+    assert review_atom_revision(paths=paths, event_id=tomb.event_id, decision="approved") == "approved"
+    candidates = {
+        c["candidate_id"]: c for c in json.loads(export_revision_promotion_candidates(paths=paths).read_text(encoding="utf-8"))
+    }
+
+    removal = candidates[f"atom-revisions-p1-candidate-1-{atom_content_key('claim', NEW)}-{tomb.event_id}"]
+    assert removal["status"] == "pending"
+    assert removal["proposed_change"] == f"Remove or correct: {NEW}"
+    assert candidates[f"atom-revisions-p1-candidate-1-{atom_content_key('claim', NEW)}-{first}"]["status"] == "applied"
+
+
+def test_ledger_created_replacement_is_searchable(tmp_path: Path) -> None:
+    paths = _setup(tmp_path)
+    event_id = _approve_revision(paths)
+    export_topic_map(
+        topic_map=build_topic_map(project_root=paths.project_root, wiki_root=paths.project_root / "wiki"),
+        project_root=paths.project_root,
+    )
+
+    hits = search_knowledge("SQLite", project_root=paths.project_root, wiki_root=paths.project_root / "wiki",
+                            mode="graph", graph_depth=1, limit=50)
+    found = {p for hit in hits for p in hit.provenance}
+
+    assert f"topic-map-node:claim-revision:{event_id}" in found
+    assert "topic-map-node:evidence:codex-thread:t1#messages=7" in found
+
+
+def test_approved_revision_survives_reextraction_of_its_target(tmp_path: Path) -> None:
+    from agent_context_substrate.atom_lifecycle import compute_atom_state
+
+    paths = _setup(tmp_path)
+    event_id = _approve_revision(paths)
+    claims = paths.project_root / "data" / "atoms" / "claims.jsonl"
+    rows = [json.loads(line) for line in claims.read_text(encoding="utf-8").splitlines()]
+    reworded = "Topic map storage is JSON-based"
+    rows[0].update(text=reworded, content_key=atom_content_key("claim", reworded))  # packet re-summarized
+    claims.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    state = compute_atom_state(paths)
+
+    assert state.event_status[event_id] == "approved"
+    assert state.atoms[atom_content_key("claim", OLD)].status == "superseded"
+    assert state.atoms[atom_content_key("claim", NEW)].status == "active"
+    # p1-claim-1 now names the reworded statement, which stays visible.
+    assert state.atoms[atom_content_key("claim", reworded)].atom_ids == ["p1-claim-1"]
+    assert state.atoms[atom_content_key("claim", OLD)].atom_ids == []
+
