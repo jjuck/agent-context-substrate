@@ -504,7 +504,7 @@ def test_cli_build_topic_map_exports_json_and_markdown(tmp_path, monkeypatch, ca
     assert "nodes=" in captured.out
     assert "edges=" in captured.out
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "topic_map_v1"
+    assert payload["schema_version"] == "topic_map_v2"
     assert any(node["node_id"] == "claim:packet-1-claim-1" for node in payload["nodes"])
     assert "# Topic Map" in md_path.read_text(encoding="utf-8")
 

@@ -197,6 +197,20 @@ Packet raw pointers → summary/evidence message IDs → atom source refs → pr
 
 Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `include_raw`는 기본 false이며 현재 raw 검색은 Hermes `state.db` 메시지입니다. Codex raw export를 같은 옵션으로 검색하는 adapter는 없습니다. knowledge 모드는 `data/atoms/*.jsonl`을 직접 검색합니다. 같은 `content_key`(여러 세션에서 나온 같은 문장)의 atom은 hit 하나로 묶이고, provenance에 모든 atom id와 source ref가, snippet에 근거 미리보기와 등장 횟수가 붙습니다. 이미 atom hit로 답한 topic-map atom node는 knowledge 모드에서 반복하지 않습니다(graph 모드는 그대로). `expand-hit`는 atom 행 원문과 `source_refs`, `evidence_message_ids`, `source_kinds`를 돌려줍니다. 정정으로 비활성화된 atom은 검색·promotion 결과에서 기본 제외됩니다(`--include-history`로 포함).
 
+### TopicMap typed edge (`topic_map_v2`)
+
+`build-topic-map`은 구조 edge(`contains_claim`, `supported_by`, `promoted_as` 등) 외에 atom 사이의 의미 관계를 typed edge로 기록합니다.
+
+| Edge | 출처 | `basis` |
+| --- | --- | --- |
+| `supports`, `contradicts`, `supersedes` | claim/decision 행의 같은 이름 목록(`superseded_by`는 방향을 뒤집어 `supersedes`) | `inferred` |
+| `supersedes` | 정정 원장에서 승인된 `revise`; `event_id`, `evidence_refs` 포함. 새 문장에 해당하는 atom이 아직 없으면 `<kind>-revision:<event_id>` 노드를 만듭니다 | `evidence` |
+| `derived_from` | wiki 페이지 → claim. applied patch → promotion → claim 경로로 연결 | `evidence` |
+
+- 모든 edge에는 `basis`(`evidence`: 기록·원장으로 확인됨, `inferred`: 추출기 판단)와 `status`(`active`, 또는 정정으로 비활성화된 atom에 닿으면 `historical`)가 붙습니다. claim/decision 노드에는 원장 기준 `lifecycle_status`, `content_key`, `revision`이 붙습니다. 존재하지 않는 atom을 가리키는 관계는 버립니다.
+- `search-knowledge --mode graph`의 필터: `--edge-type`(반복 가능), `--direction both|out|in`, `--hub-limit`(edge가 이보다 많은 노드는 반환하되 그 너머로 확장하지 않음, 기본 50), `--graph-budget`(이웃 확장으로 추가하는 hit 상한, 기본 200). `historical` edge는 `--include-history`일 때만 따라갑니다. 경로는 이미 지난 노드를 다시 방문하지 않아 순환하지 않습니다.
+- 호환성: `topic_map_v1` 파일(edge `metadata` 없음)도 그대로 검색되며, `basis`가 없으면 `evidence`, `status`가 없으면 `active`로 읽습니다. `build-topic-map`을 다시 실행하면 v2로 갱신됩니다.
+
 ### SQLite FTS5 인덱스 (`rebuild-search-index`)
 
 `rebuild-search-index`는 wiki 페이지와 atom 그룹을 `data/index/search.sqlite`에 색인합니다. FTS5(SQLite 내장 전문 검색)의 두 tokenizer를 씁니다. `trigram`은 3글자 부분 문자열 단위라 한국어 조사·어미가 붙은 단어나 식별자 일부도 찾고, `unicode61`은 단어·접두어 단위로 BM25(문서 길이를 보정한 단어 빈도 점수) 순위를 냅니다.

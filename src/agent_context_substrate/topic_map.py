@@ -56,6 +56,13 @@ class TopicMap:
         }
 
 
+# v2: typed atom relations (supports/contradicts/supersedes/derived_from) and edge
+# metadata ``basis`` (evidence|inferred) and ``status`` (active|historical). v1 files have
+# neither; readers treat a missing basis as "evidence" and a missing status as "active".
+TOPIC_MAP_SCHEMA_VERSION = "topic_map_v2"
+TYPED_EDGE_TYPES = ("supports", "contradicts", "supersedes", "derived_from")
+_ATOM_NODE_KINDS = ("claim", "decision", "concept", "entity", "question")
+
 _WIKILINK_PATTERN = re.compile(r"\[\[([^\]|#]+)(?:#[^\]]+)?(?:\|[^\]]+)?\]\]")
 
 
@@ -72,9 +79,13 @@ def build_topic_map(*, project_root: Path, wiki_root: Path) -> TopicMap:
     _add_wiki_patches(builder, project_root)
     _add_applied_patch_log(builder, project_root)
     _add_wiki_pages(builder, wiki_root)
+    _add_atom_relations(builder, project_root)
+    _add_revision_edges(builder, project_root)
+    _add_derived_from(builder)
+    _apply_lifecycle_status(builder, project_root)
 
     return TopicMap(
-        schema_version="topic_map_v1",
+        schema_version=TOPIC_MAP_SCHEMA_VERSION,
         nodes=builder.nodes(),
         edges=builder.edges(),
     )
@@ -157,13 +168,46 @@ class _TopicMapBuilder:
         type: str,
         *,
         metadata: dict[str, object] | None = None,
+        override: bool = False,
     ) -> None:
+        """Add an edge once; with ``override`` an existing edge's metadata is updated (stronger evidence)."""
         if not source or not target:
             return
         key = (source, target, type)
         if key in self._edges:
+            if override:
+                existing = self._edges[key]
+                self._edges[key] = TopicMapEdge(
+                    source=source, target=target, type=type, metadata={**existing.metadata, **(metadata or {})}
+                )
             return
-        self._edges[key] = TopicMapEdge(source=source, target=target, type=type, metadata=dict(metadata or {}))
+        edge_metadata = {"basis": "evidence", "status": "active", **(metadata or {})}
+        self._edges[key] = TopicMapEdge(source=source, target=target, type=type, metadata=edge_metadata)
+
+    def has_node(self, node_id: str) -> bool:
+        return node_id in self._nodes
+
+    def node(self, node_id: str) -> TopicMapNode | None:
+        return self._nodes.get(node_id)
+
+    def update_node_metadata(self, node_id: str, **values: object) -> None:
+        node = self._nodes.get(node_id)
+        if node is not None:
+            self._nodes[node_id] = TopicMapNode(
+                node_id=node.node_id,
+                type=node.type,
+                label=node.label,
+                source_path=node.source_path,
+                metadata={**node.metadata, **values},
+            )
+
+    def raw_edges(self) -> list[TopicMapEdge]:
+        return list(self._edges.values())
+
+    def replace_edge(self, edge: TopicMapEdge, **metadata: object) -> None:
+        self._edges[(edge.source, edge.target, edge.type)] = TopicMapEdge(
+            source=edge.source, target=edge.target, type=edge.type, metadata={**edge.metadata, **metadata}
+        )
 
     def nodes(self) -> list[TopicMapNode]:
         return sorted(self._nodes.values(), key=lambda node: (node.type, node.node_id))
@@ -421,6 +465,124 @@ def _add_wiki_pages(builder: _TopicMapBuilder, wiki_root: Path) -> None:
             target_node = f"wiki_page:{resolved}"
             builder.add_node(target_node, "wiki_page", Path(resolved).stem, source_path=resolved)
             builder.add_edge(page_node, target_node, "links_to")
+
+
+def _atom_ref_node(ref: object, default_kind: str) -> str | None:
+    value = str(ref or "").strip()
+    if not value:
+        return None
+    kind, sep, atom_id = value.partition(":")
+    if sep and kind in _ATOM_NODE_KINDS and atom_id:
+        return value
+    return f"{default_kind}:{value}"
+
+
+def _add_atom_relations(builder: _TopicMapBuilder, project_root: Path) -> None:
+    """supports/contradicts/supersedes lists recorded on atom rows (extractor output: inferred)."""
+
+    for filename, kind in (("claims.jsonl", "claim"), ("decisions.jsonl", "decision")):
+        path = project_root / "data" / "atoms" / filename
+        if not path.exists() or not is_safe_project_artifact_path(path, project_root, "data", "atoms"):
+            continue
+        for atom in _load_jsonl_objects(path):
+            atom_id = str(atom.get("atom_id", ""))
+            if not atom_id:
+                continue
+            source = f"{kind}:{atom_id}"
+            for field_name in ("supports", "contradicts", "supersedes"):
+                for ref in atom.get(field_name, []) or []:
+                    target = _atom_ref_node(ref, kind)
+                    if target and target != source and builder.has_node(target):
+                        builder.add_edge(source, target, field_name, metadata={"basis": "inferred"})
+            for ref in atom.get("superseded_by", []) or []:
+                newer = _atom_ref_node(ref, kind)
+                if newer and newer != source and builder.has_node(newer):
+                    builder.add_edge(newer, source, "supersedes", metadata={"basis": "inferred"})
+
+
+def _add_revision_edges(builder: _TopicMapBuilder, project_root: Path) -> None:
+    """Approved revisions from the atom ledger become evidence-backed ``supersedes`` edges."""
+
+    from .atom_lifecycle import compute_atom_state, lifecycle_ledger_path
+    from .paths import HarnessPaths
+
+    paths = HarnessPaths(project_root=project_root)
+    if not lifecycle_ledger_path(paths).exists():
+        return
+    state = compute_atom_state(paths)
+    # Statements that exist only in the ledger get one node, named after the revision that
+    # introduced them, so later revisions of them (A -> B -> C) chain through it.
+    for entry in state.atoms.values():
+        if not entry.atom_ids and entry.introduced_by:
+            builder.add_node(
+                entry.node_ids()[0],
+                entry.kind,
+                entry.text,
+                source_path="data/atoms/lifecycle.jsonl",
+                metadata={"content_key": entry.content_key, "revision_event": entry.introduced_by},
+            )
+    for event_id, event in state.events.items():  # ledger order
+        if state.event_status.get(event_id) != "approved" or event.kind != "revise" or not event.new_key:
+            continue
+        old = state.atoms.get(event.target_key)
+        new = state.atoms.get(event.new_key)
+        if old is None or new is None:
+            continue
+        for new_node in new.node_ids():
+            for old_node in old.node_ids():
+                if builder.has_node(old_node) and old_node != new_node:
+                    # Ledger approval outranks an inferred relation recorded on the atom row.
+                    builder.add_edge(
+                        new_node,
+                        old_node,
+                        "supersedes",
+                        metadata={"basis": "evidence", "event_id": event_id, "evidence_refs": list(event.evidence_refs)},
+                        override=True,
+                    )
+
+
+def _add_derived_from(builder: _TopicMapBuilder) -> None:
+    """wiki_page --derived_from--> claim when an applied patch traces back to a promoted claim."""
+
+    claims_by_promotion: dict[str, list[str]] = {}
+    targets_by_promotion: dict[str, list[str]] = {}
+    for edge in builder.raw_edges():
+        if edge.type == "promoted_as":
+            claims_by_promotion.setdefault(edge.target, []).append(edge.source)
+        elif edge.type == "applied_from":
+            applied = builder.node(edge.target)
+            target = str(applied.metadata.get("target", "")) if applied else ""
+            if target:
+                targets_by_promotion.setdefault(edge.source, []).append(target)
+    for promotion_node, targets in targets_by_promotion.items():
+        for target in targets:
+            page_node = f"wiki_page:{target}"
+            builder.add_node(page_node, "wiki_page", Path(target).stem, source_path=target)
+            for claim_node in claims_by_promotion.get(promotion_node, []):
+                builder.add_edge(page_node, claim_node, "derived_from", metadata={"via": promotion_node})
+
+
+def _apply_lifecycle_status(builder: _TopicMapBuilder, project_root: Path) -> None:
+    """Mark atom nodes with their ledger status and edges touching inactive atoms as historical."""
+
+    from .atom_lifecycle import INACTIVE_ATOM_STATUSES, compute_atom_state, lifecycle_ledger_path
+    from .paths import HarnessPaths
+
+    paths = HarnessPaths(project_root=project_root)
+    if not lifecycle_ledger_path(paths).exists():
+        return
+    state = compute_atom_state(paths)
+    inactive: set[str] = set()
+    for entry in state.atoms.values():
+        for node_id in entry.ref_ids():
+            builder.update_node_metadata(
+                node_id, lifecycle_status=entry.status, content_key=entry.content_key, revision=entry.revision
+            )
+            if entry.status in INACTIVE_ATOM_STATUSES:
+                inactive.add(node_id)
+    for edge in builder.raw_edges():
+        if edge.source in inactive or edge.target in inactive:
+            builder.replace_edge(edge, status="historical")
 
 
 def _resolve_wikilink_target(target: str, stem_index: dict[str, str]) -> str | None:

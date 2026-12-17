@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 import json
@@ -12,6 +13,7 @@ from .paths import HarnessPaths
 from .retrieval_graph import (
     find_topic_map_edge as _find_topic_map_edge,
     find_topic_map_node as _find_topic_map_node,
+    GraphFilter,
     search_topic_map as _search_topic_map,
 )
 from .retrieval_ids import decode_hit_id, encode_hit_id
@@ -57,6 +59,7 @@ def search_knowledge(
     include_history: bool = False,
     as_of: str | None = None,
     backend: str = DEFAULT_BACKEND,
+    graph_filter: GraphFilter | None = None,
 ) -> list[RetrievalHit]:
     """Search durable wiki, packet artifacts, summaries, topic map, and optionally raw messages.
 
@@ -86,8 +89,16 @@ def search_knowledge(
 
     hits: list[RetrievalHit] = []
     if normalized_mode == "graph":
-        hits.extend(_search_topic_map(terms, project_root, graph_depth=graph_depth))
-        hits = _drop_inactive_atom_hits(hits, project_root, include_history=include_history, as_of=as_of)
+        graph_filter = replace(
+            graph_filter or GraphFilter(),
+            include_history=include_history or (graph_filter.include_history if graph_filter else False),
+            as_of=as_of or (graph_filter.as_of if graph_filter else None),
+        )
+        hits.extend(_search_topic_map(terms, project_root, graph_depth=graph_depth, graph_filter=graph_filter))
+        # Same settings as traversal, whether they came as arguments or inside graph_filter.
+        hits = _drop_inactive_atom_hits(
+            hits, project_root, include_history=graph_filter.include_history, as_of=graph_filter.as_of
+        )
         return rank_hits(hits)[: max(0, limit)]
     if normalized_mode == "recovery":
         hits.extend(_search_recovery_briefs(terms, project_root))
@@ -98,7 +109,13 @@ def search_knowledge(
     hits.extend(_search_packets(terms, project_root))
     atom_hits = search_atoms(terms, project_root)
     hits.extend(atom_hits)
-    hits.extend(_without_atom_duplicates(_search_topic_map(terms, project_root), atom_hits))
+    hits.extend(
+        _without_atom_duplicates(
+            _search_topic_map(
+                terms, project_root, graph_filter=GraphFilter(include_history=include_history, as_of=as_of)
+            ), atom_hits
+        )
+    )
     hits.extend(_search_promotions(terms, project_root, include_history=include_history))
     hits.extend(_search_wiki_patches(terms, project_root))
     if include_raw:

@@ -186,7 +186,7 @@ def test_export_topic_map_writes_json_and_markdown(tmp_path: Path) -> None:
     assert json_path == project_root / "data" / "index" / "topic_map.json"
     assert markdown_path == project_root / "data" / "index" / "topic_map.md"
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "topic_map_v1"
+    assert payload["schema_version"] == "topic_map_v2"
     assert payload["nodes"]
     assert "# Topic Map" in markdown_path.read_text(encoding="utf-8")
     assert "nodes=" in render_topic_map_markdown(topic_map)

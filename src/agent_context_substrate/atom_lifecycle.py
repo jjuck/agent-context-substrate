@@ -321,6 +321,15 @@ def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[
     return refs
 
 
+def approved_event_ids(paths: HarnessPaths, *, as_of: str | None = None) -> set[str]:
+    """Revision events approved (and applied) by ``as_of``."""
+
+    if not lifecycle_ledger_path(paths).exists():
+        return set()
+    state = compute_atom_state(paths, as_of=as_of)
+    return {event_id for event_id, status in state.event_status.items() if status == "approved"}
+
+
 def materialize_atom_state(paths: HarnessPaths) -> tuple[Path, AtomLifecycleState]:
     state = compute_atom_state(paths)
     path = lifecycle_state_path(paths)
