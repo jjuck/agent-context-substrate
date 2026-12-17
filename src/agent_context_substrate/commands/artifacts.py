@@ -7,6 +7,7 @@ from typing import Any
 
 from ..paths import HarnessPaths
 from ..raw_extract import export_session_bundle
+from ..search_index import refresh_search_index
 from ..semantic_lint import render_semantic_lint_report
 from ..topic_map import build_topic_map, export_topic_map
 
@@ -105,6 +106,7 @@ def handle_extract_atoms_command(*, args: Any, paths: HarnessPaths, export_atoms
     atom_paths = export_atoms(packet_id=args.packet_id, paths=paths)
     for atom_path in atom_paths:
         print(atom_path)
+    print(f"search_index={refresh_search_index(paths.project_root, create=False).status}")
     return 0
 
 
