@@ -724,9 +724,19 @@ class ClaudeCliSummarizerBackend(CodexCliSummarizerBackend):
         )
         return runtime.run_structured(
             prompt=_codex_summary_prompt(kind=kind, request_json=request_json),
-            schema=schema,
+            schema=_with_metadata_mode(schema, self.name),
             error_label="claude-cli summarizer",
         )
+
+
+def _with_metadata_mode(schema: dict[str, object], mode: str) -> dict[str, object]:
+    """Copy of a summary schema whose ``metadata.mode`` names ``mode`` instead of ``codex-cli``."""
+
+    copied = json.loads(json.dumps(schema))
+    metadata = copied.get("properties", {}).get("metadata", {})
+    if isinstance(metadata, dict) and isinstance(metadata.get("properties"), dict):
+        metadata["properties"]["mode"] = {"type": "string", "enum": [mode]}
+    return copied
 
 
 class HeuristicSummarizerBackend:

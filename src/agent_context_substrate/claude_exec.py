@@ -155,8 +155,13 @@ class ClaudeExecRuntime:
         raise RuntimeError("claude worker unavailable: claude command was not found")
 
 
+# Set inside a Claude Code session and inherited by hooks; Claude Code refuses to start
+# ("cannot be launched inside another Claude Code session") while they are present.
+_CLAUDE_SESSION_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+
+
 def claude_exec_environment() -> dict[str, str]:
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if key not in _CLAUDE_SESSION_MARKERS}
     env[CLAUDE_WORKER_ENV] = "1"
     env["AGENT_CONTEXT_SUBSTRATE_CODEX_SUMMARY"] = "1"
     return env

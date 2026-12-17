@@ -272,3 +272,36 @@ def test_stop_hook_forwards_claude_llm_settings_to_finalize() -> None:
     _append_claude_llm_args(command, {"llm_cli": "claude", "claude_cli_command": "C:/bin/claude.exe", "claude_model": ""})
 
     assert command == ["--llm-cli", "claude", "--claude-cli-command", "C:/bin/claude.exe"]
+
+
+def test_worker_env_drops_inherited_claude_session_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_context_substrate.claude_exec import claude_exec_environment
+
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+
+    env = claude_exec_environment()
+
+    assert "CLAUDECODE" not in env and "CLAUDE_CODE_ENTRYPOINT" not in env
+    assert env["AGENT_CONTEXT_SUBSTRATE_CLAUDE_WORKER"] == "1"
+
+
+def test_claude_summary_schema_names_claude_cli_as_the_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = build_micro_evidence_bundle(raw_bundle=_raw_bundle(), micro_id="micro-schema")
+    schemas: list[dict] = []
+
+    def fake_run(command, **kwargs):
+        schemas.append(json.loads(command[command.index("--json-schema") + 1]))
+        return _result({"type": "result", "is_error": False, "structured_output": _micro_payload(evidence)})
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    backend = get_summarizer_backend(
+        "claude-cli", routing_hints={"claude_cli_command": str(_fake_cli(tmp_path)), "codex_project_root": str(tmp_path)}
+    )
+
+    summary = backend.summarize_micro(evidence, schema_version="micro_summary_v2")
+
+    assert schemas[0]["properties"]["metadata"]["properties"]["mode"]["enum"] == ["claude-cli"]
+    assert summary.metadata.mode == "claude-cli"
+    codex_schema = summarizer_backends._micro_summary_json_schema()
+    assert codex_schema["properties"]["metadata"]["properties"]["mode"]["enum"] == ["codex-cli"]
