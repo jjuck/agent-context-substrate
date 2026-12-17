@@ -11,7 +11,15 @@ Claude Code 어댑터는 Codex와 같은 흐름으로 동작합니다. **Stop ho
 3. worker는 `claude-finalize`를 실행합니다. `~/.claude/projects/<인코딩된 cwd>/<session_id>.jsonl`을 `SessionBundle`로 변환하고(user/assistant 텍스트, tool 호출, tool 결과만 남기고 thinking·meta·sidechain은 버림), 공통 finalize 파이프라인(raw export, context packet, v2 요약, judge 기반 wiki 쓰기, lint, recovery brief)을 돌립니다.
 4. 같은 세션의 새 Stop은 대기 중인 이전 job을 대체합니다. worker는 finalize 전후로 fingerprint와 config digest를 다시 확인하고, 일시 오류는 재시도하며, 재시도를 다 쓴 job은 dead-letter로 옮깁니다. Claude와 Codex worker는 `codex_finalize.lock`을 공유하므로 wiki는 한 번에 한 어댑터만 씁니다.
 
-요약은 설정된 LLM backend를 씁니다. `summary_mode=auto`면 `codex_cli_command`에 지정된 Codex CLI를 쓰고, 실패하면 heuristic으로 대체합니다.
+요약과 wiki 쓰기 판정은 설정된 LLM backend를 씁니다. `summary_mode=auto`, `wiki_write_judge_mode=auto`이면 Claude Code 세션은 **Claude Code 자체**로 처리합니다(`llm_cli=claude`, `setup-claude` 기본값).
+
+1. `claude -p`: `claude_cli_command`, 없으면 `ACS_CLAUDE_CLI`, `PATH`의 `claude`, `~/.local/bin/claude` 순으로 찾습니다. 모델은 `claude_model`(기본 `sonnet`)입니다.
+2. 실패하거나 없으면 Codex CLI(`codex_cli_command`)를 씁니다.
+3. 그것도 안 되면 heuristic 요약을 쓰고, wiki 판정은 검토 필요로 남깁니다.
+
+Claude worker는 tool·MCP 서버 없이, hook을 끈 채(`disableAllHooks`), 세션을 저장하지 않고 실행됩니다. 프롬프트는 stdin으로 넘깁니다. 플러그인 Stop hook은 `AGENT_CONTEXT_SUBSTRATE_CLAUDE_WORKER=1`인 실행을 무시하므로 worker 실행이 다시 finalize 큐에 들어가지 않습니다.
+
+CLI는 로그인(`claude auth login`)되어 있거나 `ANTHROPIC_API_KEY`가 있어야 합니다. Claude 데스크톱 앱 안에 들어 있는 CLI는 따로 로그인되어 있지 않습니다. Codex를 먼저 쓰려면 `llm_cli`를 `codex`로 두고, 한쪽만 쓰려면 `summary_mode=claude-cli` 또는 `wiki_write_judge_mode=claude-cli`를 지정하세요.
 
 ## 1. 어댑터 설정 만들기
 
@@ -117,3 +125,6 @@ Claude 전용 키입니다. 나머지(`summary_*`, `wiki_*`, `worker_*`, `llm_*`
 | `python_executable` | worker와 `claude-finalize`를 실행할 Python |
 | `trigger_strategy` | `hook-enqueue`(기본) 또는 `hook-primary`(hook 안에서 바로 finalize) |
 | `claude_hook_event_log_path` | 이벤트 로그 경로 덮어쓰기(선택) |
+| `llm_cli` | `claude`(기본): auto 요약과 auto wiki 판정이 Claude Code를 먼저, 다음 Codex를 시도. `codex`: Codex만 사용 |
+| `claude_cli_command` | Claude Code 실행 파일. `setup-claude`가 찾으면 기록합니다(`--claude-cli-command`로 지정) |
+| `claude_model` | Claude Code backend 모델(기본 `sonnet`) |

@@ -117,6 +117,7 @@ def _add_claude_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_claude.add_argument("--wiki-root", default=None, help="LLM Wiki root override")
     setup_claude.add_argument("--python-executable", default=None, help="Python used by the hook and worker")
+    setup_claude.add_argument("--claude-cli-command", default=None, help="Claude Code executable for summaries")
     setup_claude.add_argument("--yes", action="store_true", help="Write the config instead of printing a dry run")
     _add_project_root_argument(setup_claude)
 
@@ -153,13 +154,23 @@ def _add_claude_parsers(subparsers: argparse._SubParsersAction) -> None:
     claude_finalize.add_argument("--goal", help="Optional unit goal override")
     claude_finalize.add_argument("--related-page", action="append", dest="related_pages", default=[])
     claude_finalize.add_argument("--max-tool-output-chars", type=int, default=12_000)
-    claude_finalize.add_argument("--summary-mode", choices=["heuristic", "custom-command", "codex-cli", "auto"])
+    claude_finalize.add_argument(
+        "--summary-mode", choices=["heuristic", "custom-command", "codex-cli", "claude-cli", "auto"]
+    )
     claude_finalize.add_argument("--summarizer-command")
     claude_finalize.add_argument("--summary-cache", choices=["on", "off"], default="off")
     claude_finalize.add_argument("--summary-model")
     claude_finalize.add_argument("--summary-budget")
     claude_finalize.add_argument("--codex-cli-command", help="Codex executable used as the summary LLM backend")
     claude_finalize.add_argument("--codex-timeout-seconds", type=int, default=None)
+    claude_finalize.add_argument("--claude-cli-command", help="Claude Code executable used as the LLM backend")
+    claude_finalize.add_argument("--claude-model", help="Model for the Claude Code backend (default: sonnet)")
+    claude_finalize.add_argument(
+        "--llm-cli",
+        choices=["claude", "codex"],
+        default="claude",
+        help="CLI that auto summaries and the auto wiki judge try first (claude falls back to codex)",
+    )
     claude_finalize.add_argument("--llm-redact", choices=["on", "off"], default="on")
     claude_finalize.add_argument("--llm-max-input-chars", type=int, default=12_000)
     claude_finalize.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
@@ -182,7 +193,7 @@ def _add_wiki_auto_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--wiki-write-judge-mode",
-        choices=["off", "hybrid", "auto", "codex-cli"],
+        choices=["off", "hybrid", "auto", "codex-cli", "claude-cli"],
         default="off",
         help="LLM judge mode for deciding whether generated knowledge should be written into the LLM Wiki.",
     )

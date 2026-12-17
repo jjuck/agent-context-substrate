@@ -60,6 +60,9 @@ def run_claude_session_finalize_pipeline(
     summary_cache: bool = False,
     codex_cli_command: Path | str | None = None,
     codex_timeout_seconds: int | None = None,
+    claude_cli_command: Path | str | None = None,
+    claude_model: str | None = None,
+    llm_cli: str = "claude",
     llm_safety: LLMInputSafetyOptions | None = None,
     wiki_auto_mode: str = "off",
     wiki_write_judge_mode: str = "off",
@@ -124,4 +127,10 @@ def run_claude_session_finalize_pipeline(
             config_digest=expected_config_digest,
             session_loader=load_session,
             macro_context=f"Recover Claude Code session {session_id} without replaying the full raw transcript.",
+            # auto summaries and the auto wiki judge try Claude Code first, then the Codex CLI.
+            llm_hints={
+                "llm_cli": llm_cli,
+                "claude_cli_command": str(claude_cli_command) if claude_cli_command else None,
+                "claude_model": claude_model,
+            },
         )

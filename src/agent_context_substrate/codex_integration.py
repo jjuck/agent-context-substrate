@@ -287,6 +287,7 @@ def _run_codex_thread_finalize_pipeline_unlocked(
     wiki_write_judge_router: AgentLLMRouter | None,
     freshness_guard: Callable[[], None] | None,
     source_fingerprint: dict[str, int | str],
+    llm_hints: dict[str, object] | None = None,
     config_digest: str | None,
     session_loader: Callable[[Path], tuple[SessionBundle, Path]] | None = None,
     macro_context: str | None = None,
@@ -337,6 +338,7 @@ def _run_codex_thread_finalize_pipeline_unlocked(
                         codex_cli_command=codex_cli_command,
                         codex_project_root=paths.project_root,
                         codex_timeout_seconds=codex_timeout_seconds,
+                        llm_hints=llm_hints,
                     ),
                     summary_cache=summary_cache,
                     llm_safety=llm_safety,
@@ -363,6 +365,7 @@ def _run_codex_thread_finalize_pipeline_unlocked(
                     codex_timeout_seconds=codex_timeout_seconds,
                     llm_safety=llm_safety,
                     freshness_guard=freshness_guard,
+                    llm_hints=llm_hints,
                 )
             if freshness_guard is not None:
                 freshness_guard()
@@ -466,6 +469,7 @@ def _run_codex_wiki_auto_steps(
     codex_timeout_seconds: int | None,
     llm_safety: LLMInputSafetyOptions | None,
     freshness_guard: Callable[[], None] | None = None,
+    llm_hints: dict[str, object] | None = None,
 ) -> CodexWikiAutoResult:
     export_atoms(packet_id=packet_id, paths=paths)
     promotion_json_path, _promotion_markdown_path = export_promotion_candidates(packet_id=packet_id, paths=paths)
@@ -490,6 +494,7 @@ def _run_codex_wiki_auto_steps(
             codex_cli_command=codex_cli_command,
             codex_project_root=paths.project_root,
             codex_timeout_seconds=codex_timeout_seconds,
+            llm_hints=llm_hints,
         ),
         min_score=wiki_auto_min_score,
         llm_safety=llm_safety or LLMInputSafetyOptions(),
@@ -577,8 +582,11 @@ def _build_codex_wiki_judge_routing_hints(
     codex_cli_command: Path | str | None,
     codex_project_root: Path,
     codex_timeout_seconds: int | None,
+    llm_hints: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    # llm_hints: claude_cli_command / claude_model / llm_cli from the Claude adapter.
     hints: dict[str, object] = {"codex_project_root": str(codex_project_root)}
+    hints.update({key: value for key, value in (llm_hints or {}).items() if value not in (None, "")})
     if summary_model:
         hints["model"] = summary_model
     if summary_budget:
@@ -695,8 +703,11 @@ def _build_codex_summary_routing_hints(
     codex_cli_command: Path | str | None,
     codex_project_root: Path,
     codex_timeout_seconds: int | None,
+    llm_hints: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    # llm_hints: claude_cli_command / claude_model / llm_cli from the Claude adapter.
     hints: dict[str, object] = {"codex_project_root": str(codex_project_root)}
+    hints.update({key: value for key, value in (llm_hints or {}).items() if value not in (None, "")})
     if summary_model:
         hints["model"] = summary_model
     if summary_budget:

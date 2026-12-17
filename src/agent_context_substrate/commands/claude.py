@@ -21,6 +21,7 @@ from ..codex_source import resolve_codex_home
 from ..codex_wiki_root import DEFAULT_CODEX_WIKI_ROOT_TEMPLATE
 from ..codex_worker import CODEX_FINALIZE_LOCK_BUSY_EXIT_CODE, CODEX_FINALIZE_LOCK_BUSY_MARKER
 from ..process_lock import LockTimeoutError
+from ..claude_exec import resolve_claude_command
 from .codex import _codex_job_view, _llm_safety_from_args
 
 
@@ -50,6 +51,9 @@ _SHARED_POLICY_KEYS = (
     "summarizer_command",
     "codex_cli_command",
     "codex_timeout_seconds",
+    "claude_cli_command",
+    "claude_model",
+    "llm_cli",
     "llm_redact",
     "llm_max_input_chars",
     "llm_allow_code_snippets",
@@ -93,6 +97,9 @@ def handle_claude_finalize_command(*, args: Any) -> int:
             summary_cache=args.summary_cache == "on",
             codex_cli_command=args.codex_cli_command,
             codex_timeout_seconds=args.codex_timeout_seconds,
+            claude_cli_command=args.claude_cli_command,
+            claude_model=args.claude_model,
+            llm_cli=args.llm_cli,
             llm_safety=_llm_safety_from_args(args),
             wiki_auto_mode=args.wiki_auto_mode,
             wiki_write_judge_mode=args.wiki_write_judge_mode,
@@ -225,6 +232,11 @@ def handle_setup_claude_command(*, args: Any) -> int:
     config.setdefault("wiki_root_source", "default-template")
     config.setdefault("workspace_scope", "all")
     config.setdefault("summary_mode", "auto")
+    # Claude Code sessions summarize with Claude Code first; Codex stays the fallback.
+    config.setdefault("llm_cli", "claude")
+    claude_cli = resolve_claude_command(getattr(args, "claude_cli_command", None))
+    if claude_cli:
+        config["claude_cli_command"] = claude_cli
     config.setdefault("python_path_entries", [str(project_root / "src")])
     if args.wiki_root:
         config["wiki_root"] = args.wiki_root
@@ -247,6 +259,8 @@ def handle_setup_claude_command(*, args: Any) -> int:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print("written=true")
+    if not claude_cli:
+        print("warning=claude CLI not found; summaries fall back to the Codex CLI or heuristics (pass --claude-cli-command)")
     print("next_step=install the plugin from the local marketplace (docs/CLAUDE_CODE_SETUP.md)")
     return 0
 
