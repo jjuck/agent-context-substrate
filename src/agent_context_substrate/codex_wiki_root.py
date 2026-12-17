@@ -57,6 +57,10 @@ def _resolve_wiki_root_value(
     if expanded is None:
         return CodexWikiRootResolution(path=None, source=source, raw_value=value)
     expanded = _expand_home(expanded, env=env)
+    if os.name != "nt" and _PERCENT_ENV_PATTERN.search(value):
+        # A Windows-style template (%USERPROFILE%\Documents\...) on POSIX: its backslashes
+        # are separators, not part of a file name.
+        expanded = expanded.replace("\\", "/")
     return CodexWikiRootResolution(
         path=Path(expanded).expanduser().resolve(strict=False),
         source=source,
