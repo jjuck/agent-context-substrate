@@ -10,6 +10,7 @@ Claude Code 어댑터는 Codex와 같은 흐름으로 동작합니다. **Stop ho
 2. `hooks/claude_stop_finalize.py`는 `stop_hook_active`가 true면 아무것도 하지 않습니다. 그 외에는 transcript fingerprint(경로, mtime, 크기)를 `<PROJECT_ROOT>/data/index/claude_jobs.sqlite3`에 기록하고, 숨김 `claude-worker`를 띄운 뒤 `{"continue": true, "suppressOutput": true}`를 출력합니다. 턴을 절대 막지 않으며, 오류는 `systemMessage` 경고로만 보입니다.
 3. worker는 `claude-finalize`를 실행합니다. `~/.claude/projects/<인코딩된 cwd>/<session_id>.jsonl`을 `SessionBundle`로 변환하고(user/assistant 텍스트, tool 호출, tool 결과만 남기고 thinking·meta·sidechain은 버림), 공통 finalize 파이프라인(raw export, context packet, v2 요약, judge 기반 wiki 쓰기, lint, recovery brief)을 돌립니다.
 4. 같은 세션의 새 Stop은 대기 중인 이전 job을 대체합니다. worker는 finalize 전후로 fingerprint와 config digest를 다시 확인하고, 일시 오류는 재시도하며, 재시도를 다 쓴 job은 dead-letter로 옮깁니다. Claude와 Codex worker는 `codex_finalize.lock`을 공유하므로 wiki는 한 번에 한 어댑터만 씁니다.
+5. 새 세션이 시작되면(`startup` 또는 `/clear`) `hooks/claude_session_start.py`가 최근 14일 안에 finalize된 복구 브리프 중 가장 새것을 찾습니다. 대상은 작업 폴더가 새 세션의 `cwd`이거나 그 안쪽 폴더인 Claude Code·Codex 세션입니다. 찾은 브리프는 `additionalContext`로 붙입니다. 순서는 다음 할 일, 열린 질문, 진행 상황, 결정, 위험, 핵심 파일이고, 4,000자(약 1,000 토큰) 안으로 자릅니다. 본문에는 지시가 아니라 지난 세션의 메모라고 표시합니다. 맞는 브리프가 없으면 아무것도 붙이지 않고, 세션을 막거나 경고를 띄우지도 않습니다. `ACS_SESSION_START=0` 또는 `"session_start_enabled": false`로 끌 수 있고, `agent-context-substrate session-context --cwd PATH`로 미리 볼 수 있습니다.
 
 요약과 wiki 쓰기 판정은 설정된 LLM backend를 씁니다. `summary_mode=auto`, `wiki_write_judge_mode=auto`이면 Claude Code 세션은 **Claude Code 자체**로 처리합니다(`llm_cli=claude`, `setup-claude` 기본값).
 
@@ -49,6 +50,7 @@ Codex ACS 설정이 있으면 `setup-claude`가 요약·wiki·worker·workspace 
     .claude-plugin/plugin.json
     hooks/hooks.json
     hooks/claude_stop_finalize.py
+    hooks/claude_session_start.py
     skills/agent-context-substrate/SKILL.md
 ```
 
@@ -128,3 +130,7 @@ Claude 전용 키입니다. 나머지(`summary_*`, `wiki_*`, `worker_*`, `llm_*`
 | `llm_cli` | `claude`(기본): auto 요약과 auto wiki 판정이 Claude Code를 먼저, 다음 Codex를 시도. `codex`: Codex만 사용 |
 | `claude_cli_command` | Claude Code 실행 파일. `setup-claude`가 찾으면 기록합니다(`--claude-cli-command`로 지정) |
 | `claude_model` | Claude Code backend 모델(기본 `sonnet`) |
+| `session_start_enabled` | `false`면 SessionStart 복구 컨텍스트를 끕니다(기본 `true`, `ACS_SESSION_START=0`으로도 끔) |
+| `session_start_sources` | 컨텍스트를 붙일 SessionStart 종류(기본 `["startup", "clear"]`, `resume`·`compact`를 추가할 수 있음) |
+| `session_start_max_chars` | 붙이는 브리프의 글자 수 한도(기본 `4000`) |
+| `session_start_max_age_days` | 이보다 오래전에 finalize된 브리프는 무시(기본 `14`) |

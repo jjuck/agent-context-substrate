@@ -50,6 +50,15 @@ agent-context-substrate rebuild-recovery-briefs --project-root '<PROJECT_ROOT>' 
 
 ledger에서 완료된 세션의 packet과 summary로 `data/exports/recovery/<session_id>.json`을 다시 만들고, 전후 `missing_next_step` 수를 보고합니다. packet 파일이 없는 오래된 ledger 항목은 `skipped_missing_packet`으로 건너뜁니다. `--session-id`로 대상을 좁힐 수 있습니다.
 
+Claude Code 새 세션에 SessionStart hook이 붙일 복구 브리프를 미리 보려면:
+
+```bash
+agent-context-substrate session-context --project-root '<PROJECT_ROOT>' --cwd '<WORKSPACE>'          # 붙일 텍스트
+agent-context-substrate session-context --project-root '<PROJECT_ROOT>' --cwd '<WORKSPACE>' --json   # 고른 세션과 글자 수
+```
+
+hook 판단은 `claude_hook_events.jsonl`에 `hook_event_name=SessionStart`로 남습니다(`session_context` 또는 `skipped`와 이유).
+
 Hermes에서는 `/harness`의 경로와 import 오류를 확인합니다. 설치 진단:
 
 ```bash

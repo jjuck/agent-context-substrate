@@ -188,6 +188,33 @@ def run_claude_stop_finalize_hook(
     return _ok()
 
 
+def run_claude_session_start_hook(
+    *,
+    payload: dict[str, Any],
+    config_path: Path | str,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """SessionStart: add the newest same-workspace recovery brief as additionalContext."""
+
+    from .session_start import build_session_start_output
+
+    config = load_claude_runtime_config(Path(config_path).expanduser())
+    if not config:
+        return {}
+    try:
+        output, detail = build_session_start_output(payload=payload, config=config, env=env)
+    except Exception as exc:  # never break session start
+        append_claude_hook_event(config, payload=payload, status="failed", detail=f"session start context failed: {exc}")
+        return {}
+    append_claude_hook_event(
+        config,
+        payload=payload,
+        status="session_context" if output else "skipped",
+        detail=detail,
+    )
+    return output
+
+
 def enqueue_claude_stop_job(
     *,
     config: dict[str, Any],
