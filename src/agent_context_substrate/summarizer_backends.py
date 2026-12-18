@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .codex_cli import resolve_codex_command
+from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
 from .codex_exec import CodexExecRuntime
 from .llm_runtime import (
     AgentLLMRouter,
@@ -618,14 +619,15 @@ class AutoSummarizerBackend:
         *,
         schema_version: str,
     ) -> MicroSummaryV2:
-        if not _codex_cli_available(self.codex_command):
+        backend = self._llm_backend()
+        if backend is None:
             fallback = self.fallback_backend.summarize_micro(evidence, schema_version=schema_version)
             return _with_fallback_metadata(
                 fallback,
                 fallback_from=self.name,
-                fallback_reason="codex_cli_unavailable",
+                fallback_reason=self._unavailable_reason(),
             )
-        return self._codex_backend().summarize_micro(evidence, schema_version=schema_version)
+        return backend.summarize_micro(evidence, schema_version=schema_version)
 
     def summarize_unit(
         self,
@@ -638,7 +640,8 @@ class AutoSummarizerBackend:
         schema_version: str,
         related_pages: list[str] | None = None,
     ) -> UnitSummaryV2:
-        if not _codex_cli_available(self.codex_command):
+        backend = self._llm_backend()
+        if backend is None:
             fallback = self.fallback_backend.summarize_unit(
                 unit_id=unit_id,
                 session_id=session_id,
@@ -651,9 +654,9 @@ class AutoSummarizerBackend:
             return _with_fallback_metadata(
                 fallback,
                 fallback_from=self.name,
-                fallback_reason="codex_cli_unavailable",
+                fallback_reason=self._unavailable_reason(),
             )
-        return self._codex_backend().summarize_unit(
+        return backend.summarize_unit(
             unit_id=unit_id,
             session_id=session_id,
             title=title,
@@ -663,15 +666,77 @@ class AutoSummarizerBackend:
             related_pages=list(related_pages or []),
         )
 
-    def _codex_backend(self) -> CodexCliSummarizerBackend:
+    def _llm_backend(self) -> SummarizerBackend | None:
+        """The available CLI backends in preference order, each falling back to the next."""
+
+        backend: SummarizerBackend | None = None
+        for cli in reversed(llm_cli_order(self.routing_hints)):
+            if cli == "codex" and _codex_cli_available(self.codex_command):
+                backend = self._codex_backend(fallback=backend or self.fallback_backend)
+            elif cli == "claude" and resolve_claude_command(_claude_cli_command_hint(self.routing_hints)):
+                backend = ClaudeCliSummarizerBackend(
+                    claude_command=_claude_cli_command_hint(self.routing_hints),
+                    project_root=self.project_root,
+                    timeout_seconds=self.timeout_seconds,
+                    fallback_backend=backend or self.fallback_backend,
+                    routing_hints=self.routing_hints,
+                    llm_safety=self.llm_safety,
+                )
+        return backend
+
+    def _unavailable_reason(self) -> str:
+        return "codex_cli_unavailable" if llm_cli_order(self.routing_hints) == ["codex"] else "llm_cli_unavailable"
+
+    def _codex_backend(self, *, fallback: SummarizerBackend | None = None) -> CodexCliSummarizerBackend:
         return CodexCliSummarizerBackend(
             codex_command=self.codex_command,
             project_root=self.project_root,
             timeout_seconds=self.timeout_seconds,
-            fallback_backend=self.fallback_backend,
+            fallback_backend=fallback or self.fallback_backend,
             routing_hints=self.routing_hints,
             llm_safety=self.llm_safety,
         )
+
+
+class ClaudeCliSummarizerBackend(CodexCliSummarizerBackend):
+    """Same request, schemas and lint as the Codex backend, run through ``claude -p``."""
+
+    name = "claude-cli"
+
+    def __init__(self, *, claude_command: str | None = None, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.claude_command = claude_command
+
+    def _run_codex_exec(
+        self,
+        *,
+        kind: str,
+        request: dict[str, object],
+        schema: dict[str, object],
+    ) -> dict[str, object]:
+        prepared_request = _prepare_llm_request(request, safety=self.llm_safety)
+        request_json = json.dumps(prepared_request, ensure_ascii=False, sort_keys=True)
+        runtime = ClaudeExecRuntime(
+            claude_command=self.claude_command,
+            project_root=self.project_root,
+            timeout_seconds=self.timeout_seconds,
+            model=_claude_model_hint(self.routing_hints),
+        )
+        return runtime.run_structured(
+            prompt=_codex_summary_prompt(kind=kind, request_json=request_json),
+            schema=_with_metadata_mode(schema, self.name),
+            error_label="claude-cli summarizer",
+        )
+
+
+def _with_metadata_mode(schema: dict[str, object], mode: str) -> dict[str, object]:
+    """Copy of a summary schema whose ``metadata.mode`` names ``mode`` instead of ``codex-cli``."""
+
+    copied = json.loads(json.dumps(schema))
+    metadata = copied.get("properties", {}).get("metadata", {})
+    if isinstance(metadata, dict) and isinstance(metadata.get("properties"), dict):
+        metadata["properties"]["mode"] = {"type": "string", "enum": [mode]}
+    return copied
 
 
 class HeuristicSummarizerBackend:
@@ -769,6 +834,26 @@ def _codex_summary_prompt(*, kind: str, request_json: str) -> str:
 
 def _codex_cli_available(command: str | None = None) -> bool:
     return resolve_codex_command(command) is not None
+
+
+LLM_CLI_PREFERENCES = ("codex", "claude")
+
+
+def llm_cli_order(routing_hints: dict[str, object]) -> list[str]:
+    """CLIs to try for ``auto``: ``codex`` (default) = Codex only; ``claude`` = Claude, then Codex."""
+
+    preference = str(routing_hints.get("llm_cli") or "codex").strip().lower()
+    return ["claude", "codex"] if preference == "claude" else ["codex"]
+
+
+def _claude_cli_command_hint(routing_hints: dict[str, object]) -> str | None:
+    text = str(routing_hints.get("claude_cli_command") or "").strip()
+    return text or None
+
+
+def _claude_model_hint(routing_hints: dict[str, object]) -> str | None:
+    text = str(routing_hints.get("claude_model") or "").strip()
+    return text or DEFAULT_CLAUDE_MODEL
 
 
 def _codex_cli_command_hint(routing_hints: dict[str, object]) -> str | None:
@@ -969,6 +1054,15 @@ def get_summarizer_backend(
         hints = dict(routing_hints or {})
         return CodexCliSummarizerBackend(
             codex_command=_codex_cli_command_hint(hints),
+            project_root=Path(str(hints.get("codex_project_root") or Path.cwd())),
+            timeout_seconds=_positive_int_hint(hints, "codex_timeout_seconds", default=90),
+            routing_hints=hints,
+            llm_safety=llm_safety,
+        )
+    if normalized == "claude-cli":
+        hints = dict(routing_hints or {})
+        return ClaudeCliSummarizerBackend(
+            claude_command=_claude_cli_command_hint(hints),
             project_root=Path(str(hints.get("codex_project_root") or Path.cwd())),
             timeout_seconds=_positive_int_hint(hints, "codex_timeout_seconds", default=90),
             routing_hints=hints,

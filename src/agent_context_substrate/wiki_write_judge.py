@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any
 import json
 
+from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
+from .codex_cli import resolve_codex_command
 from .codex_exec import CodexExecRuntime
 from .llm_runtime import (
     AgentLLMRouter,
@@ -20,7 +22,7 @@ from .wiki_patches import WikiPatchProposal
 WIKI_WRITE_JUDGE_SCHEMA_VERSION = "wiki_write_judge_v1"
 WIKI_WRITE_DECISIONS = {"skip", "propose_only", "apply_managed", "apply_flexible", "review_required"}
 WIKI_WRITE_ISSUE_SEVERITIES = {"info", "warning", "error"}
-WIKI_WRITE_JUDGE_MODES = {"off", "hybrid", "auto", "codex-cli"}
+WIKI_WRITE_JUDGE_MODES = {"off", "hybrid", "auto", "codex-cli", "claude-cli"}
 WIKI_AUTO_MODES = {"off", "propose", "apply-managed", "apply-flexible"}
 _JUDGE_DIFF_EXCERPT_CHARS = 150
 _JUDGE_DIFF_TRUNCATION_MARKER = "...<TRUNCATED_DIFF_EXCERPT>"
@@ -174,6 +176,99 @@ class CodexCliWikiWriteJudgeRouter:
         )
 
 
+class ClaudeCliWikiWriteJudgeRouter:
+    def __init__(
+        self,
+        *,
+        claude_command: str | None = None,
+        project_root: Path | str,
+        timeout_seconds: int = 90,
+        routing_hints: dict[str, object] | None = None,
+        llm_safety: LLMInputSafetyOptions | None = None,
+    ) -> None:
+        self.claude_command = claude_command
+        self.project_root = Path(project_root)
+        self.timeout_seconds = timeout_seconds
+        self.routing_hints = dict(routing_hints or {})
+        self.llm_safety = llm_safety or LLMInputSafetyOptions()
+
+    def __call__(self, request: dict[str, object]) -> dict[str, object]:
+        prepared_request = prepare_llm_request(request, safety=self.llm_safety)
+        request_json = json.dumps(prepared_request, ensure_ascii=False, sort_keys=True)
+        runtime = ClaudeExecRuntime(
+            claude_command=self.claude_command,
+            project_root=self.project_root,
+            timeout_seconds=self.timeout_seconds,
+            model=str(self.routing_hints.get("claude_model") or "") or DEFAULT_CLAUDE_MODEL,
+        )
+        return runtime.run_structured(
+            prompt=_wiki_write_prompt(request_json=request_json),
+            schema=_wiki_write_decision_json_schema(),
+            error_label="claude-cli wiki write judge",
+        )
+
+
+class FallbackJudgeRouter:
+    """Try each router in order; the first answer wins, the last error is raised."""
+
+    def __init__(self, routers: list[AgentLLMRouter]) -> None:
+        self.routers = list(routers)
+
+    def __call__(self, request: dict[str, object]) -> dict[str, object]:
+        error: Exception | None = None
+        for router in self.routers:
+            try:
+                return router(request)
+            except Exception as exc:  # noqa: BLE001 - next CLI gets its turn
+                error = exc
+        raise error or RuntimeError("no wiki write judge router available")
+
+
+def build_cli_judge_router(
+    *,
+    mode: str,
+    routing_hints: dict[str, object] | None,
+    llm_safety: LLMInputSafetyOptions | None,
+) -> AgentLLMRouter | None:
+    """Router for ``codex-cli``, ``claude-cli`` or ``auto`` (preference from ``llm_cli``)."""
+
+    hints = dict(routing_hints or {})
+    project_root = Path(str(hints.get("codex_project_root") or Path.cwd()))
+    timeout = _positive_int_hint(hints, "codex_timeout_seconds", default=90)
+    safety = llm_safety or LLMInputSafetyOptions()
+    codex_command = str(hints["codex_cli_command"]) if hints.get("codex_cli_command") else None
+    claude_command = str(hints.get("claude_cli_command") or "") or None
+
+    def codex() -> AgentLLMRouter:
+        return CodexCliWikiWriteJudgeRouter(
+            codex_command=codex_command, project_root=project_root, timeout_seconds=timeout,
+            routing_hints=hints, llm_safety=safety,
+        )
+
+    def claude() -> AgentLLMRouter:
+        return ClaudeCliWikiWriteJudgeRouter(
+            claude_command=claude_command, project_root=project_root, timeout_seconds=timeout,
+            routing_hints=hints, llm_safety=safety,
+        )
+
+    if mode == "codex-cli":
+        return codex()
+    if mode == "claude-cli":
+        return claude()
+    if mode != "auto":
+        return None
+    if str(hints.get("llm_cli") or "codex").strip().lower() != "claude":
+        return codex()  # existing behaviour: auto means the Codex CLI
+    routers: list[AgentLLMRouter] = []
+    if resolve_claude_command(claude_command):
+        routers.append(claude())
+    if resolve_codex_command(codex_command):
+        routers.append(codex())
+    if not routers:
+        return None
+    return routers[0] if len(routers) == 1 else FallbackJudgeRouter(routers)
+
+
 def normalize_wiki_auto_mode(mode: str | None) -> str:
     normalized = (mode or "off").strip().lower()
     if normalized not in WIKI_AUTO_MODES:
@@ -208,15 +303,8 @@ def evaluate_wiki_write_with_judge(
             message="Wiki write judge is disabled; keeping proposal for review.",
             metadata={"judge_mode": "off"},
         )
-    if router is None and normalized_mode in {"auto", "codex-cli"}:
-        hints = dict(routing_hints or {})
-        router = CodexCliWikiWriteJudgeRouter(
-            codex_command=str(hints["codex_cli_command"]) if hints.get("codex_cli_command") else None,
-            project_root=Path(str(hints.get("codex_project_root") or Path.cwd())),
-            timeout_seconds=_positive_int_hint(hints, "codex_timeout_seconds", default=90),
-            routing_hints=hints,
-            llm_safety=llm_safety or LLMInputSafetyOptions(),
-        )
+    if router is None and normalized_mode in {"auto", "codex-cli", "claude-cli"}:
+        router = build_cli_judge_router(mode=normalized_mode, routing_hints=routing_hints, llm_safety=llm_safety)
     if router is None:
         return _review_required_decision(
             code="judge_unavailable",

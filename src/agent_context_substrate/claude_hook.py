@@ -109,6 +109,7 @@ def build_claude_stop_finalize_decision(
     ]
     _append_summary_args(command, config)
     _append_wiki_auto_args(command, config)
+    _append_claude_llm_args(command, config)
     return ClaudeStopFinalizeDecision(
         should_finalize=True,
         command=command,
@@ -281,3 +282,16 @@ def _non_blocking_failure(message: str) -> dict[str, Any]:
         "suppressOutput": True,
         "systemMessage": f"{message}. Run `agent-context-substrate claude-status` to inspect the queue.",
     }
+
+
+def _append_claude_llm_args(command: list[str], config: dict[str, Any]) -> None:
+    """Which CLI runs auto summaries and the auto wiki judge for Claude Code sessions."""
+
+    for config_key, flag in (
+        ("llm_cli", "--llm-cli"),
+        ("claude_cli_command", "--claude-cli-command"),
+        ("claude_model", "--claude-model"),
+    ):
+        value = str(config.get(config_key) or "").strip()
+        if value:
+            command.extend([flag, value])

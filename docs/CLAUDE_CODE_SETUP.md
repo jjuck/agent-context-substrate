@@ -11,7 +11,13 @@ The Claude Code adapter runs the same flow as Codex: **Stop hook → durable que
 3. The worker runs `claude-finalize`, which parses `~/.claude/projects/<encoded cwd>/<session_id>.jsonl` into a `SessionBundle` (user and assistant text, tool calls, tool results; thinking, meta, and sidechain entries are dropped) and runs the shared finalize pipeline: raw export, context packet, v2 summaries, judge-guarded wiki writes, lint, and the recovery brief.
 4. A newer stop supersedes older queued jobs for the same session. The worker re-checks the fingerprint and config digest before and after finalizing, retries transient failures, and dead-letters exhausted jobs. Claude and Codex workers share `codex_finalize.lock`, so only one adapter writes the wiki at a time.
 
-Summaries use the configured LLM backend. With `summary_mode=auto` that is the Codex CLI named by `codex_cli_command`, with a heuristic fallback.
+Summaries and the wiki write judge use the configured LLM backend. With `summary_mode=auto` and `wiki_write_judge_mode=auto`, Claude Code sessions run on **Claude Code itself** (`llm_cli=claude`, the `setup-claude` default):
+
+1. `claude -p` (`claude_cli_command`, or `ACS_CLAUDE_CLI`, `claude` on `PATH`, `~/.local/bin/claude`), model `claude_model` (default `sonnet`)
+2. if that fails or is missing, the Codex CLI (`codex_cli_command`)
+3. otherwise the heuristic summary, or a review-required wiki decision
+
+The Claude worker runs with no tools, no MCP servers, hooks disabled (`disableAllHooks`), and no saved session; the prompt goes through stdin. The plugin's Stop hook also ignores runs marked `AGENT_CONTEXT_SUBSTRATE_CLAUDE_WORKER=1`, so worker runs are never queued for finalization. The CLI must be signed in (`claude auth login`) or have `ANTHROPIC_API_KEY`: the copy bundled inside the Claude desktop app is not signed in on its own. Set `llm_cli` to `codex` to keep the Codex CLI first, or pick one explicitly with `summary_mode=claude-cli` / `wiki_write_judge_mode=claude-cli`.
 
 ## 1. Write the adapter config
 
@@ -117,3 +123,6 @@ These are the Claude-specific keys. The rest (`summary_*`, `wiki_*`, `worker_*`,
 | `python_executable` | Python that runs the worker and `claude-finalize` |
 | `trigger_strategy` | `hook-enqueue` (default) or `hook-primary` (finalize inline) |
 | `claude_hook_event_log_path` | Optional override for the event log |
+| `llm_cli` | `claude` (default): auto summaries and the auto wiki judge try Claude Code, then Codex. `codex`: Codex only |
+| `claude_cli_command` | Claude Code executable; `setup-claude` records it when found (`--claude-cli-command` to set it) |
+| `claude_model` | Model for the Claude Code backend (default `sonnet`) |

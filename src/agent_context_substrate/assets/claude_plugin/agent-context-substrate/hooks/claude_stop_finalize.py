@@ -12,6 +12,9 @@ def main() -> int:
     # Stop re-entered after a blocking hook: do nothing at all.
     if payload.get("stop_hook_active") is True:
         return 0
+    # ACS's own Claude Code summary/judge worker (claude -p): never queue it for finalization.
+    if os.environ.get("AGENT_CONTEXT_SUBSTRATE_CLAUDE_WORKER") == "1":
+        return 0
     config_path = _config_path()
     config = _load_config(config_path)
     try:
