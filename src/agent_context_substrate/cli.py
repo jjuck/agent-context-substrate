@@ -33,6 +33,7 @@ from .commands.retrieval_eval import (
     register_retrieval_eval_command,
 )
 from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
+from .commands.prune_exports import handle_prune_exports_command, register_prune_exports_command
 from .commands.review_queue import handle_review_queue_command, register_review_queue_command
 from .query_expansion import add_expansion_arguments
 from .commands.session_context import handle_session_context_command, register_session_context_command
@@ -229,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_retrieval_eval_command(subparsers)
+    register_prune_exports_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_build_retrieval_eval_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_session_context_command(subparsers, add_project_root_argument=_add_project_root_argument)
@@ -964,6 +966,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval-retrieval":
         return handle_eval_retrieval_command(args=args)
+
+    if args.command == "prune-exports":
+        return handle_prune_exports_command(args=args)
 
     if args.command == "build-retrieval-eval":
         return handle_build_retrieval_eval_command(args=args)

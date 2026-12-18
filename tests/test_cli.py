@@ -558,7 +558,7 @@ def test_cli_lint_promotions_includes_atom_semantic_checks(tmp_path, monkeypatch
     monkeypatch.setenv("WIKI_PATH", str(tmp_path / "wiki"))
     _write(
         project_root / "data" / "atoms" / "claims.jsonl",
-        json.dumps({"atom_id": "claim-1", "text": "No source", "source_refs": []}) + "\n",
+        json.dumps({"atom_id": "claim-1", "text": "This claim has no source", "source_refs": []}) + "\n",
     )
     _write(
         project_root / "data" / "atoms" / "concepts.jsonl",
@@ -711,7 +711,7 @@ def test_cli_lint_wiki_include_atoms_exports_atom_semantic_issues(tmp_path, monk
     _write(wiki_root / "log.md", "# Wiki Log\n")
     _write(
         project_root / "data" / "atoms" / "claims.jsonl",
-        json.dumps({"atom_id": "claim-1", "text": "No source", "source_refs": []}) + "\n",
+        json.dumps({"atom_id": "claim-1", "text": "This claim has no source", "source_refs": []}) + "\n",
     )
     _write(
         project_root / "data" / "atoms" / "concepts.jsonl",
@@ -772,7 +772,7 @@ def test_cli_lint_wiki_semantic_defaults_to_promotions_and_atoms(tmp_path, monke
     )
     _write(
         project_root / "data" / "atoms" / "claims.jsonl",
-        json.dumps({"atom_id": "claim-1", "text": "No source", "source_refs": []}) + "\n",
+        json.dumps({"atom_id": "claim-1", "text": "This claim has no source", "source_refs": []}) + "\n",
     )
 
     exit_code = main([

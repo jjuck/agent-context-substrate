@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import os
 
+from .artifact_archive import artifact_exists
 from .finalize_artifacts import (
     FinalizeArtifactOptions,
     FinalizeArtifactResult,
@@ -425,7 +426,8 @@ def _completed_artifacts_exist(artifact_paths: dict[str, str], session_id: str) 
         *[key for key in optional_summary_keys if key in artifact_paths],
     ]:
         value = artifact_paths.get(key)
-        if not value or not Path(value).exists():
+        # Archived exports still count: otherwise pruning would re-finalize every old session.
+        if not value or not artifact_exists(value):
             return False
 
     recovery_value = artifact_paths.get("recovery_json_path")
