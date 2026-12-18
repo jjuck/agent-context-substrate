@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Mapping
 import json
 import os
 
 from .ledger import SessionLedger
-from .models import ContextPacket
+from .models import ContextPacket, UnitSummaryV2
 from .paths import HarnessPaths
+from .safe_paths import safe_artifact_stem
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,9 @@ class RecoveryBrief:
     provenance: list[str]
     recovery_json_path: Path
     quality_gate: RecoveryQualityReport | None = None
+    risk_notes: list[str] = field(default_factory=list)
+    # "unit_summary_v2" when the structured (LLM or heuristic V2) unit summary fed the brief, else "packet".
+    summary_source: str = "packet"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -68,8 +73,10 @@ class RecoveryBrief:
             "critical_files": list(self.critical_files),
             "open_questions": list(self.open_questions),
             "next_actions": list(self.next_actions),
+            "risk_notes": list(self.risk_notes),
             "related_pages": list(self.related_pages),
             "provenance": list(self.provenance),
+            "summary_source": self.summary_source,
             "quality_gate": self.quality_gate.to_dict() if self.quality_gate else None,
         }
 
@@ -84,6 +91,47 @@ def _format_provenance(pointer) -> str:
 
 def _truncate(values: list[str], max_items: int) -> list[str]:
     return list(values[:max_items])
+
+
+def _merge_unique(*groups: list[str]) -> list[str]:
+    """Concatenate groups in order, dropping blanks and case/whitespace-insensitive duplicates."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for value in group:
+            text = str(value).strip()
+            key = " ".join(text.casefold().split())
+            if not text or key in seen:
+                continue
+            seen.add(key)
+            merged.append(text)
+    return merged
+
+
+def _load_unit_summary_v2(
+    artifact_paths: Mapping[str, str],
+    paths: HarnessPaths,
+    packet_id: str,
+) -> UnitSummaryV2 | None:
+    """Load the structured unit summary written next to the packet, if there is a readable one."""
+    candidates: list[Path] = []
+    recorded = artifact_paths.get("summary_unit_path")
+    if recorded:
+        candidates.append(Path(recorded))
+    try:
+        stem = safe_artifact_stem(packet_id, label="packet id")
+    except ValueError:
+        stem = None
+    if stem:
+        candidates.append(paths.exports_dir / "summaries" / f"{stem}-unit-v2.json")
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                return UnitSummaryV2.from_dict(payload)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
 
 
 def _has_content(value: str) -> bool:
@@ -197,6 +245,7 @@ def build_recovery_brief(
     project_root: Path,
     wiki_root: Path,
     max_items: int = 5,
+    export: bool = True,
 ) -> RecoveryBrief:
     old_value = os.environ.get("WIKI_PATH")
     os.environ["WIKI_PATH"] = str(Path(wiki_root).resolve())
@@ -212,16 +261,39 @@ def build_recovery_brief(
         packet = ContextPacket.from_dict(payload)
 
         unit_summary = packet.unit_summaries[0] if packet.unit_summaries else None
-        decisions = _truncate(list(unit_summary.decisions if unit_summary else []), max_items)
-        progress = _truncate(list(unit_summary.progress if unit_summary else []), max_items)
+        unit_v2 = _load_unit_summary_v2(record.artifact_paths, paths, packet.packet_id)
+        # The packet's unit summary stays first; the structured V2 summary fills what it lacks.
+        decisions = _truncate(
+            _merge_unique(
+                list(unit_summary.decisions if unit_summary else []),
+                [item.text for item in unit_v2.decisions] if unit_v2 else [],
+            ),
+            max_items,
+        )
+        progress = _truncate(
+            _merge_unique(
+                list(unit_summary.progress if unit_summary else []),
+                list(unit_v2.progress) if unit_v2 else [],
+            ),
+            max_items,
+        )
         critical_files = _truncate(list(packet.critical_files), max_items)
-        open_questions = _truncate(list(packet.open_questions), max_items)
-        next_actions = _derive_next_actions(
+        open_questions = _truncate(
+            _merge_unique(list(packet.open_questions), list(unit_v2.open_questions) if unit_v2 else []),
+            max_items,
+        )
+        derived_actions = _derive_next_actions(
             progress=progress,
             decisions=decisions,
             open_questions=open_questions,
             max_items=max_items,
         )
+        # Explicit next actions from the structured summary beat keyword-derived ones.
+        next_actions = _truncate(
+            _merge_unique(list(unit_v2.next_actions) if unit_v2 else [], derived_actions),
+            max_items,
+        )
+        risk_notes = _truncate(_merge_unique(list(unit_v2.risk_notes)) if unit_v2 else [], max_items)
         related_pages = _truncate(
             [
                 Path(record.artifact_paths[key]).stem
@@ -249,12 +321,15 @@ def build_recovery_brief(
             related_pages=related_pages,
             provenance=provenance,
             recovery_json_path=recovery_path,
+            risk_notes=risk_notes,
+            summary_source="unit_summary_v2" if unit_v2 is not None else "packet",
         )
         brief = replace(
             brief_without_gate,
             quality_gate=evaluate_recovery_brief_quality(brief_without_gate),
         )
-        export_recovery_brief(brief, paths)
+        if export:
+            export_recovery_brief(brief, paths)
         return brief
     finally:
         if old_value is None:

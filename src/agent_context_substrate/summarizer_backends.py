@@ -828,6 +828,8 @@ def _codex_summary_prompt(*, kind: str, request_json: str) -> str:
         f"the {kind} summary. Use only provided evidence, preserve message ids, "
         "do not invent files or claims, and do not include markdown fences. "
         "Preserve unresolved explicit_questions in open_questions. "
+        "When the schema has next_actions and the work is not finished, list the concrete next steps "
+        "the next session should take there; leave it empty only when nothing is left to do. "
         "Only copy files, entities, and concepts that appear verbatim in the provided evidence."
     )
 
