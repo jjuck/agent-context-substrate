@@ -680,7 +680,8 @@ def _wiki_write_prompt(*, request_json: str) -> str:
         "Use this Agent Context Substrate wiki write decision input JSON: "
         f"{request_json}\n\nReturn only one strict JSON object. Decide whether to write the proposed knowledge "
         "into the LLM Wiki. Use only provided candidates, operations, and evidence. Do not invent claims, "
-        "do not include markdown fences, and do not rewrite the proposed diff."
+        "do not include markdown fences, and do not rewrite the proposed diff. An update replaces the same "
+        "session's earlier statements; those move to a collapsed earlier-notes section, which is not a loss."
     )
 
 

@@ -586,7 +586,7 @@ def test_plan_flexible_wiki_patch_adds_lint_metadata_to_existing_page(tmp_path) 
     assert "# Summarization\n\nExisting human prose." in after
     assert "Heuristic summarizer should remain the default for privacy." in after
     assert "Summary judge output should stay traceable to source evidence." in after
-    assert "## Sources and Evidence" in after
+    assert "## 출처와 근거" in after
 
 
 def test_plan_flexible_wiki_patch_excludes_transient_smoke_test_candidates(tmp_path) -> None:
@@ -661,7 +661,7 @@ def test_plan_flexible_wiki_patch_merges_pending_candidates_for_same_target(tmp_
     assert 'sources: ["claim:packet-1-claim-1", "packet:packet-1#micro-1", "claim:packet-1-claim-2", "packet:packet-1#micro-2"]' in after
     assert "Heuristic summarizer should remain the default for privacy." in after
     assert "Summary judge output should stay traceable to source evidence." in after
-    assert "## Sources and Evidence" in after
+    assert "## 출처와 근거" in after
     assert WikiPatchProposal.from_dict(proposal.to_dict()) == proposal
 
 

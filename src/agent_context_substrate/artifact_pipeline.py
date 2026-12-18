@@ -34,6 +34,7 @@ from .wiki_patches import (
     plan_wiki_patch_proposal,
     render_wiki_patch_proposal_markdown,
 )
+from .wiki_page_body import lead_quote, page_summary, parse_page_body, split_frontmatter
 from .wiki_registration import register_promoted_page
 from .wiki_config import UNCLASSIFIED_REVIEW_SECTION, load_wiki_config
 from .wiki_apply_transaction import WikiApplyTransaction
@@ -484,11 +485,14 @@ def register_applied_wiki_patch_pages(
             target_path=target_path,
             operation=operation,
         )
+        page_text = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
         register_promoted_page(
             paths=registration_paths,
             section_heading=section_heading,
             slug=target_path.stem,
-            summary=_wiki_patch_registration_summary(operation),
+            summary=page_summary(page_text) or _wiki_patch_registration_summary(operation),
+            previous_summary=page_summary(operation.diff.get("before", "")),
+            authored_summary=bool(lead_quote(parse_page_body(split_frontmatter(page_text)[1]).preamble)),
             output_path=target_path,
             command_name="wiki-patch-apply",
             extra_lines=[
