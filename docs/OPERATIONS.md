@@ -32,6 +32,24 @@ agent-context-substrate diagnose-codex --codex-home '<CODEX_HOME>' --project-roo
 
 이 명령은 설치 상태를 확인합니다. `doctor-codex`와 이를 호출하는 `diagnose-codex`는 `data/`를 생성하고 임시 파일을 쓰고 지워 쓰기 가능 여부를 검사합니다. `diagnose-codex --fix`, `config-codex set`, `setup-codex`는 쓰기 작업입니다. `setup-codex --dry-run`으로 계획을 먼저 확인할 수 있습니다. `doctor-codex`의 성공은 실제 Stop hook 실행 성공을 입증하지 않습니다.
 
+생성된 artifact의 품질과 적체는 읽기 전용 `health`로 확인합니다:
+
+```bash
+agent-context-substrate health --project-root '<PROJECT_ROOT>'          # Markdown 요약
+agent-context-substrate health --project-root '<PROJECT_ROOT>' --json   # 전체 지표
+```
+
+복구 브리프 품질(평균 score, `missing_next_step` 비율, `summary_source`), unit summary backend 분포, promotion 대기 비율, wiki patch 상태, write-judge 보류율과 주요 이슈, Codex/Claude job 상태(dead letter 포함), atom 수, `data/exports` 용량과 남은 `tmp-*` 디렉터리를 보고하고 기본 목표치와 비교합니다(`ok`/`warn`/`unknown`). `--fail-on-warn`은 목표 미달 시 1로 종료합니다.
+
+복구 브리프 생성 규칙이 바뀐 뒤 기존 브리프를 다시 만들려면:
+
+```bash
+agent-context-substrate rebuild-recovery-briefs --project-root '<PROJECT_ROOT>' --dry-run   # 비교만
+agent-context-substrate rebuild-recovery-briefs --project-root '<PROJECT_ROOT>'             # 다시 쓰기
+```
+
+ledger에서 완료된 세션의 packet과 summary로 `data/exports/recovery/<session_id>.json`을 다시 만들고, 전후 `missing_next_step` 수를 보고합니다. packet 파일이 없는 오래된 ledger 항목은 `skipped_missing_packet`으로 건너뜁니다. `--session-id`로 대상을 좁힐 수 있습니다.
+
 Hermes에서는 `/harness`의 경로와 import 오류를 확인합니다. 설치 진단:
 
 ```bash

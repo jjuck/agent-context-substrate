@@ -249,7 +249,7 @@ agent-context-substrate eval-retrieval --corpus tests/fixtures/retrieval_eval \
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 
-RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, provenance를 담습니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
+RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 
 ## 8. 설치와 이식성
 

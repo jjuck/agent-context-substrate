@@ -82,6 +82,20 @@ class SessionLedger:
             return None
         return LedgerRecord.from_dict(record)
 
+    def list_records(self, pipeline: str) -> list[LedgerRecord]:
+        """Every record of one pipeline, in ledger order; malformed entries are skipped."""
+        with InterProcessFileLock(self.lock_path):
+            payload = self._read_all()
+        records: list[LedgerRecord] = []
+        for record in dict(payload.get(pipeline, {})).values():
+            if not isinstance(record, dict):
+                continue
+            try:
+                records.append(LedgerRecord.from_dict(record))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return records
+
     def mark_completed(
         self,
         *,

@@ -27,6 +27,7 @@ from .commands.artifacts import (
 )
 from .commands.atom_revisions import handle_atom_revisions_command, register_atom_revision_commands
 from .commands.retrieval_eval import handle_eval_retrieval_command, register_retrieval_eval_command
+from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
 from .commands.build_context_packet import (
     build_llm_safety_options,
     build_summary_routing_hints,
@@ -220,6 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_retrieval_eval_command(subparsers)
+    register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
 
     plan_wiki_patches = subparsers.add_parser("plan-wiki-patches", help="Plan dry-run wiki patch proposals from promotion candidates")
     plan_wiki_patches.add_argument("--promotion-file", required=True, help="Path to data/promotions/<packet_id>.json")
@@ -950,6 +952,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval-retrieval":
         return handle_eval_retrieval_command(args=args)
+
+    if args.command == "health":
+        return handle_health_command(args=args)
+
+    if args.command == "rebuild-recovery-briefs":
+        return handle_rebuild_recovery_briefs_command(args=args)
 
     paths = HarnessPaths(project_root=Path(args.project_root).resolve())
 
