@@ -325,3 +325,84 @@ def test_wiki_write_judge_request_compacts_long_evidence_refs_before_llm_bound(t
         f"packet-1-candidate-{index}" for index in range(1, 5)
     ]
     assert prepared["proposal"]["operations"][0]["target"] == "context-packet.md"
+
+
+def _page_operation(index: int, before: str, after: str):
+    from agent_context_substrate.wiki_patches import WikiPatchOperation
+
+    return WikiPatchOperation(
+        patch_id=f"patch-{index}",
+        candidate_id="packet-1-candidate-1",
+        target=f"concepts/page-{index}.md",
+        operation="replace_page",
+        rationale="Integrate the claim.",
+        evidence=["claim:packet-1-claim-1"],
+        risk="medium",
+        diff={"before": before, "after": after, "base_sha256": "x"},
+        status="proposed",
+    )
+
+
+def test_wiki_write_judge_request_shows_changed_lines_not_excerpts() -> None:
+    from agent_context_substrate.wiki_patches import WikiPatchProposal
+
+    unchanged = "\n".join(f"Existing knowledge line {line} stays as it is." for line in range(200))
+    before = unchanged + "\nOld claim about summaries."
+    after = unchanged + "\nLLM Wiki pages should be maintained as living knowledge graph prose."
+    proposal = WikiPatchProposal(
+        proposal_id="proposal-1",
+        packet_id="packet-1",
+        operations=[_page_operation(1, before, after)],
+        status="proposed",
+    )
+
+    request = _build_wiki_write_judge_request(
+        packet_id="packet-1",
+        candidates=[_candidate()],
+        proposal=proposal,
+        routing_hints={},
+        min_score=0.85,
+    )
+    prepared = _prepare_llm_request(request, safety=LLMInputSafetyOptions())
+    diff = prepared["proposal"]["operations"][0]["diff"]
+
+    assert prepared.get("llm_input_truncated") is not True
+    assert diff["changes_complete"] is True
+    assert "-Old claim about summaries." in diff["changes"]
+    assert "+LLM Wiki pages should be maintained as living knowledge graph prose." in diff["changes"]
+    # Unchanged text beyond the context lines is left out on purpose.
+    assert "Existing knowledge line 10 stays" not in diff["changes"]
+    assert diff["before_chars"] == len(before)
+    assert "unchanged page text is left out" in prepared["evaluation_contract"]["instruction"]
+
+
+def test_wiki_write_judge_request_splits_the_budget_and_marks_partial_changes() -> None:
+    from agent_context_substrate.wiki_patches import WikiPatchProposal
+
+    small = _page_operation(1, "", "# Small page\nOne new line.")
+    large = _page_operation(2, "", "\n".join(f"New paragraph {line} " + "detail " * 30 for line in range(400)))
+    proposal = WikiPatchProposal(
+        proposal_id="proposal-1",
+        packet_id="packet-1",
+        operations=[large, small],
+        status="proposed",
+    )
+
+    request = _build_wiki_write_judge_request(
+        packet_id="packet-1",
+        candidates=[_candidate()],
+        proposal=proposal,
+        routing_hints={},
+        min_score=0.85,
+        max_input_chars=12_000,
+    )
+    prepared = _prepare_llm_request(request, safety=LLMInputSafetyOptions(max_input_chars=12_000))
+    diffs = {operation["patch_id"]: operation["diff"] for operation in prepared["proposal"]["operations"]}
+
+    assert prepared.get("llm_input_truncated") is not True
+    assert len(json.dumps(prepared, ensure_ascii=False)) <= 12_000
+    assert diffs["patch-1"]["changes_complete"] is True and diffs["patch-1"]["new_page"] is True
+    assert "+One new line." in diffs["patch-1"]["changes"]
+    assert diffs["patch-2"]["changes_complete"] is False
+    assert diffs["patch-2"]["changes"].endswith("<MORE_CHANGED_LINES_OMITTED>")
+    assert len(diffs["patch-2"]["changes"]) > 5_000

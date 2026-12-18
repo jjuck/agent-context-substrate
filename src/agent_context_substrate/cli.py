@@ -28,6 +28,7 @@ from .commands.artifacts import (
 from .commands.atom_revisions import handle_atom_revisions_command, register_atom_revision_commands
 from .commands.retrieval_eval import handle_eval_retrieval_command, register_retrieval_eval_command
 from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
+from .commands.review_queue import handle_review_queue_command, register_review_queue_command
 from .commands.session_context import handle_session_context_command, register_session_context_command
 from .commands.build_context_packet import (
     build_llm_safety_options,
@@ -224,6 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_retrieval_eval_command(subparsers)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_session_context_command(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_review_queue_command(subparsers, add_project_root_argument=_add_project_root_argument)
 
     plan_wiki_patches = subparsers.add_parser("plan-wiki-patches", help="Plan dry-run wiki patch proposals from promotion candidates")
     plan_wiki_patches.add_argument("--promotion-file", required=True, help="Path to data/promotions/<packet_id>.json")
@@ -963,6 +965,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "session-context":
         return handle_session_context_command(args=args)
+
+    if args.command == "review-queue":
+        return handle_review_queue_command(args=args)
 
     paths = HarnessPaths(project_root=Path(args.project_root).resolve())
 

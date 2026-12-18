@@ -223,6 +223,19 @@ agent-context-substrate apply-wiki-patch \
 
 Planning은 `pending` candidate를 사용합니다. 생성된 JSON/Markdown의 근거, 대상, diff를 검토하세요. `review-promotion --candidate-id '<ID>' --preview-evidence --project-root .`는 상태를 바꾸지 않고 미리 보여줍니다. Planning과 기본 patch 적용은 wiki 페이지를 쓰지 않습니다.
 
+쌓인 후보는 `review-queue`로 한꺼번에 정리합니다. 쓰는 동작은 `--yes`가 없으면 미리보기만 합니다.
+
+```bash
+agent-context-substrate review-queue show --project-root .                     # 페이지별 대기 수, 중복, 나이
+agent-context-substrate review-queue show --group-by packet --project-root .
+agent-context-substrate review-queue dedupe --project-root . --yes             # 같은 페이지에 같은 주장이면 duplicate
+agent-context-substrate review-queue expire --older-than-days 30 --project-root . --yes
+agent-context-substrate review-queue reject --target-page '<PAGE>' --note '<이유>' --project-root . --yes
+agent-context-substrate review-queue accept --packet-id '<PACKET_ID>' --project-root . --yes
+```
+
+`accept`와 `reject`에는 필터(`--candidate-id`, `--target-page`, `--packet-id`, `--kind`, `--older-than-days`, `--max-confidence`)가 하나 이상 필요합니다. 상태는 `pending`인 후보만 바뀝니다. 세션이 다시 finalize되어 후보 파일이 새로 써져도, 같은 주장에 대한 검토 결과와 처음 대기열에 들어간 시각(`created_at`)은 유지됩니다. 다른 packet에서 이미 대기 중이거나 반영된 주장이 새로 나오면 처음부터 `duplicate`(`duplicate_of`에 원래 후보)로 기록됩니다.
+
 제안과 dry-run 결과를 검토한 뒤 apply 명령에 `--apply`를 추가해 다시 실행하세요. 사람의 검토는 workflow 요건이며 CLI가 강제하는 승인 gate는 아닙니다. 현재 alpha operation은 페이지 생성, managed claim block, section append를 다룹니다. 지원하지 않거나 충돌하는 변경은 건너뜁니다. 새 seed 페이지와 언어 metadata를 검토한 뒤 정리된 지식으로 사용하세요. 자세한 내용은 [Pipeline](./PIPELINE.md)을 참고하세요.
 
 ## 7. Wiki 언어와 lint 관리
