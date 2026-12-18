@@ -230,7 +230,7 @@ Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `includ
 
   - wiki 경로는 인자로 받은 값, 없으면 검색 인덱스의 `meta.wiki_root`, 그것도 없으면 설정된 wiki root 순서로 정합니다.
   - 끄려면 `ACS_SEARCH_INDEX_AUTO=0`(검색 인덱스), `ACS_TOPIC_MAP_AUTO=0`(TopicMap).
-- 평가(`eval-retrieval --backend hybrid`): lexical 대비 MRR 0.789 → 0.817(ranking 범주 0.417 → 0.625), 다른 지표는 같고 latency는 fixture에서 약 10ms → 21ms입니다. 기준선은 `baseline.hybrid.json`입니다. 의역·언어 교차 질의는 여전히 못 찾습니다(어휘 기반의 한계).
+- 평가(`eval-retrieval --backend hybrid`): lexical 대비 MRR 0.789 → 0.817(ranking 범주 0.417 → 0.625), 다른 지표는 같고 latency는 fixture에서 약 10ms → 21ms입니다. 기준선은 `baseline.hybrid.json`입니다. 의역·언어 교차 질의는 어휘 기반으로는 못 찾으므로 `--expand`(아래 질의 확장)를 선택적으로 씁니다.
 
 ### 검색 품질 평가 (`eval-retrieval`)
 
@@ -246,6 +246,33 @@ agent-context-substrate eval-retrieval --corpus tests/fixtures/retrieval_eval \
 ```
 
 현재 lexical 기준선에서 의역(paraphrase)·언어 교차 질의와 순위(ranking) 질의가 약점입니다. 이후 검색 변경(atom source, FTS 인덱스)은 이 지표가 나빠지지 않을 때만 기본값이 됩니다.
+
+#### 실데이터 평가: 연속 세션 쌍 (`build-retrieval-eval`, `eval-retrieval --live`)
+
+고정 fixture는 질의를 사람이 만들었으므로 실제 사용과 다를 수 있습니다. `build-retrieval-eval`은 finalize ledger에서 같은 폴더(cwd)에서 이어진 세션 A→B 쌍을 찾아, B의 첫 요청을 질의로, A를 정답으로 삼습니다("여기서 전에 뭘 했지?"를 실제로 묻는 상황).
+
+- 정답은 `expected_sessions`: hit의 provenance나 id에 A의 session id가 있으면 정답입니다(packet, atom, recovery brief 무엇이든).
+- `before`(B의 시작 시각) 이후에 시작한 세션의 hit는 채점에서 뺍니다. B 자신이나 그 뒤 세션이 답이 되는 누수를 막습니다.
+- 제외: 주입된 텍스트(`<environment_context>`, `# AGENTS.md`, 컨텍스트 압축 이어쓰기 문구), 사람이 쓴 요청이 2개 미만인 단발 실행(`codex exec` 스모크, 서브에이전트), 앞 세션과 첫 요청이 같은 fork, 14일 넘게 떨어진 쌍.
+- `eval-retrieval --live`는 corpus를 복사하지 않고 실제 project/wiki를 읽기 전용으로 평가합니다. 질의 파일은 개인 대화가 들어 있으므로 저장소에 커밋하지 않습니다.
+
+```bash
+agent-context-substrate build-retrieval-eval --project-root . --output <scratch>/pairs.jsonl
+agent-context-substrate eval-retrieval --live --project-root . --wiki-root "<wiki>" --queries <scratch>/pairs.jsonl
+```
+
+2026-12-18 실데이터(24쌍: Claude Code 15, Codex 9) lexical/auto 기준: recall@5 0.292, recall@10 0.375, MRR 0.175, p50 약 0.9초. 다음 세션의 첫 요청은 앞 세션과 어휘가 거의 겹치지 않는 경우가 많아("커밋해줘", "도움말 갖고왔어"), 검색만으로 이어지는 작업을 찾는 데는 한계가 있습니다. 이 경우는 SessionStart 훅(같은 폴더의 최근 recovery brief 주입)이 담당합니다.
+
+#### 질의 확장 (`--expand`)
+
+`search-knowledge`와 `eval-retrieval`의 `--expand {off,auto,codex-cli,claude-cli}`는 LLM이 질의를 최대 3개(다른 표현, 한↔영 번역, 핵심 용어)로 바꿔 쓰게 하고, 원 질의와 함께 각각 검색한 뒤 RRF(Reciprocal Rank Fusion: 여러 순위 목록에서 `가중치/(60+순위)`를 합산해 합치는 방식, 점수 척도가 달라도 됨)로 합칩니다. 원 질의의 가중치는 1.0, 재작성은 0.8입니다.
+
+- 기본값은 `off`입니다. `auto`는 setup-claude 설정의 `llm_cli`(없으면 claude)를 먼저 쓰고 실패하면 다른 CLI를 씁니다. Claude 경로는 `--claude-cli-command`, 없으면 setup-claude 설정을 씁니다.
+- 재작성 결과는 `data/cache/query_expansions.json`에 질의별로 캐시합니다. LLM 호출이 실패하면 캐시하지 않고 확장 없이 검색합니다.
+- 원 질의 결과가 비어 있으면 재작성 결과도 버립니다. 답할 수 없는 질의는 여전히 빈 결과(abstain)여야 하기 때문입니다.
+- `--expansions-file`(질의 → 재작성 목록 JSON)은 LLM 없이 같은 재작성을 재현하는 평가용 옵션입니다.
+
+위 24쌍에서 재작성 3개를 쓴 측정(LLM CLI를 쓸 수 없어 이 구현 세션이 같은 프롬프트 규칙으로 만든 재작성을 `--expansions-file`로 사용): MRR 0.175 → 0.212, recall@5 0.292 그대로, recall@10 0.375 → 0.333, p50 0.9초 → 3.7초(검색 4회, LLM 호출 시간 제외). 순위는 다소 좋아지지만 재현율은 늘지 않고 지연이 커서 기본값으로 켜지 않습니다. 의역·언어 교차 질의가 많은 수동 검색에서 선택적으로 씁니다.
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 

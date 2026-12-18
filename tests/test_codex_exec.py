@@ -150,3 +150,32 @@ def test_structured_run_sweeps_leftovers_and_cleans_its_own_dir(tmp_path: Path) 
     runtime.run_structured(prompt="x", schema={"type": "object"}, schema_filename="s.json", error_label="w")
 
     assert not list(tmp_path.glob(".acs-codex-worker-*"))
+
+
+def test_codex_exec_failure_reports_the_json_error_event(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    import pytest
+
+    from agent_context_substrate import codex_exec
+    from agent_context_substrate.codex_exec import CodexExecRuntime
+
+    # CI has no codex executable; the runner below stands in for it.
+    monkeypatch.setattr(codex_exec, "resolve_codex_command", lambda configured=None: "codex")
+    seen: dict[str, object] = {}
+
+    def runner(command, **kwargs):
+        seen.update(kwargs)
+        stdout = "\n".join(
+            [
+                '{"type":"thread.started","thread_id":"t"}',
+                '{"type":"error","message":"usage limit reached"}',
+                '{"type":"turn.failed","error":{"message":"You hit your usage limit"}}',
+            ]
+        )
+        return subprocess.CompletedProcess(command, 1, stdout=stdout, stderr="Reading additional input from stdin.")
+
+    runtime = CodexExecRuntime(codex_command="codex", project_root=tmp_path, runner=runner)
+    with pytest.raises(RuntimeError, match="You hit your usage limit"):
+        runtime.run_structured(prompt="p", schema={"type": "object"}, schema_filename="s.json", error_label="x")
+    assert seen["stdin"] is subprocess.DEVNULL

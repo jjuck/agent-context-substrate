@@ -26,9 +26,15 @@ from .commands.artifacts import (
     register_artifact_commands,
 )
 from .commands.atom_revisions import handle_atom_revisions_command, register_atom_revision_commands
-from .commands.retrieval_eval import handle_eval_retrieval_command, register_retrieval_eval_command
+from .commands.retrieval_eval import (
+    handle_build_retrieval_eval_command,
+    handle_eval_retrieval_command,
+    register_build_retrieval_eval_command,
+    register_retrieval_eval_command,
+)
 from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
 from .commands.review_queue import handle_review_queue_command, register_review_queue_command
+from .query_expansion import add_expansion_arguments
 from .commands.session_context import handle_session_context_command, register_session_context_command
 from .commands.build_context_packet import (
     build_llm_safety_options,
@@ -223,6 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_retrieval_eval_command(subparsers)
+    register_build_retrieval_eval_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_session_context_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_review_queue_command(subparsers, add_project_root_argument=_add_project_root_argument)
@@ -874,6 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search_parser.add_argument("--as-of", default=None, help="Evaluate atom revisions as reviewed at this ISO-8601 time")
     search_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
+    add_expansion_arguments(search_parser)
     _add_project_root_argument(search_parser)
 
     index_parser = subparsers.add_parser(
@@ -956,6 +964,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval-retrieval":
         return handle_eval_retrieval_command(args=args)
+
+    if args.command == "build-retrieval-eval":
+        return handle_build_retrieval_eval_command(args=args)
 
     if args.command == "health":
         return handle_health_command(args=args)

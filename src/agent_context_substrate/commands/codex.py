@@ -319,8 +319,14 @@ def _heartbeat_age_seconds(value: object) -> str:
 
 
 def handle_search_knowledge_command(*, args: Any) -> int:
-    hits = search_knowledge(
+    from ..query_expansion import expander_from_args, search_with_expansions
+
+    expander = expander_from_args(args, project_root=Path(args.project_root).expanduser())
+    expansions = expander(args.query) if expander is not None else []
+    hits = search_with_expansions(
         args.query,
+        expansions=expansions,
+        search=search_knowledge,
         project_root=Path(args.project_root).expanduser(),
         wiki_root=Path(args.wiki_root).expanduser(),
         limit=args.limit,
@@ -341,6 +347,8 @@ def handle_search_knowledge_command(*, args: Any) -> int:
     if args.json:
         print(json.dumps([hit.to_dict() for hit in hits], ensure_ascii=False, indent=2))
         return 0
+    if expansions:
+        print("expanded=" + " | ".join(expansions))
     for hit in hits:
         print(
             " ".join(

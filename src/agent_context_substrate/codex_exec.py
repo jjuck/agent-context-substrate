@@ -149,13 +149,15 @@ class CodexExecRuntime:
             encoding="utf-8",
             errors="replace",
             capture_output=True,
+            # The prompt is an argument; an inherited open stdin makes codex wait for more input.
+            stdin=subprocess.DEVNULL,
             timeout=timeout_seconds,
             check=False,
             shell=False,
             env=codex_exec_environment(),
         )
         if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip()
+            detail = _codex_error_message(result.stdout) or result.stderr.strip() or result.stdout.strip()
             raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail}")
         return result
 
@@ -164,6 +166,25 @@ class CodexExecRuntime:
         if command:
             return command
         raise RuntimeError("codex worker unavailable: codex command was not found")
+
+
+def _codex_error_message(stdout: str) -> str:
+    """The last error event of a --json run (e.g. a usage limit); stderr only says it read stdin."""
+
+    message = ""
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "error" and isinstance(event.get("message"), str):
+            message = event["message"]
+        error = event.get("error")
+        if event.get("type") == "turn.failed" and isinstance(error, dict) and isinstance(error.get("message"), str):
+            message = error["message"]
+    return message.strip()
 
 
 def codex_exec_environment() -> dict[str, str]:
