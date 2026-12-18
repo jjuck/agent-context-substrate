@@ -342,7 +342,7 @@ agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publi
 ```
 
 1. **근거 수집** ([`wiki_evidence.py`](../src/agent_context_substrate/wiki_evidence.py)): `terms`가 `min_mentions`번 이상 나온 대화에서 해당 메시지와 앞뒤 메시지를 읽습니다. 도구 출력과 주입된 문맥은 제외합니다. 인용문이 원문에 없는 메모는 버립니다. 읽은 메시지의 해시를 저장하므로 다음에는 새 메시지만 읽고, 사용 한도로 중단돼도 같은 명령으로 이어집니다.
-2. **작성** ([`wiki_compile.py`](../src/agent_context_substrate/wiki_compile.py)): 정의, 요약, 주제에 맞는 섹션, 용어 표를 씁니다. 메모 번호가 없는 문장은 버립니다(일반 용어 설명은 예외). 새 근거가 없는 주제는 다시 쓰지 않습니다.
+2. **작성** ([`wiki_compile.py`](../src/agent_context_substrate/wiki_compile.py)): 정의, 요약, 주제에 맞는 섹션, 용어 표를 씁니다. 메모 번호가 없는 문장은 버립니다(일반 용어 설명은 예외). 새 근거가 없는 주제는 다시 쓰지 않습니다. 문장과 표 행은 합쳐서 80개 이하로 요청하고, 120개(용어 포함)를 넘으면 한 번 줄여 쓰게 합니다.
 3. **검증**: 별도 LLM 호출이 문장마다 원문 발췌와 대조합니다. 고친 문장은 한 번 더 검증하고, 그래도 뒷받침되지 않거나 판정이 없는 문장은 뺍니다. 원래 대화에 잘못된 내용이 있으면 잡지 못합니다.
 4. **반영** ([`wiki_publish.py`](../src/agent_context_substrate/wiki_publish.py)): 합쳐진 페이지를 `data/wiki_patches/compile-backups/<시각>/`으로 옮기고 다른 문서의 링크와 index를 고칩니다. 쓰기가 실패하면 되돌립니다. 검증에서 30% 넘게 빠진 초안과, 반영 후 사람이 고친 페이지(`--overwrite-edits` 없을 때)는 거부합니다.
 

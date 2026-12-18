@@ -200,6 +200,21 @@ def test_claim_without_a_verdict_is_not_published(paths):
     assert draft.removed[0]["verdict"] == "unchecked"
 
 
+def test_too_long_article_is_shortened_once(paths):
+    class Verbose(FakeLLM):
+        def __call__(self, prompt, schema, label):
+            payload = super().__call__(prompt, schema, label)
+            if prompt.startswith("Write one"):
+                payload["summary"] = [{"text": f"문장 {n}", "notes": [1]} for n in range(200)]
+            return payload
+
+    llm = Verbose()
+    evidence = TopicEvidence(TOPIC.page, [Note(1, "f", "q", "c", "", "user", "s1", "durable")])
+    draft = build_draft(TOPIC, evidence, other_pages=[], llm=llm, language="ko")
+    assert llm.calls.count("wiki page") == 2
+    assert draft.counts["claims"] == 5 and "문장 3" not in draft.body
+
+
 def _draft(**counts: int) -> Draft:
     return Draft(TOPIC.page, "ko", "> 정의[^1]", ["packet:s1"], "d", "2026-12-18T00:00:00+00:00", {"claims": 10, "removed": 0, **counts}, [])
 
@@ -208,13 +223,22 @@ def test_hand_edits_and_unreliable_drafts_are_refused(paths):
     with pytest.raises(PublishRefused, match="failed the check"):
         plan_publish(paths, TOPIC, _draft(removed=4))
     publish(paths, TOPIC, _draft())
-    publish(paths, TOPIC, _draft())  # unchanged since the last publish
+    log = (paths.wiki_root / "log.md").read_bytes()
+    assert publish(paths, TOPIC, _draft())[1] is None  # nothing to write
+    assert (paths.wiki_root / "log.md").read_bytes() == log
     page = paths.wiki_root / "마이크 앱.md"
     page.write_text(page.read_text(encoding="utf-8") + "내 메모\n", encoding="utf-8")
     with pytest.raises(PublishRefused, match="edited"):
         publish(paths, TOPIC, _draft())
     publish(paths, TOPIC, _draft(), overwrite_edits=True)
     assert "내 메모" not in page.read_text(encoding="utf-8")
+
+
+def test_index_summary_of_a_long_definition_has_no_cut_footnote(paths):
+    draft = _draft()
+    draft.body = "> " + "긴 정의 " * 24 + "끝이다.[^1][^2]"
+    publish(paths, TOPIC, draft)
+    assert "[^" not in (paths.wiki_root / "index.md").read_text(encoding="utf-8")
 
 
 def test_existing_page_is_only_replaced_when_listed(paths):

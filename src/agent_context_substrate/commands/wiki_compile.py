@@ -190,7 +190,7 @@ def _publish(paths: HarnessPaths, topics: list[WikiTopic], *, write: bool, overw
         try:
             if write:
                 plan, backup = publish(paths, topic, draft, overwrite_edits=overwrite_edits)
-                changed = True
+                changed = changed or backup is not None
             else:
                 plan = plan_publish(paths, topic, draft, overwrite_edits=overwrite_edits)
         except PublishRefused as exc:
@@ -204,6 +204,8 @@ def _publish(paths: HarnessPaths, topics: list[WikiTopic], *, write: bool, overw
             print(f"  links_updated={path.name}")
         if backup is not None:
             print(f"  backup={backup}")
+        elif write:
+            print("  already published")
     if changed:
         refresh_derived_indexes(paths.project_root, paths.wiki_root)
     elif not write:

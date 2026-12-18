@@ -94,21 +94,26 @@ def plan_publish(paths: HarnessPaths, topic: WikiTopic, draft: Draft, *, overwri
             plan.writes[path] = after
     index = wiki_root / "index.md"
     plan.writes[index] = _index_text(
-        _read(index) if index.is_file() else "# Wiki Index\n", old_keys | {own_key}, target.stem, _FOOTNOTE.sub("", page_summary(text))
+        _read(index) if index.is_file() else "# Wiki Index\n", old_keys | {own_key}, target.stem, page_summary(_FOOTNOTE.sub("", text))
     )
     return plan
 
 
 def publish(
     paths: HarnessPaths, topic: WikiTopic, draft: Draft, *, overwrite_edits: bool = False, now: datetime | None = None
-) -> tuple[PublishPlan, Path]:
-    """Write under the wiki writer locks; a failed write puts every touched file back."""
+) -> tuple[PublishPlan, Path | None]:
+    """Write under the wiki writer locks; a failed write puts every touched file back.
+
+    The backup folder is None when the wiki already holds this draft.
+    """
 
     wiki_root = Path(paths.wiki_root)
     moment = now or datetime.now(timezone.utc)
     with InterProcessFileLock(paths.index_dir / "wiki_writer.lock", timeout_seconds=30.0):
         with InterProcessFileLock(shared_wiki_writer_lock_path(wiki_root), timeout_seconds=30.0):
             plan = plan_publish(paths, topic, draft, overwrite_edits=overwrite_edits)
+            if not plan.removes and all(path.is_file() and _read(path) == text for path, text in plan.writes.items()):
+                return plan, None
             log = wiki_root / "log.md"
             backup = paths.data_dir / "wiki_patches" / "compile-backups" / moment.strftime("%Y%m%dT%H%M%S%fZ")
             touched = {path: path.read_bytes() if path.is_file() else None for path in [*plan.writes, *plan.removes, log]}
