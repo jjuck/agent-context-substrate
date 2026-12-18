@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import sqlite3
 
+from .artifact_archive import ARCHIVE_READ_ERRORS, artifact_exists, read_artifact_text
 from .atoms import source_kind_for
 from .models import MicroSummaryV2
 from .paths import HarnessPaths
@@ -35,11 +36,11 @@ def load_message_roles(*, paths: HarnessPaths, micro_summaries: list[MicroSummar
 def _roles_from_raw_bundle(directory: Path, session_id: str) -> dict[int, str]:
     path = directory / f"{session_id}.json"
     # Session ids come from our own summaries, but never follow one outside the export dir.
-    if path.resolve(strict=False).parent != directory.resolve(strict=False) or not path.is_file():
+    if path.resolve(strict=False).parent != directory.resolve(strict=False) or not artifact_exists(path):
         return {}
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = json.loads(read_artifact_text(path))
+    except (*ARCHIVE_READ_ERRORS, json.JSONDecodeError):
         return {}
     messages = payload.get("messages") if isinstance(payload, dict) else None
     roles: dict[int, str] = {}

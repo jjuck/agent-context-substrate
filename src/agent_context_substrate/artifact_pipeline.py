@@ -836,6 +836,7 @@ def lint_promotions(
         applied_patch_records=applied_patch_records,
         claim_atoms=load_jsonl_dicts(atoms_dir / "claims.jsonl") if include_atoms else [],
         concept_atoms=load_jsonl_dicts(atoms_dir / "concepts.jsonl") if include_atoms else [],
+        question_atoms=load_jsonl_dicts(atoms_dir / "questions.jsonl") if include_atoms else [],
         atom_lifecycle=compute_atom_state(paths) if include_atoms and lifecycle_ledger_path(paths).exists() else None,
     )
 

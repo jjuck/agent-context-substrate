@@ -16,6 +16,7 @@ import json
 import os
 import re
 
+from .artifact_archive import ARCHIVE_READ_ERRORS, open_artifact
 from .safe_paths import safe_artifact_stem
 
 
@@ -176,9 +177,9 @@ def read_session_cwd(raw_export_path: object) -> str:
     if not raw_export_path:
         return ""
     try:
-        with Path(str(raw_export_path)).open("rb") as handle:
+        with open_artifact(str(raw_export_path)) as handle:
             head = handle.read(_RAW_HEAD_BYTES).decode("utf-8", errors="ignore")
-    except OSError:
+    except ARCHIVE_READ_ERRORS:
         return ""
     # The exporter writes the session object first, so the first "cwd" key is the session's.
     match = _CWD_PATTERN.search(head)

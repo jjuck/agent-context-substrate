@@ -285,3 +285,86 @@ def test_render_semantic_lint_report() -> None:
 
     assert "semantic_lint ok=False issues=1" in text
     assert "warning promotion_missing_evidence promotion:packet-1-candidate-1" in text
+
+
+def _claim(session: str, number: int, text: str, **extra: object) -> dict[str, object]:
+    return {
+        "atom_id": f"{session}-claim-{number}",
+        "session_id": session,
+        "text": text,
+        "source_refs": ["packet:x"],
+        "status": "active",
+        **extra,
+    }
+
+
+def _codes(**kwargs: object) -> list[str]:
+    inputs: dict[str, object] = {"promotions": [], "patch_proposals": [], "applied_patch_records": [], **kwargs}
+    return [issue.code for issue in lint_promotion_substrate(**inputs).issues]  # type: ignore[arg-type]
+
+
+def test_candidates_applied_by_one_patch_are_all_logged() -> None:
+    promotions = [
+        {"candidate_id": f"c-{index}", "status": "applied", "target_page": "p", "evidence": ["e"]} for index in (1, 2, 3)
+    ]
+    log = [{"patch_id": "patch-1", "candidate_id": "c-1", "candidate_ids": ["c-1", "c-2"]}]
+
+    report = lint_promotion_substrate(promotions=promotions, patch_proposals=[], applied_patch_records=log)
+
+    assert [(issue.code, issue.ref) for issue in report.issues] == [
+        ("applied_promotion_without_applied_patch", "promotion:c-3")
+    ]
+
+
+def test_closed_candidates_are_not_reported_as_needing_review() -> None:
+    closed = [{"candidate_id": s, "status": s} for s in ("rejected", "expired", "duplicate", "superseded")]
+
+    assert _codes(promotions=closed) == []
+    assert _codes(promotions=[{"candidate_id": "c", "status": "accepted"}]) == [
+        "promotion_missing_evidence",
+        "promotion_missing_target_page",
+    ]
+
+
+def test_claims_with_other_numbers_conflict_only_across_sessions() -> None:
+    first = _claim("s1", 1, "The finalize lock timeout is 30 seconds")
+    second = _claim("s2", 1, "The finalize lock timeout is 45 seconds")
+
+    assert _codes(claim_atoms=[first, second]) == ["claim_value_conflict"]
+    assert _codes(claim_atoms=[first, {**second, "session_id": "s1"}]) == []
+    assert _codes(claim_atoms=[first, {**second, "status": "superseded"}]) == []
+    # Almost only numbers: nothing says the two describe the same thing.
+    assert _codes(claim_atoms=[_claim("s1", 1, "2026-11-03 20:21, ok"), _claim("s2", 1, "2026-11-04 08:10, ok")]) == []
+
+
+def test_near_duplicate_and_fragment_claims() -> None:
+    near = [
+        _claim("s1", 1, "Use it selectively for high-output commands when token savings outweigh fidelity risk."),
+        _claim("s2", 1, "Use RTK selectively for high-output commands when token savings outweigh fidelity risk."),
+        _claim("s3", 1, "A short unrelated statement about wiki pages."),
+    ]
+    assert _codes(claim_atoms=near) == ["near_duplicate_claim"]
+    assert _codes(claim_atoms=[_claim("s1", 1, "00_관리"), _claim("s1", 2, "주요 코드 변경 사항 목록:")]) == [
+        "low_signal_claim",
+        "low_signal_claim",
+    ]
+
+
+def test_open_questions_go_stale() -> None:
+    from datetime import datetime, timezone
+
+    questions = [
+        {"atom_id": "q1", "text": "Old?", "status": "open", "first_seen": "2026-08-11T00:00:00+09:00"},
+        {"atom_id": "q2", "text": "Seen again?", "status": "open", "first_seen": "2026-08-11", "last_seen": "2026-12-17"},
+        {"atom_id": "q3", "text": "Answered?", "status": "answered", "first_seen": "2026-08-11"},
+        {"atom_id": "q4", "text": "Undated?", "status": "open", "first_seen": ""},
+    ]
+    report = lint_promotion_substrate(
+        promotions=[],
+        patch_proposals=[],
+        applied_patch_records=[],
+        question_atoms=questions,
+        now=datetime(2026, 12, 18, tzinfo=timezone.utc),
+    )
+
+    assert [(issue.code, issue.ref) for issue in report.issues] == [("stale_open_question", "question:q1")]

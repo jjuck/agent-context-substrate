@@ -276,6 +276,30 @@ agent-context-substrate eval-retrieval --live --project-root . --wiki-root "<wik
 
 wiki lint는 provenance, index/orphan/broken links, `lang: ko|en`, generated/transient page quality를 검사합니다. 내부 graph lint는 micro parent, unit micro references, packet raw pointers를 검사합니다. semantic lint는 promotion/atom/patch 기록의 일관성을 검사하며 모든 모순·중복·staleness를 자동 해결하지 않습니다.
 
+semantic lint(`lint-promotions`, `lint-wiki --semantic`)의 내용 검사는 LLM 없이 문자열로만 판단하는 경고이며, 아무것도 고치지 않습니다.
+
+- `claim_value_conflict`: 숫자만 다르고 나머지 문구가 같은 active claim이 서로 다른 세션에 있음(예: timeout 30초와 45초). 낡은 쪽을 supersede하라는 신호입니다. 같은 세션 안의 것은 목록으로 보고 제외합니다.
+- `near_duplicate_claim`: 글자 3-gram(연속한 세 글자 조각) 집합의 Jaccard 유사도(교집합/합집합)가 0.85 이상이고 숫자가 같음. 문구가 완전히 같으면 `duplicate_claim`입니다.
+- `low_signal_claim`: 12자 미만이거나 콜론으로 끝나는 제목·조각.
+- `stale_open_question`: 마지막으로 본 지 30일이 지난 open question. 날짜가 없는 질문은 판단하지 않습니다.
+- 표현이 다른 모순("지원한다"와 "지원하지 않는다")은 찾지 못합니다.
+
+evidence/target 누락 경고는 검토가 남은(pending, accepted) 후보에만 냅니다. 여러 후보를 한 patch로 적용한 기록은 `candidate_ids` 전체를 적용된 것으로 봅니다.
+
+#### 오래된 export 압축 (`prune-exports`)
+
+```bash
+agent-context-substrate prune-exports --project-root . --older-than-days 30        # 미리보기
+agent-context-substrate prune-exports --project-root . --older-than-days 30 --yes  # 적용
+```
+
+- 마지막으로 쓴 지 N일(기본 30일)이 지난 `data/exports/raw`, `data/exports/evidence`의 JSON을 같은 자리의 `<id>.json.gz`로 압축합니다. Codex나 Claude Code가 자기 transcript를 지우면 raw export가 유일한 사본이므로 삭제하지 않습니다. 압축본을 다시 풀어 SHA-256이 원본과 같을 때만 원본을 지웁니다.
+- ledger의 경로는 그대로 둡니다. raw를 읽는 코드는 [`artifact_archive.py`](../src/agent_context_substrate/artifact_archive.py)를 거쳐 원본이 없으면 압축본을 읽고, 완료 판정도 압축본을 인정하므로 오래된 세션이 다시 finalize되지 않습니다. 새 reader도 이 모듈을 써야 합니다.
+- packet, summary, recovery brief, lint 결과는 검색과 복구가 직접 읽으므로 건드리지 않습니다.
+- `--include-tmp`는 `data/exports/tmp-*`(스모크 테스트 잔여물) 중 모든 파일이 기준보다 오래된 폴더를 **삭제**합니다. 기본은 꺼져 있습니다.
+- finalize lock을 잡고 실행하며, symlink와 junction은 따라가지 않습니다. 자동 실행은 없습니다.
+- 압축된 파일이 있는 상태에서 이 기능이 없는 이전 버전으로 되돌리면 해당 raw를 읽지 못합니다. 이때는 `gunzip`으로 풀면 됩니다.
+
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 
 ## 8. 설치와 이식성

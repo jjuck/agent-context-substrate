@@ -19,6 +19,7 @@ from typing import Any, Iterable
 import json
 import re
 
+from .artifact_archive import ARCHIVE_READ_ERRORS, artifact_exists, open_artifact, read_artifact_text
 from .session_start import _normalized_parts, read_session_cwd
 
 
@@ -72,7 +73,7 @@ def load_session_infos(project_root: Path | str) -> list[SessionInfo]:
         artifacts = record.get("artifact_paths") or {}
         raw_path = Path(str(artifacts.get("raw_export_path") or ""))
         packet_path = Path(str(artifacts.get("packet_json_path") or ""))
-        if not raw_path.is_file() or not packet_path.is_file():
+        if not artifact_exists(raw_path) or not packet_path.is_file():
             continue
         header = _read_session_header(raw_path)
         cwd = read_session_cwd(raw_path)
@@ -159,8 +160,8 @@ def first_user_request(raw_export_path: Path) -> str:
 
 def authored_user_messages(raw_export_path: Path) -> list[str]:
     try:
-        payload = json.loads(Path(raw_export_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        payload = json.loads(read_artifact_text(raw_export_path))
+    except (*ARCHIVE_READ_ERRORS, ValueError):
         return []
     messages = payload.get("messages") if isinstance(payload, dict) else None
     authored: list[str] = []
@@ -178,9 +179,9 @@ def authored_user_messages(raw_export_path: Path) -> list[str]:
 
 def _read_session_header(raw_path: Path) -> dict[str, str]:
     try:
-        with raw_path.open("rb") as handle:
+        with open_artifact(raw_path) as handle:
             head = handle.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
-    except OSError:
+    except ARCHIVE_READ_ERRORS:
         return {}
     header: dict[str, str] = {}
     for key in ("started_at", "ended_at", "source"):

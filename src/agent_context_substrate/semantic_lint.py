@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+import re
 
 from .atom_lifecycle import AtomLifecycleState
 from .wiki_patches import WikiPatchProposal
@@ -44,6 +45,8 @@ def lint_promotion_substrate(
     applied_patch_records: list[dict[str, object]],
     claim_atoms: list[dict[str, object]] | None = None,
     concept_atoms: list[dict[str, object]] | None = None,
+    question_atoms: list[dict[str, object]] | None = None,
+    open_question_days: int = 30,
     promotion_backlog_threshold: int | None = None,
     atom_lifecycle: AtomLifecycleState | None = None,
     revision_backlog_days: int = 14,
@@ -51,13 +54,21 @@ def lint_promotion_substrate(
 ) -> SemanticLintReport:
     issues: list[SemanticLintIssue] = []
     promotion_candidate_ids = {str(candidate.get("candidate_id", "")) for candidate in promotions}
-    applied_candidate_ids = {str(record.get("candidate_id", "")) for record in applied_patch_records}
+    # One patch can apply several candidates; its record lists them all in candidate_ids.
+    applied_candidate_ids = {
+        str(candidate_id)
+        for record in applied_patch_records
+        for candidate_id in (record.get("candidate_id", ""), *(record.get("candidate_ids") or []))  # type: ignore[misc]
+    }
+    now = now or datetime.now(timezone.utc)
     applied_patch_ids = {str(record.get("patch_id", "")) for record in applied_patch_records}
 
     for candidate in promotions:
         candidate_id = str(candidate.get("candidate_id", ""))
         ref = f"promotion:{candidate_id}"
-        if not candidate.get("evidence"):
+        # Rejected, expired, duplicate and applied candidates need no more review.
+        awaiting_review = str(candidate.get("status") or "pending") in {"pending", "accepted"}
+        if not candidate.get("evidence") and awaiting_review:
             issues.append(
                 SemanticLintIssue(
                     code="promotion_missing_evidence",
@@ -66,7 +77,7 @@ def lint_promotion_substrate(
                     message="Promotion candidate has no evidence refs.",
                 )
             )
-        if not str(candidate.get("target_page", "")).strip():
+        if not str(candidate.get("target_page", "")).strip() and awaiting_review:
             issues.append(
                 SemanticLintIssue(
                     code="promotion_missing_target_page",
@@ -91,13 +102,15 @@ def lint_promotion_substrate(
         applied_patch_ids=applied_patch_ids,
     ))
     issues.extend(_lint_claim_atoms(claim_atoms or []))
+    issues.extend(_lint_claim_text(claim_atoms or []))
     issues.extend(_lint_duplicate_concepts(concept_atoms or []))
+    issues.extend(_lint_open_questions(question_atoms or [], older_than_days=open_question_days, now=now))
     if promotion_backlog_threshold is not None:
         issues.extend(_lint_promotion_backlog(promotions, threshold=promotion_backlog_threshold))
     if atom_lifecycle is not None:
         issues.extend(
             _lint_atom_lifecycle(
-                atom_lifecycle, backlog_days=revision_backlog_days, now=now or datetime.now(timezone.utc)
+                atom_lifecycle, backlog_days=revision_backlog_days, now=now
             )
         )
 
@@ -184,6 +197,92 @@ def _lint_claim_atoms(claim_atoms: list[dict[str, object]]) -> list[SemanticLint
     return issues
 
 
+def _lint_claim_text(claim_atoms: list[dict[str, object]]) -> list[SemanticLintIssue]:
+    """Heuristics on wording: fragments, near duplicates, and the same statement with other numbers."""
+
+    issues: list[SemanticLintIssue] = []
+    distinct: dict[str, dict[str, object]] = {}
+    for claim in claim_atoms:
+        if str(claim.get("status", "active")).strip().lower() != "active":
+            continue
+        text = _comparable_text(str(claim.get("text", "")))
+        if not text:
+            continue
+        if len(text) < _MIN_CLAIM_CHARS or text.endswith(":"):
+            issues.append(
+                SemanticLintIssue(
+                    code="low_signal_claim",
+                    severity="warning",
+                    ref=f"claim:{claim.get('atom_id', '')}",
+                    message=f"Claim is a fragment or heading, not a statement: {claim.get('text', '')!r}.",
+                )
+            )
+            continue
+        distinct.setdefault(text, claim)
+
+    by_template: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for text, claim in distinct.items():
+        template = _NUMBER_PATTERN.sub("#", text)
+        if template != text and len(re.sub(r"[\W_]", "", template)) >= _MIN_CLAIM_CHARS:
+            by_template[template].append(claim)
+    for claims in by_template.values():
+        # Within one session, the same wording with other numbers is a list, not a disagreement.
+        if len({_claim_session(claim) for claim in claims}) > 1:
+            issues.append(
+                SemanticLintIssue(
+                    code="claim_value_conflict",
+                    severity="warning",
+                    ref=f"claim:{claims[0].get('atom_id', '')}",
+                    message=(
+                        "Active claims from different sessions state the same thing with different numbers: "
+                        f"{_claim_ids(claims)}. Supersede the outdated one."
+                    ),
+                )
+            )
+
+    grams = sorted(
+        ((_trigrams(text), _NUMBER_PATTERN.findall(text), claim) for text, claim in distinct.items()),
+        key=lambda item: len(item[0]),
+    )
+    for index, (left, left_numbers, left_claim) in enumerate(grams):
+        for right, right_numbers, right_claim in grams[index + 1 :]:
+            if len(left) < _NEAR_DUPLICATE_SIMILARITY * len(right):
+                break  # sorted by size: every later claim is longer still
+            if left_numbers != right_numbers:
+                continue
+            shared = len(left & right)
+            if shared >= _NEAR_DUPLICATE_SIMILARITY * (len(left) + len(right) - shared):
+                issues.append(
+                    SemanticLintIssue(
+                        code="near_duplicate_claim",
+                        severity="warning",
+                        ref=f"claim:{left_claim.get('atom_id', '')}",
+                        message=f"Active claims are worded almost the same: {_claim_ids([left_claim, right_claim])}.",
+                    )
+                )
+    return issues
+
+
+def _lint_open_questions(
+    question_atoms: list[dict[str, object]], *, older_than_days: int, now: datetime
+) -> list[SemanticLintIssue]:
+    cutoff = now - timedelta(days=older_than_days)
+    issues: list[SemanticLintIssue] = []
+    for question in question_atoms:
+        seen = _parse_time(str(question.get("last_seen") or question.get("first_seen") or ""))
+        if str(question.get("status", "open")) != "open" or seen is None or seen >= cutoff:
+            continue
+        issues.append(
+            SemanticLintIssue(
+                code="stale_open_question",
+                severity="warning",
+                ref=f"question:{question.get('atom_id', '')}",
+                message=f"Question has been open for more than {older_than_days} days: {question.get('text', '')}",
+            )
+        )
+    return issues
+
+
 def _lint_duplicate_concepts(concept_atoms: list[dict[str, object]]) -> list[SemanticLintIssue]:
     by_name: dict[str, list[str]] = defaultdict(list)
     for concept in concept_atoms:
@@ -244,10 +343,8 @@ def _lint_atom_lifecycle(
                 )
             )
         elif status == "proposed" and event.ingested_at:
-            ingested = datetime.fromisoformat(event.ingested_at.replace("Z", "+00:00"))
-            if ingested.tzinfo is None:
-                ingested = ingested.replace(tzinfo=timezone.utc)
-            if ingested < backlog_cutoff:
+            ingested = _parse_time(event.ingested_at)
+            if ingested is not None and ingested < backlog_cutoff:
                 issues.append(
                     SemanticLintIssue(
                         code="atom_revision_backlog",
@@ -269,6 +366,36 @@ def _lint_atom_lifecycle(
                 )
             )
     return issues
+
+
+_MIN_CLAIM_CHARS = 12
+_NEAR_DUPLICATE_SIMILARITY = 0.85
+_NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _comparable_text(value: str) -> str:
+    return _normalize_name(re.sub(r"[`*\"'“”‘’]", "", value))
+
+
+def _trigrams(text: str) -> set[str]:
+    return {text[index : index + 3] for index in range(len(text) - 2)}
+
+
+def _claim_session(claim: dict[str, object]) -> str:
+    # Atoms written before session_id was recorded still carry the packet in atom_id.
+    return str(claim.get("session_id") or str(claim.get("atom_id", "")).rsplit("-claim-", 1)[0])
+
+
+def _claim_ids(claims: list[dict[str, object]]) -> str:
+    return ", ".join(str(claim.get("atom_id", "")) for claim in claims)
+
+
+def _parse_time(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _normalize_name(value: str) -> str:
