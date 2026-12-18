@@ -185,3 +185,33 @@ def test_refinalizing_a_packet_keeps_a_rejection(tmp_path: Path) -> None:
     assert second["Keep evidence ids on every claim"]["created_at"] == next(
         item["created_at"] for item in first if item["proposed_change"].startswith("Keep")
     )
+
+
+def test_legacy_candidates_age_from_ledger_and_keep_it_after_a_rewrite(tmp_path: Path) -> None:
+    from agent_context_substrate.review_queue import ReviewPlan, apply_review_plan
+
+    root = tmp_path / "acs"
+    legacy = [
+        {key: value for key, value in _candidate_dict("sess-1", index, f"Legacy claim {index}.").items() if key != "created_at"}
+        for index in (1, 2)
+    ]
+    _write_packet(root, "sess-1", legacy)
+    finalized = NOW - timedelta(days=60)
+    ledger = root / "data" / "index" / "session_ledger.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps({"session_finalize": {"sess-1": {"session_id": "sess-1", "updated_at": finalized.isoformat()}}}),
+        encoding="utf-8",
+    )
+    paths = HarnessPaths(project_root=root)
+
+    items = load_queue(paths)
+    assert {item.queued_at for item in items} == {finalized}
+
+    plan = ReviewPlan()
+    plan.add(items[0], "rejected")
+    apply_review_plan(paths, plan)
+    ledger.unlink()  # the age must now come from the stamped created_at, not the fresh file time
+
+    ages = {item.candidate_id: item.queued_at for item in load_queue(paths)}
+    assert ages == {"sess-1-candidate-1": finalized, "sess-1-candidate-2": finalized}

@@ -144,12 +144,17 @@ def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple
     markdown_path = safe_child_path(promotions_dir, packet_id, ".md", label="packet id")
     with promotions_lock(paths):
         previous = _read_promotion_list(json_path)
+        try:
+            previous_queued_at = datetime.fromtimestamp(json_path.stat().st_mtime, tz=timezone.utc)
+        except OSError:
+            previous_queued_at = None
         # Keep reviews across re-finalization and mark claims already queued elsewhere.
         payload = reconcile_new_candidates(
             paths=paths,
             packet_id=packet_id,
             candidates=candidates,
             previous=previous,
+            previous_queued_at=previous_queued_at,
         )
         write_promotion_file(json_path, payload)
     return json_path, markdown_path

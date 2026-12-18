@@ -69,14 +69,17 @@ def claim_key(target_page: object, proposed_change: object) -> tuple[str, str]:
 
 
 def load_queue(paths: HarnessPaths) -> list[QueueItem]:
+    """All candidates. Age comes from ``created_at``, else the packet's ledger time, else the file time."""
+
     items: list[QueueItem] = []
     promotions_dir = paths.project_root / "data" / "promotions"
     if not promotions_dir.exists():
         return items
+    ledger_times = _ledger_finalize_times(paths)
     for path in sorted(promotions_dir.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            queued_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+            file_time = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
         except (OSError, ValueError):
             continue
         if not isinstance(payload, list):
@@ -88,16 +91,18 @@ def load_queue(paths: HarnessPaths) -> list[QueueItem]:
                 confidence = float(raw.get("confidence") or 0.0)
             except (TypeError, ValueError):
                 confidence = 0.0
+            packet_id = str(raw.get("packet_id") or path.stem)
+            queued_at = _parse_time(raw.get("created_at")) or ledger_times.get(packet_id) or file_time
             items.append(
                 QueueItem(
                     candidate_id=str(raw["candidate_id"]),
-                    packet_id=str(raw.get("packet_id") or path.stem),
+                    packet_id=packet_id,
                     status=str(raw.get("status") or "unknown"),
                     target_page=str(raw.get("target_page") or ""),
                     kind=str(raw.get("kind") or ""),
                     confidence=confidence,
                     proposed_change=str(raw.get("proposed_change") or ""),
-                    queued_at=_parse_time(raw.get("created_at")) or queued_at,
+                    queued_at=queued_at,
                     path=path,
                 )
             )
@@ -225,6 +230,8 @@ def apply_review_plan(
     if not plan.changes:
         return {}
     reviewed_at = datetime.now(timezone.utc).isoformat()
+    # Rewriting a file changes its time, so first record the age of candidates that lack created_at.
+    queued_at = {item.candidate_id: item.queued_at.isoformat() for item in load_queue(paths)}
     written: Counter[str] = Counter()
     promotions_dir = paths.project_root / "data" / "promotions"
     with promotions_lock(paths):
@@ -239,6 +246,8 @@ def apply_review_plan(
             for raw in payload:
                 if not isinstance(raw, dict):
                     continue
+                if not raw.get("created_at") and str(raw.get("candidate_id") or "") in queued_at:
+                    raw["created_at"] = queued_at[str(raw["candidate_id"])]
                 change = plan.changes.get(str(raw.get("candidate_id") or ""))
                 if change is None or raw.get("status") not in ACTIVE_STATUSES:
                     continue
@@ -278,6 +287,7 @@ def reconcile_new_candidates(
     candidates: list[PromotionCandidate],
     previous: list[Mapping[str, Any]] | None,
     now: datetime | None = None,
+    previous_queued_at: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Serialize a packet's fresh candidates, keeping earlier reviews and marking duplicates.
 
@@ -295,6 +305,8 @@ def reconcile_new_candidates(
         key = claim_key(raw.get("target_page"), raw.get("proposed_change"))
         if raw.get("created_at"):
             first_seen.setdefault(key, str(raw["created_at"]))
+        elif previous_queued_at is not None:
+            first_seen.setdefault(key, previous_queued_at.isoformat())
         if raw.get("status") not in ACTIVE_STATUSES:
             reviewed.setdefault(key, raw)
     created_at = (now or datetime.now(timezone.utc)).isoformat()
@@ -345,6 +357,24 @@ def render_queue_markdown(summary: Mapping[str, Any]) -> str:
             f"{row['mean_confidence']} | {group} | {sample} |"
         )
     return "\n".join(lines)
+
+
+def _ledger_finalize_times(paths: HarnessPaths) -> dict[str, datetime]:
+    """Packet id -> when its session was last finalized (session id doubles as packet id)."""
+
+    try:
+        payload = json.loads((paths.index_dir / "session_ledger.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    records = payload.get("session_finalize") if isinstance(payload, dict) else None
+    times: dict[str, datetime] = {}
+    if isinstance(records, dict):
+        for session_id, record in records.items():
+            if isinstance(record, dict):
+                parsed = _parse_time(record.get("updated_at"))
+                if parsed is not None:
+                    times[str(session_id)] = parsed
+    return times
 
 
 def _group_key(item: QueueItem, group_by: str) -> str:
