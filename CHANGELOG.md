@@ -8,6 +8,8 @@ All notable changes to Agent Context Substrate are summarized here.
 - Add read-only `health` for recovery quality, summary backends, review backlog, write-judge outcomes, job state and export storage against default targets (`--json`, `--fail-on-warn`).
 - Add `rebuild-recovery-briefs` (`--dry-run`, `--session-id`) to backfill recovery briefs for finalized sessions.
 - LLM summary prompts ask for concrete next steps in `next_actions` when work is unfinished.
+- The Claude Code plugin adds a SessionStart hook: a new session (`startup`, `/clear`) receives the newest recovery brief from the same workspace as `additionalContext`, within a 4,000-character budget. Off switch: `ACS_SESSION_START=0` or `session_start_enabled=false`.
+- Add read-only `session-context` to preview that context for a folder.
 
 ## v0.2.3
 

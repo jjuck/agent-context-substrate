@@ -10,6 +10,7 @@ The Claude Code adapter runs the same flow as Codex: **Stop hook → durable que
 2. `hooks/claude_stop_finalize.py` does nothing when `stop_hook_active` is true. Otherwise it records the transcript fingerprint (path, mtime, size) in `<PROJECT_ROOT>/data/index/claude_jobs.sqlite3`, launches a hidden `claude-worker`, and prints `{"continue": true, "suppressOutput": true}`. It never blocks the turn; errors become a `systemMessage` warning.
 3. The worker runs `claude-finalize`, which parses `~/.claude/projects/<encoded cwd>/<session_id>.jsonl` into a `SessionBundle` (user and assistant text, tool calls, tool results; thinking, meta, and sidechain entries are dropped) and runs the shared finalize pipeline: raw export, context packet, v2 summaries, judge-guarded wiki writes, lint, and the recovery brief.
 4. A newer stop supersedes older queued jobs for the same session. The worker re-checks the fingerprint and config digest before and after finalizing, retries transient failures, and dead-letters exhausted jobs. Claude and Codex workers share `codex_finalize.lock`, so only one adapter writes the wiki at a time.
+5. When a new session starts (`startup` or `/clear`), `hooks/claude_session_start.py` looks up the newest finalized recovery brief from a Claude Code or Codex session whose working directory is the new session's `cwd` or a folder inside it, finalized within the last 14 days. It adds that brief as `additionalContext`: next actions first, then open questions, progress, decisions, risks and critical files, within 4,000 characters (about 1,000 tokens). The text is labeled as notes from a past session, not instructions. Nothing is added when no brief matches, and the hook never blocks or warns. Turn it off with `ACS_SESSION_START=0` or `"session_start_enabled": false`; preview it with `agent-context-substrate session-context --cwd PATH`.
 
 Summaries and the wiki write judge use the configured LLM backend. With `summary_mode=auto` and `wiki_write_judge_mode=auto`, Claude Code sessions run on **Claude Code itself** (`llm_cli=claude`, the `setup-claude` default):
 
@@ -47,6 +48,7 @@ The packaged assets directory is a local marketplace named `acs-local`:
     .claude-plugin/plugin.json
     hooks/hooks.json
     hooks/claude_stop_finalize.py
+    hooks/claude_session_start.py
     skills/agent-context-substrate/SKILL.md
 ```
 
@@ -126,3 +128,7 @@ These are the Claude-specific keys. The rest (`summary_*`, `wiki_*`, `worker_*`,
 | `llm_cli` | `claude` (default): auto summaries and the auto wiki judge try Claude Code, then Codex. `codex`: Codex only |
 | `claude_cli_command` | Claude Code executable; `setup-claude` records it when found (`--claude-cli-command` to set it) |
 | `claude_model` | Model for the Claude Code backend (default `sonnet`) |
+| `session_start_enabled` | `false` turns off the SessionStart recovery context (default `true`; `ACS_SESSION_START=0` also turns it off) |
+| `session_start_sources` | SessionStart sources that get context (default `["startup", "clear"]`; add `resume` or `compact` to widen it) |
+| `session_start_max_chars` | Character budget for the injected brief (default `4000`) |
+| `session_start_max_age_days` | Ignore briefs finalized longer ago (default `14`) |

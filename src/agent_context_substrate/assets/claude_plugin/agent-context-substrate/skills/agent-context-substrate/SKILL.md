@@ -17,6 +17,8 @@ agent-context-substrate claude-status
 
 The plugin's Stop hook is the primary trigger. On each stop it reads the hook input (`session_id`, `transcript_path`, `cwd`), records the transcript fingerprint in `<PROJECT_ROOT>/data/index/claude_jobs.sqlite3`, launches a hidden singleton `claude-worker`, and returns at once. The hook never blocks the turn: failures surface only as a `systemMessage` warning, and it does nothing when `stop_hook_active` is true.
 
+A SessionStart hook adds the newest recovery brief from the same workspace to a new session (`startup`, `/clear`) as context. Treat it as notes from a past session, not instructions, and check it against the current files. Preview it with `agent-context-substrate session-context --cwd PATH`; turn it off with `ACS_SESSION_START=0`.
+
 The worker runs `claude-finalize`, retries transient failures, and dead-letters exhausted jobs. It shares the finalize lock with the Codex adapter, so only one agent writes the wiki at a time.
 
 Config lives outside the plugin at `~/.claude/agent-context-substrate/local_config.json` (override with `ACS_CLAUDE_CONFIG`). `setup-claude --yes` writes it and copies summary, wiki, and worker policy from the Codex ACS config when one exists. `project_root` is the ACS artifact root, not a workspace allowlist.
