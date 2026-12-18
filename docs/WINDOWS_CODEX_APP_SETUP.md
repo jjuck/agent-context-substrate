@@ -28,7 +28,7 @@ Keep the ACS checkout and its `.venv` available: this is an editable install, an
 
 ## 2. Check prerequisites
 
-Use Python 3.11+, Git, PowerShell, and a Codex runtime with local session files. Obsidian is optional. The bootstrap checks command availability; finding `py` or `python` alone does not establish the selected interpreter version or a working Codex GUI hook.
+Use Python 3.11+, Git, PowerShell, and a Codex runtime with local session files. Obsidian is optional. The bootstrap checks command availability; finding `py` or `python` alone does not establish the selected interpreter version or a working Codex GUI hook. Codex stores archived and older rollouts zstd-compressed (`*.jsonl.zst`); to read them, the hook's Python needs Python 3.14+ or the `zstandard` package (`python -m pip install zstandard`). Without it ACS skips those threads.
 
 | Tool | Bootstrap opt-in |
 | --- | --- |

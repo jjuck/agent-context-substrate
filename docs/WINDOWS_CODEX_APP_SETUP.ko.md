@@ -28,7 +28,7 @@ ACS checkout과 `.venv`를 유지하세요. Editable install이며 설치된 hoo
 
 ## 2. 준비물 확인
 
-Python 3.11+, Git, PowerShell, 로컬 세션 파일을 제공하는 Codex runtime을 사용하세요. Obsidian은 선택 사항입니다. Bootstrap은 명령 존재 여부를 확인합니다. `py`나 `python`을 찾았다는 것만으로 선택된 interpreter 버전이나 Codex GUI hook 동작을 확인할 수는 없습니다.
+Python 3.11+, Git, PowerShell, 로컬 세션 파일을 제공하는 Codex runtime을 사용하세요. Obsidian은 선택 사항입니다. Bootstrap은 명령 존재 여부를 확인합니다. `py`나 `python`을 찾았다는 것만으로 선택된 interpreter 버전이나 Codex GUI hook 동작을 확인할 수는 없습니다. Codex는 보관된 세션과 오래된 세션의 rollout을 zstd로 압축해 `*.jsonl.zst`로 저장합니다. 이 파일을 읽으려면 hook이 쓰는 Python이 3.14 이상이거나 `zstandard` 패키지(`python -m pip install zstandard`)가 있어야 합니다. 없으면 ACS는 그 스레드를 건너뜁니다.
 
 | 도구 | Bootstrap 설치 옵션 |
 | --- | --- |

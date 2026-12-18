@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import IO, Any, Iterable
+import io
 import json
 import os
 import re
@@ -13,6 +14,9 @@ from .session_bundle import SessionBundle, SessionMessage
 
 
 DEFAULT_MAX_TOOL_OUTPUT_CHARS = 12_000
+# Codex stores older and archived rollouts as zstd-compressed `rollout-*.jsonl.zst`.
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
 _SENSITIVE_KEY_RE = re.compile(r"(?i)(api[_-]?key|authorization|bearer|password|secret|token)\s*[:=]\s*([^\s,\"]+)")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _UUID_THREAD_ID_SUFFIX_RE = re.compile(
@@ -209,7 +213,7 @@ def _resolve_thread_record(
             return record
     fallback = _find_rollout_path_by_thread_id(resolve_codex_home(codex_home), thread_id=thread_id)
     if fallback is not None:
-        return CodexThreadRecord(thread_id=thread_id, rollout_path=fallback, title=fallback.stem)
+        return CodexThreadRecord(thread_id=thread_id, rollout_path=fallback, title=_rollout_stem(fallback))
     raise KeyError(f"Codex thread not found: {thread_id}")
 
 
@@ -273,12 +277,12 @@ def _discover_threads_from_rollout_glob(root: Path) -> list[CodexThreadRecord]:
     records: list[CodexThreadRecord] = []
     if not session_root.exists():
         return records
-    for path in sorted(session_root.rglob("rollout-*.jsonl"), key=lambda item: item.stat().st_mtime, reverse=True):
+    for path in sorted(_rollout_files(session_root), key=lambda item: item.stat().st_mtime, reverse=True):
         record = CodexThreadRecord(
             thread_id=_thread_id_from_rollout_path(path),
             rollout_path=path,
             updated_at=None,
-            title=path.stem,
+            title=_rollout_stem(path),
         )
         if not _is_internal_summary_thread(record):
             records.append(record)
@@ -299,7 +303,7 @@ def _find_rollout_path_by_thread_id(root: Path, *, thread_id: str) -> Path | Non
         return None
     matches = [
         path
-        for path in session_root.rglob(f"rollout-*{thread_id}.jsonl")
+        for path in _rollout_files(session_root, pattern=f"rollout-*{thread_id}.jsonl*")
         if _thread_id_from_rollout_path(path) == thread_id
     ]
     if not matches:
@@ -307,8 +311,24 @@ def _find_rollout_path_by_thread_id(root: Path, *, thread_id: str) -> Path | Non
     return max(matches, key=lambda path: path.stat().st_mtime)
 
 
+def _rollout_files(session_root: Path, *, pattern: str = "rollout-*.jsonl*") -> list[Path]:
+    """Rollout files, plain or zstd-compressed; a plain copy wins over a compressed one."""
+
+    found = [path for path in session_root.rglob(pattern) if path.name.endswith(_ROLLOUT_SUFFIXES)]
+    plain = {path.with_name(path.name + ".zst") for path in found if path.name.endswith(".jsonl")}
+    return [path for path in found if path not in plain]
+
+
+def _rollout_stem(path: Path) -> str:
+    name = path.name
+    for suffix in (".jsonl.zst", ".jsonl"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return path.stem
+
+
 def _thread_id_from_rollout_path(path: Path) -> str:
-    stem = path.stem
+    stem = _rollout_stem(path)
     suffix = stem.removeprefix("rollout-")
     match = _UUID_THREAD_ID_SUFFIX_RE.search(suffix)
     if match is not None:
@@ -362,8 +382,41 @@ def _looks_like_internal_summary_prompt(value: str | None) -> bool:
     return bool(value and value.startswith(_INTERNAL_CODEX_SUMMARY_PROMPT_PREFIXES))
 
 
+class RolloutUnreadableError(OSError):
+    """A rollout exists but cannot be decoded here (e.g. zstd without a decoder)."""
+
+
+def _open_rollout_text(path: Path) -> IO[str]:
+    """Open a rollout as UTF-8 text, transparently decompressing zstd rollouts."""
+
+    path = Path(path)
+    with path.open("rb") as probe:
+        magic = probe.read(len(_ZSTD_MAGIC))
+    if magic != _ZSTD_MAGIC:
+        return path.open("r", encoding="utf-8", errors="replace")
+    return io.TextIOWrapper(_open_zstd_binary(path), encoding="utf-8", errors="replace")
+
+
+def _open_zstd_binary(path: Path) -> IO[bytes]:
+    try:
+        from compression import zstd  # type: ignore[import-not-found]  # Python 3.14+
+    except ImportError:
+        pass
+    else:
+        return zstd.open(path, "rb")
+    try:
+        import zstandard  # type: ignore[import-not-found]
+    except ImportError:
+        raise RolloutUnreadableError(
+            f"Codex rollout {path} is zstd-compressed; install the 'zstandard' package "
+            "(python -m pip install zstandard) or use Python 3.14+ to read it"
+        ) from None
+    handle = path.open("rb")
+    return zstandard.ZstdDecompressor().stream_reader(handle, read_across_frames=True, closefd=True)
+
+
 def _iter_rollout_payloads(path: Path) -> Iterable[tuple[int, str | None, dict[str, Any]]]:
-    with path.open("r", encoding="utf-8") as handle:
+    with _open_rollout_text(path) as handle:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
                 continue

@@ -329,3 +329,122 @@ def test_codex_preserves_envelope_text_with_image_attachment(tmp_path: Path) -> 
     bundle = build_codex_session_bundle(thread_id="test", rollout_path=path)
     assert len(bundle.messages) == 1
     assert bundle.messages[0].content == _INSTRUCTIONS
+
+
+_ZSTD_THREAD_ID = "019f9221-420e-7653-b43a-0252f5c85277"
+_ZSTD_EVENTS = [
+    {"type": "user_message", "message": "Summarize the 압축 rollout"},
+    {"type": "agent_message", "message": "Done."},
+]
+
+
+def _rollout_bytes(events: list[dict[str, object]]) -> bytes:
+    return "".join(
+        json.dumps({"timestamp": "2026-06-01T00:00:00Z", "payload": event}, ensure_ascii=False) + "\n"
+        for event in events
+    ).encode("utf-8")
+
+
+class _FakeZstandard:
+    """Stands in for the `zstandard` package: the 'frame' is the magic number plus plain bytes."""
+
+    class ZstdDecompressor:
+        def stream_reader(self, handle, *, read_across_frames: bool = False, closefd: bool = True):
+            import io
+
+            data = handle.read()
+            if closefd:
+                handle.close()
+            assert data[:4] == b"\x28\xb5\x2f\xfd"
+            return io.BytesIO(data[4:])
+
+
+def _block_stdlib_zstd(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "compression" or name.startswith("compression."):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+def test_zstd_rollouts_are_discovered_and_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    _block_stdlib_zstd(monkeypatch)
+    monkeypatch.setitem(sys.modules, "zstandard", _FakeZstandard)
+    codex_home = tmp_path / "codex"
+    rollout_path = codex_home / "sessions" / "2026" / "07" / f"rollout-2026-07-24T12-18-00-{_ZSTD_THREAD_ID}.jsonl.zst"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_bytes(b"\x28\xb5\x2f\xfd" + _rollout_bytes(_ZSTD_EVENTS))
+
+    threads = discover_codex_threads(codex_home=codex_home)
+    bundle = build_codex_session_bundle(thread_id=_ZSTD_THREAD_ID, codex_home=codex_home)
+
+    assert [(thread.thread_id, thread.title) for thread in threads] == [
+        (_ZSTD_THREAD_ID, f"rollout-2026-07-24T12-18-00-{_ZSTD_THREAD_ID}")
+    ]
+    assert [message.role for message in bundle.messages] == ["user", "assistant"]
+    assert "압축 rollout" in bundle.messages[0].content
+
+
+def test_plain_rollout_wins_over_compressed_copy(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    plain = codex_home / "sessions" / f"rollout-2026-07-24T12-18-00-{_ZSTD_THREAD_ID}.jsonl"
+    _write_rollout(plain, _ZSTD_EVENTS)
+    plain.with_name(plain.name + ".zst").write_bytes(b"\x28\xb5\x2f\xfd" + b"not decodable here")
+
+    threads = discover_codex_threads(codex_home=codex_home)
+
+    assert [thread.rollout_path for thread in threads] == [plain]
+
+
+def test_zstd_rollout_without_decoder_does_not_break_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from agent_context_substrate.codex_source import RolloutUnreadableError
+
+    _block_stdlib_zstd(monkeypatch)
+    monkeypatch.setitem(sys.modules, "zstandard", None)  # import raises ImportError
+    codex_home = tmp_path / "codex"
+    archived = codex_home / "archived_sessions" / f"rollout-2026-07-24T12-18-00-{_ZSTD_THREAD_ID}.jsonl.zst"
+    archived.parent.mkdir(parents=True)
+    archived.write_bytes(b"\x28\xb5\x2f\xfd" + b"\xb5compressed")
+    live = codex_home / "sessions" / "rollout-thread-1.jsonl"
+    _write_rollout(live, [{"type": "user_message", "message": "Current thread"}])
+    _write_state(codex_home, thread_id=_ZSTD_THREAD_ID, rollout_path=archived, archived=1)
+
+    threads = discover_codex_threads(codex_home=codex_home, include_archived=True)
+
+    assert {thread.thread_id for thread in threads} == {_ZSTD_THREAD_ID, "thread-1"}
+    with pytest.raises(RolloutUnreadableError, match="zstandard"):
+        build_codex_session_bundle(thread_id=_ZSTD_THREAD_ID, codex_home=codex_home)
+
+
+def test_rollout_with_invalid_utf8_bytes_is_still_read(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rollout_path = codex_home / "sessions" / "rollout-thread-1.jsonl"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_bytes(b"\xb5 not json\n" + _rollout_bytes(_ZSTD_EVENTS))
+
+    bundle = build_codex_session_bundle(thread_id="thread-1", codex_home=codex_home)
+
+    assert [message.role for message in bundle.messages] == ["user", "assistant"]
+
+
+def test_real_zstd_rollout_round_trip(tmp_path: Path) -> None:
+    zstandard = pytest.importorskip("zstandard")
+    codex_home = tmp_path / "codex"
+    rollout_path = codex_home / "sessions" / f"rollout-2026-07-24T12-18-00-{_ZSTD_THREAD_ID}.jsonl.zst"
+    rollout_path.parent.mkdir(parents=True)
+    rollout_path.write_bytes(zstandard.ZstdCompressor().compress(_rollout_bytes(_ZSTD_EVENTS)))
+
+    bundle = build_codex_session_bundle(thread_id=_ZSTD_THREAD_ID, codex_home=codex_home)
+
+    assert "압축 rollout" in bundle.messages[0].content
