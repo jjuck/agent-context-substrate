@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from .promotions import PromotionCandidate
 from .safe_paths import safe_wiki_target_path
 from .wiki_config import load_wiki_config
 from .wiki_placement import WikiPlacement, safe_resolved_wiki_placement
+from .wiki_page_body import WikiPageBody, mentioned_pages, merge_revision, rewrite_page_body
 from .wiki_pages import collect_durable_wiki_pages
 
 MANAGED_CLAIMS_START = "<!-- acs:auto:claims:start -->"
@@ -24,6 +26,8 @@ FUTURE_WIKI_PATCH_OPERATIONS = frozenset(
     {"replace_section", "add_alias", "mark_deprecated", "merge_pages", "split_page"}
 )
 _TRANSIENT_SMOKE_TEST_PATTERN = re.compile(r"(?i)\bsmoke(?:-|\s*)test\b|\btest\b|테스트")
+# Lines already on a page may be a person's: only ACS's own smoke-test results are removed.
+_SMOKE_TEST_LINE_PATTERN = re.compile(r"(?i)\bsmoke(?:-|\s*)test\b")
 
 
 @dataclass(frozen=True)
@@ -129,7 +133,14 @@ def plan_wiki_patch_proposal(
     write_mode: str = "managed",
     judge_mode: str = "off",
     judge_verdict: str | None = None,
+    packet_candidates: list[PromotionCandidate] | None = None,
 ) -> WikiPatchProposal:
+    """Plan page writes for ``candidates``.
+
+    ``packet_candidates`` is the packet's full list when ``candidates`` is a selection from
+    it. Statements in it stay current on their page even though they are not written now.
+    """
+
     if write_mode not in {"managed", "flexible"}:
         raise ValueError(f"Unsupported wiki write_mode: {write_mode}")
     operations: list[WikiPatchOperation] = []
@@ -138,6 +149,11 @@ def plan_wiki_patch_proposal(
             packet_id=packet_id,
             candidates=candidates,
             wiki_root=wiki_root,
+            still_current=[
+                candidate.proposed_change
+                for candidate in (packet_candidates if packet_candidates is not None else candidates)
+                if candidate.status in {"pending", "accepted", "applied"}
+            ],
         )
         return WikiPatchProposal(
             proposal_id=f"{packet_id}-wiki-patch-proposal",
@@ -200,6 +216,7 @@ def _plan_flexible_wiki_patch_operations(
     packet_id: str,
     candidates: list[PromotionCandidate],
     wiki_root: Path,
+    still_current: list[str],
 ) -> list[WikiPatchOperation]:
     config = load_wiki_config(wiki_root)
     grouped: dict[str, tuple[str, Path, WikiPlacement, list[PromotionCandidate]]] = {}
@@ -228,6 +245,7 @@ def _plan_flexible_wiki_patch_operations(
             target_path=target_path,
             existing_text=existing_text,
             wiki_root=wiki_root,
+            still_current=still_current,
         )
         primary_candidate = target_candidates[0]
         operations.append(
@@ -260,7 +278,7 @@ def _is_transient_validation_candidate(candidate: PromotionCandidate) -> bool:
 def _remove_transient_validation_lines(markdown: str) -> str:
     lines = [
         line for line in markdown.splitlines()
-        if not _TRANSIENT_SMOKE_TEST_PATTERN.search(line)
+        if not _SMOKE_TEST_LINE_PATTERN.search(line)
     ]
     return "\n".join(lines).rstrip() + ("\n" if markdown.endswith("\n") else "")
 
@@ -410,21 +428,28 @@ def _flexible_page_revision_for_candidates(
     target_path: Path,
     existing_text: str,
     wiki_root: Path,
+    still_current: list[str],
 ) -> str:
     title = placement.title or _title_for_target(target_path)
     evidence = _candidate_evidence(candidates)
-    addition = _flexible_candidate_notes(candidates)
+    texts = [candidate.proposed_change for candidate in candidates]
+    related = mentioned_pages(texts, _existing_wiki_page_stems(wiki_root), exclude=target_path.stem)
+
+    def add_revision(page: WikiPageBody) -> None:
+        merge_revision(
+            page, texts=texts, evidence=evidence, still_current=still_current, date=date.today().isoformat()
+        )
+        linked = "\n".join([*page.preamble, *page.related])
+        page.related.extend(f"- [[{name}]]" for name in related if f"[[{name}]]" not in linked)
+
     if existing_text.strip():
-        existing_text = _remove_transient_validation_lines(existing_text)
         base = _ensure_flexible_page_frontmatter(
-            markdown=existing_text.rstrip(),
+            markdown=_remove_transient_validation_lines(existing_text).rstrip(),
             placement=placement,
             evidence=evidence,
         )
-        if all(candidate.proposed_change in existing_text for candidate in candidates):
-            return base + "\n"
-        return f"{base}\n\n{addition}\n"
-    related_links = _related_wikilinks_for_candidates(candidates=candidates, wiki_root=wiki_root, target_path=target_path)
+        language = _frontmatter_value(base, "lang") or placement.language
+        return rewrite_page_body(base + "\n", language=language, edit=add_revision)
     frontmatter = [
         "---",
         f"title: {title}",
@@ -441,29 +466,9 @@ def _flexible_page_revision_for_candidates(
             "---",
         ]
     )
-    return "\n".join(
-        [
-            *frontmatter,
-            f"# {title}",
-            "",
-            "## Current Understanding",
-            "",
-            *_claim_lines(candidates),
-            "",
-            *_related_pages_section(related_links),
-            "## Sources and Evidence",
-            *_evidence_lines(evidence),
-            "",
-        ]
+    return rewrite_page_body(
+        "\n".join([*frontmatter, f"# {title}", ""]), language=placement.language, edit=add_revision
     )
-
-
-def _flexible_candidate_notes(candidates: list[PromotionCandidate]) -> str:
-    lines: list[str] = ["## Current Understanding", ""]
-    lines.extend(_claim_lines(candidates))
-    evidence = _candidate_evidence(candidates)
-    lines.extend(["", "## Sources and Evidence", *_evidence_lines(evidence)])
-    return "\n".join(lines)
 
 
 def _ensure_flexible_page_frontmatter(*, markdown: str, placement: WikiPlacement, evidence: list[str]) -> str:
@@ -530,11 +535,17 @@ def _merged_sources_json(line: str, evidence: list[str]) -> str:
             parsed = []
         if isinstance(parsed, list):
             existing = [str(item) for item in parsed]
+    # The same session with a newer message list replaces its old entry.
+    sessions = {item.split("#", 1)[0] for item in evidence if "#messages=" in item}
+    existing = [item for item in existing if "#messages=" not in item or item.split("#", 1)[0] not in sessions]
     return json.dumps(_dedupe([*existing, *evidence]), ensure_ascii=False)
 
 
-def _claim_lines(candidates: list[PromotionCandidate]) -> list[str]:
-    return [f"- {claim}" for claim in _dedupe([candidate.proposed_change for candidate in candidates]) if claim]
+def _frontmatter_value(markdown: str, key: str) -> str:
+    for line in markdown.split("\n---\n", 1)[0].splitlines():
+        if _frontmatter_key(line) == key:
+            return line.split(":", 1)[1].strip().strip("'\"")
+    return ""
 
 
 def _candidate_evidence(candidates: list[PromotionCandidate]) -> list[str]:
@@ -542,36 +553,6 @@ def _candidate_evidence(candidates: list[PromotionCandidate]) -> list[str]:
     for candidate in candidates:
         evidence.extend(candidate.evidence)
     return _dedupe(evidence)
-
-
-def _evidence_lines(evidence: list[str]) -> list[str]:
-    if not evidence:
-        return ["- review required before these claims are promoted"]
-    return [f"- `{item}`" for item in evidence]
-
-
-def _related_pages_section(related_links: list[str]) -> list[str]:
-    if not related_links:
-        return []
-    return ["## Related Pages", "", *[f"- [[{link}]]" for link in related_links], ""]
-
-
-def _related_wikilinks_for_candidates(
-    *,
-    candidates: list[PromotionCandidate],
-    wiki_root: Path,
-    target_path: Path,
-) -> list[str]:
-    existing_pages = _existing_wiki_page_stems(wiki_root)
-    target_stem = target_path.stem
-    related: list[str] = []
-    for candidate in candidates:
-        candidate_target = Path(_target_file_for_candidate(candidate)).stem
-        if candidate_target in existing_pages and candidate_target != target_stem:
-            related.append(candidate_target)
-    if not related:
-        related.extend(stem for stem in existing_pages if stem != target_stem)
-    return _dedupe(related)[:3]
 
 
 def _existing_wiki_page_stems(wiki_root: Path) -> set[str]:
@@ -588,13 +569,6 @@ def _dedupe(items: list[str]) -> list[str]:
         seen.add(normalized)
         deduped.append(normalized)
     return deduped
-
-
-def _evidence_sentence(evidence: list[str]) -> str:
-    if not evidence:
-        return "Evidence: review required before this claim is promoted."
-    rendered = ", ".join(f"`{item}`" for item in evidence)
-    return f"Evidence: {rendered}"
 
 
 def _title_for_target(target_path: Path) -> str:

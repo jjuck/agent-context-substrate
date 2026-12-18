@@ -518,6 +518,7 @@ def _run_codex_wiki_auto_steps(
     final_proposal = plan_wiki_patch_proposal(
         packet_id=packet_id,
         candidates=selected_candidates,
+        packet_candidates=candidates,
         wiki_root=wiki_root,
         write_mode=write_mode,
         judge_mode=wiki_write_judge_mode,

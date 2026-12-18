@@ -300,6 +300,29 @@ agent-context-substrate prune-exports --project-root . --older-than-days 30 --ye
 - finalize lock을 잡고 실행하며, symlink와 junction은 따라가지 않습니다. 자동 실행은 없습니다.
 - 압축된 파일이 있는 상태에서 이 기능이 없는 이전 버전으로 되돌리면 해당 raw를 읽지 못합니다. 이때는 `gunzip`으로 풀면 됩니다.
 
+#### 위키 페이지 본문 구조와 정리 (`wiki-tidy`)
+
+flexible 쓰기는 페이지에 섹션을 덧붙이지 않고 [`wiki_page_body.py`](../src/agent_context_substrate/wiki_page_body.py)로 본문 하나를 갱신합니다. 제목은 페이지의 `lang`을 따릅니다.
+
+- 제목 아래 `> 한 줄 정의`: 사람이 쓰거나 `wiki-tidy --definitions`로 넣습니다. 자동 쓰기는 정의를 만들지 않고, 있는 정의는 바꾸지 않습니다. index 요약은 이 정의를, 없으면 첫 번째 현재 문장을 씁니다.
+- `현재 이해`: 문장마다 출처 세션을 가리키는 각주가 붙습니다. 같은 세션이 다시 finalize되면 새 문장이 그 세션의 이전 문장을 대신합니다. 다른 세션이 함께 뒷받침하는 문장은 남습니다.
+- `이전 기록`: 새 버전에서 빠진 문장을 접힌 callout(Obsidian의 접기 상자)으로 보관합니다. 숫자가 모두 포함되고 문구가 비슷한(글자 3-gram 유사도 0.55 이상) 문장만 중복으로 보고 버립니다.
+- `관련 문서`: 문장에 이름이 실제로 나온 페이지만 연결합니다.
+- `출처와 근거`: 세션당 각주 하나입니다. claim id와 메시지 번호는 frontmatter `sources`에 남습니다.
+- 사람이 쓴 문단, 다른 섹션, 각주는 그대로 둡니다.
+
+예전 방식으로 쌓인 페이지는 한 번 정리합니다.
+
+```bash
+agent-context-substrate wiki-tidy --project-root . --wiki-root <WIKI>                                  # 미리보기
+agent-context-substrate wiki-tidy --project-root . --wiki-root <WIKI> --definitions defs.json --yes    # 적용
+```
+
+- 바뀌는 파일은 먼저 `data/wiki_patches/tidy-backups/<시각>/`에 복사하고, 쓰기가 실패하면 되돌립니다. wiki writer lock을 잡고 실행합니다.
+- 예전 형식 페이지의 관련 문서가 링크 3개 이하뿐이면 자동 생성된 무관한 링크로 보고 다시 계산합니다.
+- `index.md`에서는 ACS가 쓴 요약만 바꾸고 중복 줄을 합칩니다. 사람이 쓴 설명은 그대로 둡니다.
+- 페이지는 삭제하지 않습니다. 시험용으로 보이는 페이지는 `looks_like_test_page`로 알리기만 합니다.
+
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 
 ## 8. 설치와 이식성
