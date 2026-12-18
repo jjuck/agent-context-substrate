@@ -84,6 +84,7 @@ from .commands.legacy_promotions import (
     handle_run_e2e_pipeline_command,
 )
 from .commands.lint_wiki import handle_lint_wiki_command
+from .commands.wiki_compile import handle_wiki_compile_command, register_wiki_compile_command
 from .commands.wiki_tidy import handle_wiki_tidy_command, register_wiki_tidy_command
 from .commands.wiki_patches import (
     handle_apply_wiki_patch_command,
@@ -232,6 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_retrieval_eval_command(subparsers)
     register_prune_exports_command(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_wiki_compile_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_wiki_tidy_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_build_retrieval_eval_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
@@ -969,6 +971,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "eval-retrieval":
         return handle_eval_retrieval_command(args=args)
 
+    if args.command == "wiki-compile":
+        return handle_wiki_compile_command(args=args)
     if args.command == "wiki-tidy":
         return handle_wiki_tidy_command(args=args)
 

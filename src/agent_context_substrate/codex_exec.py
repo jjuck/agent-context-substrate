@@ -13,6 +13,7 @@ from .codex_cli import resolve_codex_command
 
 CodexRunner = Callable[..., subprocess.CompletedProcess[str]]
 
+MAX_ARGUMENT_PROMPT_CHARS = 20_000
 WORKER_TEMP_PREFIX = ".acs-codex-worker-"
 # A worker run is bounded by its timeout (seconds to minutes); anything this old is a leftover.
 STALE_WORKER_TEMP_SECONDS = 6 * 60 * 60
@@ -63,8 +64,10 @@ class CodexExecRuntime:
         project_root: Path | str,
         timeout_seconds: int = 90,
         model: str | None = None,
+        reasoning_effort: str = "low",
         runner: CodexRunner | None = None,
     ) -> None:
+        self.reasoning_effort = reasoning_effort
         self.codex_command = codex_command
         self.project_root = Path(project_root).expanduser()
         self.timeout_seconds = max(1, int(timeout_seconds))
@@ -122,7 +125,7 @@ class CodexExecRuntime:
             "-c",
             "service_tier=fast",
             "-c",
-            "model_reasoning_effort=low",
+            f"model_reasoning_effort={self.reasoning_effort}",
             "-c",
             "features.hooks=false",
         ]
@@ -141,7 +144,11 @@ class CodexExecRuntime:
         error_label: str,
         timeout_seconds: int,
     ) -> subprocess.CompletedProcess[str]:
-        command = self.build_command(prompt=prompt, schema_path=schema_path)
+        # Windows limits a command line to 32,767 characters; longer prompts go through stdin ("-").
+        by_stdin = len(prompt) > MAX_ARGUMENT_PROMPT_CHARS
+        command = self.build_command(prompt="-" if by_stdin else prompt, schema_path=schema_path)
+        # Otherwise an inherited open stdin makes codex wait for more input.
+        stdin: dict[str, object] = {"input": prompt} if by_stdin else {"stdin": subprocess.DEVNULL}
         result = self.runner(
             command,
             cwd=str(self.project_root),
@@ -149,8 +156,7 @@ class CodexExecRuntime:
             encoding="utf-8",
             errors="replace",
             capture_output=True,
-            # The prompt is an argument; an inherited open stdin makes codex wait for more input.
-            stdin=subprocess.DEVNULL,
+            **stdin,
             timeout=timeout_seconds,
             check=False,
             shell=False,

@@ -21,6 +21,7 @@ data/atoms/
 data/promotions/
 data/wiki_decisions/
 data/wiki_patches/
+data/wiki_compile/
 data/lint/
 data/cache/
 data/index/session_ledger.json
@@ -45,6 +46,7 @@ data/index/claude_jobs.sqlite3*
 data/index/claude_worker.lock
 data/index/claude_worker_status.json
 data/index/wiki_writer.lock
+data/index/wiki_compile.lock
 data/logs/
 
 # Local Hermes session plans/cache
