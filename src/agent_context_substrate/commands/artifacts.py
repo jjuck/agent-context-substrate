@@ -71,7 +71,7 @@ def register_artifact_commands(
     )
     review_promotion.add_argument(
         "--status",
-        choices=["pending", "accepted", "rejected", "superseded", "applied"],
+        choices=["pending", "accepted", "rejected", "superseded", "applied", "expired", "duplicate"],
         help="Direct status override; kept for script compatibility",
     )
     review_promotion.add_argument("--reviewer", help="Optional reviewer identity to record")

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+import difflib
 import json
 
 from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
@@ -24,8 +25,11 @@ WIKI_WRITE_DECISIONS = {"skip", "propose_only", "apply_managed", "apply_flexible
 WIKI_WRITE_ISSUE_SEVERITIES = {"info", "warning", "error"}
 WIKI_WRITE_JUDGE_MODES = {"off", "hybrid", "auto", "codex-cli", "claude-cli"}
 WIKI_AUTO_MODES = {"off", "propose", "apply-managed", "apply-flexible"}
-_JUDGE_DIFF_EXCERPT_CHARS = 150
-_JUDGE_DIFF_TRUNCATION_MARKER = "...<TRUNCATED_DIFF_EXCERPT>"
+_JUDGE_DIFF_TRUNCATION_MARKER = "...<MORE_CHANGED_LINES_OMITTED>"
+_JUDGE_DIFF_CONTEXT_LINES = 2
+# Room left for sanitizer growth (redaction markers) and the diff keys themselves.
+_JUDGE_DIFF_BUDGET_MARGIN = 800
+_JUDGE_MIN_DIFF_CHARS = 200
 _JUDGE_TEXT_FIELD_CHARS = 700
 _JUDGE_RATIONALE_CHARS = 900
 _JUDGE_EVIDENCE_ITEMS = 8
@@ -317,6 +321,7 @@ def evaluate_wiki_write_with_judge(
         proposal=proposal,
         routing_hints=dict(routing_hints or {}),
         min_score=min_score,
+        max_input_chars=(llm_safety or LLMInputSafetyOptions()).max_input_chars,
     )
     try:
         payload = call_router_with_json_repair(
@@ -355,8 +360,9 @@ def _build_wiki_write_judge_request(
     proposal: WikiPatchProposal,
     routing_hints: dict[str, object],
     min_score: float,
+    max_input_chars: int | None = None,
 ) -> dict[str, object]:
-    return {
+    request: dict[str, object] = {
         "kind": "wiki-write-judge",
         "schema_version": WIKI_WRITE_JUDGE_SCHEMA_VERSION,
         "packet_id": packet_id,
@@ -367,6 +373,10 @@ def _build_wiki_write_judge_request(
                 "Prefer apply_flexible for durable, evidence-backed knowledge that improves the living knowledge graph. "
                 "Use review_required for privacy risk, weak evidence, volatile notes, unsafe targets, or uncertain fit. "
                 "Treat review_needed frontmatter as a follow-up signal, not by itself as an auto-apply blocker. "
+                "Each operation's diff.changes is a unified diff of the changed lines with a little context; "
+                "unchanged page text is left out on purpose. Judge the visible changes and do not ask for review "
+                "only because unchanged text is not shown; when diff.changes_complete is false, judge the shown "
+                "hunks and treat the rest as unverified. "
                 "Return strict JSON only and do not rewrite patch diffs."
             ),
             "min_score_for_auto_apply": min_score,
@@ -375,6 +385,71 @@ def _build_wiki_write_judge_request(
         "proposal": _compact_proposal_for_judge(proposal),
         "routing_hints": dict(routing_hints),
     }
+    _fill_operation_changes(
+        request,
+        proposal=proposal,
+        max_input_chars=max_input_chars or LLMInputSafetyOptions().max_input_chars,
+    )
+    return request
+
+
+def _fill_operation_changes(request: dict[str, object], *, proposal: WikiPatchProposal, max_input_chars: int) -> None:
+    """Give each operation the changed lines of its diff, sharing what is left of the input budget."""
+
+    compact_proposal = request.get("proposal")
+    if not isinstance(compact_proposal, dict):
+        return
+    compact_operations = compact_proposal.get("operations")
+    if not isinstance(compact_operations, list):
+        return
+    pending: list[tuple[dict[str, object], str]] = []
+    for operation, compact in zip(proposal.operations, compact_operations):
+        if not isinstance(compact, dict) or not isinstance(compact.get("diff"), dict):
+            continue
+        diff = operation.diff if isinstance(operation.diff, dict) else {}
+        changes = _changed_lines(str(diff.get("before") or ""), str(diff.get("after") or ""))
+        pending.append((compact["diff"], changes))
+    if not pending:
+        return
+    remaining = max_input_chars - _json_size(request) - _JUDGE_DIFF_BUDGET_MARGIN
+    # Smallest diffs first, so what they do not use goes to the larger ones.
+    pending.sort(key=lambda item: _json_size(item[1]))
+    for index, (compact_diff, changes) in enumerate(pending):
+        share = max(remaining // (len(pending) - index), 0)
+        shown, complete = _fit_changes(changes, budget=share)
+        compact_diff["changes"] = shown
+        compact_diff["changes_complete"] = complete
+        remaining -= _json_size(shown)
+
+
+def _changed_lines(before: str, after: str) -> str:
+    lines = difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        lineterm="",
+        n=_JUDGE_DIFF_CONTEXT_LINES,
+    )
+    return "\n".join(line for line in lines if not line.startswith(("--- ", "+++ ")))
+
+
+def _fit_changes(changes: str, *, budget: int) -> tuple[str, bool]:
+    if _json_size(changes) <= budget:
+        return changes, True
+    if budget < _JUDGE_MIN_DIFF_CHARS:
+        return _JUDGE_DIFF_TRUNCATION_MARKER, False
+    kept: list[str] = []
+    used = _json_size(_JUDGE_DIFF_TRUNCATION_MARKER)
+    for line in changes.split("\n"):
+        cost = _json_size(line)  # the line, less its quotes, plus the escaped newline that joins it
+        if used + cost > budget:
+            break
+        kept.append(line)
+        used += cost
+    return "\n".join([*kept, _JUDGE_DIFF_TRUNCATION_MARKER]), False
+
+
+def _json_size(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
 
 def _compact_candidate_for_judge(candidate: PromotionCandidate) -> dict[str, object]:
@@ -446,21 +521,14 @@ def _compact_proposal_for_judge(proposal: WikiPatchProposal) -> dict[str, object
 def _compact_diff_for_judge(diff: dict[str, object]) -> dict[str, object]:
     before = str(diff.get("before") or "")
     after = str(diff.get("after") or "")
+    # `changes` (the changed lines) is filled in by _fill_operation_changes within the input budget.
     return {
         "base_sha256": str(diff.get("base_sha256") or ""),
         "before_chars": len(before),
         "after_chars": len(after),
-        "before_excerpt": _diff_excerpt(before),
-        "after_excerpt": _diff_excerpt(after),
+        "new_page": not before.strip(),
         "compacted": True,
     }
-
-
-def _diff_excerpt(text: str) -> str:
-    if len(text) <= _JUDGE_DIFF_EXCERPT_CHARS:
-        return text
-    keep = max(0, _JUDGE_DIFF_EXCERPT_CHARS - len(_JUDGE_DIFF_TRUNCATION_MARKER))
-    return text[:keep] + _JUDGE_DIFF_TRUNCATION_MARKER
 
 
 def _compact_evidence_refs_for_judge(value: object) -> list[str]:

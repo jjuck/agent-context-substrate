@@ -11,6 +11,9 @@ All notable changes to Agent Context Substrate are summarized here.
 - The Claude Code plugin adds a SessionStart hook: a new session (`startup`, `/clear`) receives the newest recovery brief from the same workspace as `additionalContext`, within a 4,000-character budget. Off switch: `ACS_SESSION_START=0` or `session_start_enabled=false`.
 - Add read-only `session-context` to preview that context for a folder.
 - Read zstd-compressed Codex rollouts (`rollout-*.jsonl.zst`, which Codex now writes for archived and older sessions) through Python 3.14's `compression.zstd` or the `zstandard` package. Without a decoder those threads are skipped instead of failing every Codex Stop hook with a UTF-8 decode error, and rollout text is decoded with replacement for stray invalid bytes.
+- The wiki write judge now sees each operation's changed lines (a unified diff with a little context), sized to fit the LLM input limit, instead of 150-character excerpts of the whole page. On live proposals 133 of 138 operations fit whole.
+- Add `review-queue` (`show`, `accept`, `reject`, `expire`, `dedupe`) to review promotion candidates in batches; writes need `--yes`. New candidate statuses `expired` and `duplicate`.
+- Re-finalizing a session no longer resets reviewed candidates to `pending`: reviews and the first-queued time (`created_at`) carry over by claim, and a claim already pending or applied in another packet is recorded as `duplicate`.
 
 ## v0.2.3
 

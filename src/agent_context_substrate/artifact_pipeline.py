@@ -24,6 +24,7 @@ from .promotions import (
     propose_promotion_candidates,
     render_promotion_candidates_markdown,
 )
+from .review_queue import promotions_lock, reconcile_new_candidates, write_promotion_file
 from .safe_paths import safe_artifact_stem, safe_child_path, safe_wiki_target_path
 from .semantic_lint import lint_promotion_substrate, render_semantic_lint_report
 from .wiki_patches import (
@@ -141,15 +142,30 @@ def export_promotion_candidates(*, packet_id: str, paths: HarnessPaths) -> tuple
     promotions_dir.mkdir(parents=True, exist_ok=True)
     json_path = safe_child_path(promotions_dir, packet_id, ".json", label="packet id")
     markdown_path = safe_child_path(promotions_dir, packet_id, ".md", label="packet id")
-    json_path.write_text(
-        json.dumps([candidate.to_dict() for candidate in candidates], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    markdown_path.write_text(
-        render_promotion_candidates_markdown(packet_id=packet_id, candidates=candidates),
-        encoding="utf-8",
-    )
+    with promotions_lock(paths):
+        previous = _read_promotion_list(json_path)
+        try:
+            previous_queued_at = datetime.fromtimestamp(json_path.stat().st_mtime, tz=timezone.utc)
+        except OSError:
+            previous_queued_at = None
+        # Keep reviews across re-finalization and mark claims already queued elsewhere.
+        payload = reconcile_new_candidates(
+            paths=paths,
+            packet_id=packet_id,
+            candidates=candidates,
+            previous=previous,
+            previous_queued_at=previous_queued_at,
+        )
+        write_promotion_file(json_path, payload)
     return json_path, markdown_path
+
+
+def _read_promotion_list(path: Path) -> list[dict[str, object]]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
 
 
 REVISION_PROMOTIONS_ID = "atom-revisions"
@@ -567,7 +583,7 @@ PROMOTION_REVIEW_ACTION_STATUSES = {
     "supersede": "superseded",
     "apply": "applied",
 }
-PROMOTION_REVIEW_STATUSES = {"pending", "accepted", "rejected", "applied", "superseded"}
+PROMOTION_REVIEW_STATUSES = {"pending", "accepted", "rejected", "applied", "superseded", "expired", "duplicate"}
 
 
 def normalize_promotion_review_status(*, status: str | None = None, action: str | None = None) -> str | None:
@@ -615,14 +631,15 @@ def update_promotion_candidate_status(
     if normalized_status is None:
         raise ValueError("Promotion review requires status or action")
 
-    path, payload, item = find_promotion_candidate(paths=paths, candidate_id=candidate_id)
-    item["status"] = normalized_status
-    item["reviewed_at"] = datetime.now(timezone.utc).isoformat()
-    if reviewer is not None and reviewer.strip():
-        item["reviewer"] = reviewer.strip()
-    if note is not None and note.strip():
-        item["review_note"] = note.strip()
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    with promotions_lock(paths):
+        path, payload, item = find_promotion_candidate(paths=paths, candidate_id=candidate_id)
+        item["status"] = normalized_status
+        item["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+        if reviewer is not None and reviewer.strip():
+            item["reviewer"] = reviewer.strip()
+        if note is not None and note.strip():
+            item["review_note"] = note.strip()
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path, dict(item)
 
 
@@ -838,7 +855,7 @@ def status_summary(label: str, items: list[dict[str, object]]) -> str:
     for item in items:
         status = str(item.get("status", "unknown"))
         counts[status] = counts.get(status, 0) + 1
-    order = ["pending", "accepted", "rejected", "applied", "superseded", "proposed", "unknown"]
+    order = ["pending", "accepted", "rejected", "applied", "superseded", "expired", "duplicate", "proposed", "unknown"]
     parts = [f"{label} total={len(items)}"]
     for status in order:
         if status in counts:

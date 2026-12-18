@@ -223,6 +223,19 @@ The packaged Codex automation plans flexible patches (`apply-flexible`): new pag
 
 Planning uses `pending` candidates; review the generated JSON/Markdown evidence, target, and diff. `review-promotion --candidate-id '<ID>' --preview-evidence --project-root .` previews without changing status. Planning and default patch application do not write wiki pages.
 
+Clear a backlog in batches with `review-queue`. Writing actions only preview unless `--yes` is given.
+
+```bash
+agent-context-substrate review-queue show --project-root .                     # pending per page, duplicates, age
+agent-context-substrate review-queue show --group-by packet --project-root .
+agent-context-substrate review-queue dedupe --project-root . --yes             # same claim for the same page -> duplicate
+agent-context-substrate review-queue expire --older-than-days 30 --project-root . --yes
+agent-context-substrate review-queue reject --target-page '<PAGE>' --note '<reason>' --project-root . --yes
+agent-context-substrate review-queue accept --packet-id '<PACKET_ID>' --project-root . --yes
+```
+
+`accept` and `reject` need at least one filter (`--candidate-id`, `--target-page`, `--packet-id`, `--kind`, `--older-than-days`, `--max-confidence`). Only `pending` candidates change. When a session is finalized again and its candidate file is rewritten, reviews of the same claim and the time it was first queued (`created_at`) are kept. A new candidate repeating a claim that is pending or applied in another packet starts as `duplicate`, with `duplicate_of` naming the original.
+
 After reviewing the proposal and dry-run result, repeat the apply command with `--apply`. Human review is a workflow requirement, not a CLI-enforced approval gate. Current alpha operations cover page creation, managed claim blocks, and section appends; unsupported or conflicting changes are skipped. Review new seed pages and their language metadata before treating them as curated knowledge. See [Pipeline](./PIPELINE.md) for details.
 
 ## 7. Maintain wiki language and lint
