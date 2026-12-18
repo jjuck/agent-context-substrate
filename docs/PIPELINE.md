@@ -323,6 +323,34 @@ agent-context-substrate wiki-tidy --project-root . --wiki-root <WIKI> --definiti
 - `index.md`에서는 ACS가 쓴 요약만 바꾸고 중복 줄을 합칩니다. 사람이 쓴 설명은 그대로 둡니다.
 - 페이지는 삭제하지 않습니다. 시험용으로 보이는 페이지는 `looks_like_test_page`로 알리기만 합니다.
 
+#### 주제별 문서 작성 (`wiki-compile`)
+
+문장 단위 쓰기는 대화 하나가 여러 페이지에 문장을 밀어 넣습니다. `wiki-compile`은 반대로 주제 하나가 관련 대화 전체에서 근거를 모아 문서를 통째로 다시 씁니다.
+
+```bash
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --define topic.json   # 주제 등록
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI>                       # 안 읽은 분량 확인 (LLM 없음)
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --build               # 초안 작성과 검증
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publish             # 바뀌는 파일 미리보기
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publish --yes       # 위키에 반영
+```
+
+주제는 `<WIKI>/_system/topics.json`에 저장합니다.
+
+```json
+{"page": "MIC 분석 앱", "scope": "다룰 범위를 설명하는 한두 문장", "terms": ["관련 대화를 찾는 말"], "replaces": ["이 문서로 합칠 기존 페이지"], "min_mentions": 5}
+```
+
+1. **근거 수집** ([`wiki_evidence.py`](../src/agent_context_substrate/wiki_evidence.py)): `terms`가 `min_mentions`번 이상 나온 대화에서 해당 메시지와 앞뒤 메시지를 읽습니다. 도구 출력과 주입된 문맥은 제외합니다. 인용문이 원문에 없는 메모는 버립니다. 읽은 메시지의 해시를 저장하므로 다음에는 새 메시지만 읽고, 사용 한도로 중단돼도 같은 명령으로 이어집니다.
+2. **작성** ([`wiki_compile.py`](../src/agent_context_substrate/wiki_compile.py)): 정의, 요약, 주제에 맞는 섹션, 용어 표를 씁니다. 메모 번호가 없는 문장은 버립니다(일반 용어 설명은 예외). 새 근거가 없는 주제는 다시 쓰지 않습니다. 문장과 표 행은 합쳐서 80개 이하로 요청하고, 120개(용어 포함)를 넘으면 한 번 줄여 쓰게 합니다.
+3. **검증**: 별도 LLM 호출이 문장마다 원문 발췌와 대조합니다. 고친 문장은 한 번 더 검증하고, 그래도 뒷받침되지 않거나 판정이 없는 문장은 뺍니다. 원래 대화에 잘못된 내용이 있으면 잡지 못합니다.
+4. **반영** ([`wiki_publish.py`](../src/agent_context_substrate/wiki_publish.py)): 합쳐진 페이지를 `data/wiki_patches/compile-backups/<시각>/`으로 옮기고 다른 문서의 링크와 index를 고칩니다. 쓰기가 실패하면 되돌립니다. 검증에서 30% 넘게 빠진 초안과, 반영 후 사람이 고친 페이지(`--overwrite-edits` 없을 때)는 거부합니다.
+
+- 반영된 주제의 페이지와 합쳐진 이름은 문장 단위 자동 쓰기에서 제외됩니다. 등록만 하고 반영하지 않은 주제는 예전 방식 그대로입니다.
+- 근거, 초안, 미리보기는 `data/wiki_compile/`(git 제외)에 있습니다. 자동 실행은 없습니다.
+- ACS 프로젝트 폴더에서 한 대화는 위키 자체를 이야기하므로 기본으로 제외합니다. 필요하면 주제에 `"include_acs_sessions": true`를 넣습니다.
+- `--llm auto`는 setup-claude가 고른 CLI(없으면 Codex)를 먼저 쓰고 실패하면 다른 CLI를 씁니다.
+
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 
 ## 8. 설치와 이식성

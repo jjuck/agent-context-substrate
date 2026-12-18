@@ -426,7 +426,8 @@ def lint_wiki(paths: HarnessPaths) -> WikiLintReport:
             missing_provenance_pages.append(relative_path)
 
         page_type = fields.get("type", fields.get("category", ""))
-        if _missing_required_sections(page_type, text, lang):
+        # Compiled topic pages choose headings that fit their subject.
+        if fields.get("status") != "compiled" and _missing_required_sections(page_type, text, lang):
             missing_required_sections_pages.append(relative_path)
         if _body_text_char_count(text) < _MIN_BODY_TEXT_CHARS:
             thin_content_pages.append(relative_path)

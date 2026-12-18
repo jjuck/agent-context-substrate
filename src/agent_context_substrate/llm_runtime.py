@@ -112,6 +112,12 @@ def _sanitize_value(value: object, *, safety: LLMInputSafetyOptions) -> object:
     return value
 
 
+def sanitize_llm_text(text: str, *, safety: LLMInputSafetyOptions) -> str:
+    """Redaction of ``prepare_llm_request`` for callers that split long text themselves."""
+
+    return str(_sanitize_value(text, safety=safety))
+
+
 def _redact_llm_text(text: str) -> str:
     redacted = _SECRET_ASSIGNMENT_PATTERN.sub(lambda match: f"{match.group(1)}=<REDACTED_SECRET>", text)
     redacted = _BEARER_TOKEN_PATTERN.sub("Bearer <REDACTED_SECRET>", redacted)
