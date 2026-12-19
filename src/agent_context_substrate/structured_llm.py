@@ -1,12 +1,79 @@
-"""Structured calls to the local LLM CLIs, trying the other one when the first fails."""
+"""Structured calls to the local LLM CLIs, with a model and effort per stage.
+
+Without an explicit model Codex picks its most capable, most expensive one. Reading is
+most of the calls: haiku finds most of what sonnet finds, and gpt-6.2-sol nearly all of
+what gpt-6.3-astra finds, but gpt-6-luna missed most facts in two of three conversations.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
+import threading
 
 
 LLM_MODES = ("auto", "codex-cli", "claude-cli")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+StructuredCall = Callable[[str, dict[str, object], str], dict[str, object]]
+
+
+@dataclass(frozen=True)
+class StageModel:
+    model: str | None  # None: the CLI's own default
+    effort: str
+
+
+# (stage, cli) -> model. The stage is the label that wiki_evidence and wiki_compile pass.
+STAGE_LABELS = {"read": "wiki evidence", "write": "wiki page", "check": "wiki check"}
+DEFAULT_STAGE_MODELS: dict[tuple[str, str], StageModel] = {
+    ("read", "codex"): StageModel("gpt-6.2-sol", "low"),
+    ("write", "codex"): StageModel("gpt-6.2-sol", "medium"),
+    ("check", "codex"): StageModel("gpt-6.2-sol", "low"),
+    ("read", "claude"): StageModel("haiku", "low"),
+    ("write", "claude"): StageModel("sonnet", "medium"),
+    ("check", "claude"): StageModel("sonnet", "low"),
+}
+
+
+def parse_stage_models(values: Iterable[str]) -> dict[tuple[str, str], StageModel]:
+    """Defaults with ``STAGE:CLI=MODEL[@EFFORT]`` applied; model ``default`` leaves it to the CLI."""
+
+    models = dict(DEFAULT_STAGE_MODELS)
+    for value in values:
+        target, separator, choice = value.partition("=")
+        stage, _colon, cli = target.strip().partition(":")
+        model, _at, effort = choice.strip().partition("@")
+        key = (stage, cli)
+        if not separator or not model or key not in models or (effort and effort not in EFFORTS):
+            raise ValueError(
+                f"unusable --model {value!r}; expected STAGE:CLI=MODEL[@EFFORT] with STAGE {'|'.join(STAGE_LABELS)}, "
+                f"CLI codex|claude and EFFORT {'|'.join(EFFORTS)}"
+            )
+        models[key] = StageModel(None if model == "default" else model, effort or models[key].effort)
+    return models
+
+
+@dataclass
+class LLMUsage:
+    """Calls and tokens per stage and model, as the CLIs report them."""
+
+    totals: dict[tuple[str, str], dict[str, int]] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def add(self, stage: str, model: str, usage: dict[str, int]) -> None:
+        with self._lock:
+            total = self.totals.setdefault((stage, model), {"calls": 0, "input": 0, "cached": 0, "output": 0})
+            total["calls"] += 1
+            for key in ("input", "cached", "output"):
+                total[key] += usage.get(key, 0)
+
+    def lines(self) -> list[str]:
+        return [
+            f"usage stage={stage} model={model} calls={total['calls']} input={total['input']} "
+            f"cached={total['cached']} output={total['output']}"
+            for (stage, model), total in sorted(self.totals.items())
+        ]
 
 
 def build_structured_llm(
@@ -16,13 +83,16 @@ def build_structured_llm(
     codex_command: str | Path | None = None,
     claude_command: str | Path | None = None,
     timeout_seconds: int = 900,
-) -> Callable[[str, dict[str, object], str], dict[str, object]] | None:
+    models: dict[tuple[str, str], StageModel] | None = None,
+    usage: LLMUsage | None = None,
+) -> StructuredCall | None:
     """``llm(prompt, schema, label)``, or None when the wanted CLI is not installed.
 
-    ``auto`` starts with the CLI that setup-claude chose (Codex without that setup).
+    ``auto`` starts with the CLI that setup-claude chose (Codex without that setup) and
+    tries the other one when a call fails.
     """
 
-    from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
+    from .claude_exec import ClaudeExecRuntime, resolve_claude_command
     from .codex_cli import resolve_codex_command
     from .codex_exec import CodexExecRuntime
     from .query_expansion import _installed_claude_settings
@@ -34,38 +104,48 @@ def build_structured_llm(
     order = {"codex-cli": ["codex"], "claude-cli": ["claude"]}.get(mode)
     if order is None:
         order = ["claude", "codex"] if installed.get("llm_cli") == "claude" else ["codex", "claude"]
-    runtimes: list[CodexExecRuntime | ClaudeExecRuntime] = []
-    for name in order:
-        if name == "codex" and resolve_codex_command(codex_command):
-            runtimes.append(
-                CodexExecRuntime(
-                    codex_command=codex_command,
-                    project_root=project_root,
-                    timeout_seconds=timeout_seconds,
-                    reasoning_effort="medium",
-                )
-            )
-        if name == "claude" and resolve_claude_command(claude_command):
-            runtimes.append(
-                ClaudeExecRuntime(
-                    claude_command=claude_command,
-                    project_root=project_root,
-                    timeout_seconds=timeout_seconds,
-                    model=installed.get("claude_model") or DEFAULT_CLAUDE_MODEL,
-                )
-            )
-    if not runtimes:
+    found = {"codex": resolve_codex_command(codex_command), "claude": resolve_claude_command(claude_command)}
+    order = [cli for cli in order if found[cli]]
+    if not order:
         return None
+    chosen = models or DEFAULT_STAGE_MODELS
+    counter = usage or LLMUsage()
+    stages = {label: stage for stage, label in STAGE_LABELS.items()}
+
+    def runtime(cli: str, stage: str) -> CodexExecRuntime | ClaudeExecRuntime:
+        choice = chosen[stage, cli]
+
+        def count(tokens: dict[str, int]) -> None:
+            counter.add(stage, f"{cli}:{choice.model or 'default'}@{choice.effort}", tokens)
+
+        if cli == "codex":
+            return CodexExecRuntime(
+                codex_command=codex_command,
+                project_root=project_root,
+                timeout_seconds=timeout_seconds,
+                model=choice.model,
+                reasoning_effort=choice.effort,
+                service_tier="default",  # nobody waits for this; "fast" uses up the plan sooner
+                on_usage=count,
+            )
+        return ClaudeExecRuntime(
+            claude_command=claude_command,
+            project_root=project_root,
+            timeout_seconds=timeout_seconds,
+            model=choice.model,
+            effort=choice.effort,
+            on_usage=count,
+        )
 
     def call(prompt: str, schema: dict[str, object], label: str) -> dict[str, object]:
         errors: list[str] = []
-        for runtime in runtimes:
+        for cli in order:
             try:
-                return runtime.run_structured(
+                return runtime(cli, stages[label]).run_structured(
                     prompt=prompt, schema=schema, schema_filename="wiki-compile-schema.json", error_label=label
                 )
             except Exception as exc:  # noqa: BLE001 - not logged in, usage limit, timeout: try the other CLI
-                errors.append(str(exc)[:300])
+                errors.append(f"{cli}: {str(exc)[:300]}")
         raise RuntimeError("; ".join(errors))
 
     return call

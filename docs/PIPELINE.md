@@ -350,6 +350,22 @@ agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publi
 - 근거, 초안, 미리보기는 `data/wiki_compile/`(git 제외)에 있습니다. 자동 실행은 없습니다.
 - ACS 프로젝트 폴더에서 한 대화는 위키 자체를 이야기하므로 기본으로 제외합니다. 필요하면 주제에 `"include_acs_sessions": true`를 넣습니다.
 - `--llm auto`는 setup-claude가 고른 CLI(없으면 Codex)를 먼저 쓰고 실패하면 다른 CLI를 씁니다.
+- 단계마다 모델과 추론 강도가 다릅니다([`structured_llm.py`](../src/agent_context_substrate/structured_llm.py)). `--model STAGE:CLI=MODEL[@EFFORT]`로 바꿉니다(예: `--model read:codex=gpt-6.1-terra@low`). 모델 이름이 `default`면 CLI 기본 모델을 쓰는데, Codex에서는 가장 비싼 모델일 수 있습니다.
+
+| 단계 | Codex | Claude | 이유 |
+|---|---|---|---|
+| `read` 근거 읽기 | `gpt-6.2-sol`, low | `haiku`, low | 호출이 가장 많고, 인용문이 원문에 있는지 코드가 확인함 |
+| `write` 문서 작성 | `gpt-6.2-sol`, medium | `sonnet`, medium | 호출이 적고 품질을 좌우함 |
+| `check` 문장 검증 | `gpt-6.2-sol`, low | `sonnet`, low | 마지막 단계라 놓친 오류가 그대로 위키에 들어감 |
+
+- Codex의 빠른 처리(`service_tier=fast`)는 한도를 더 쓰므로 `wiki-compile`에서는 끕니다. 끝나면 단계별 호출 수와 토큰을 `usage` 줄로 출력합니다.
+- 읽기 모델은 실제 대화로 비교해 정했습니다(2026-12-19, 추론 강도 low, 찾은 사실 수). `gpt-6-luna`는 인용 오류는 적지만 대화에 따라 대부분을 놓칩니다. Claude는 CLI 대신 같은 모델의 에이전트로 쟀습니다.
+
+| 대화 | gpt-6-luna | gpt-6.1-terra | gpt-6.2-sol | gpt-6.3-astra | haiku | sonnet |
+|---|---|---|---|---|---|---|
+| A | 6 | 15 | 24 | 33 | 24 | 26 |
+| B | 2 | 19 | 32 | 36 | 25 | 32 |
+| C | 33 | 32 | 35 | 36 | - | - |
 
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 

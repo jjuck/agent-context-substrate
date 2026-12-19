@@ -65,9 +65,13 @@ class CodexExecRuntime:
         timeout_seconds: int = 90,
         model: str | None = None,
         reasoning_effort: str = "low",
+        service_tier: str = "fast",
+        on_usage: Callable[[dict[str, int]], None] | None = None,
         runner: CodexRunner | None = None,
     ) -> None:
         self.reasoning_effort = reasoning_effort
+        self.service_tier = service_tier
+        self.on_usage = on_usage
         self.codex_command = codex_command
         self.project_root = Path(project_root).expanduser()
         self.timeout_seconds = max(1, int(timeout_seconds))
@@ -97,6 +101,8 @@ class CodexExecRuntime:
                 error_label=error_label,
                 timeout_seconds=self.timeout_seconds,
             )
+        if self.on_usage is not None:
+            self.on_usage(codex_token_usage(result.stdout))
         return parse_codex_exec_json_payload(result.stdout, error_label=error_label)
 
     def run_text(self, *, prompt: str, error_label: str, timeout_seconds: int | None = None) -> str:
@@ -123,7 +129,7 @@ class CodexExecRuntime:
             "-c",
             "approval_policy=never",
             "-c",
-            "service_tier=fast",
+            f"service_tier={self.service_tier}",
             "-c",
             f"model_reasoning_effort={self.reasoning_effort}",
             "-c",
@@ -172,6 +178,21 @@ class CodexExecRuntime:
         if command:
             return command
         raise RuntimeError("codex worker unavailable: codex command was not found")
+
+
+def codex_token_usage(stdout: str) -> dict[str, int]:
+    """Tokens of a ``--json`` run; ``cached`` is the part of ``input`` read from the prompt cache."""
+
+    usage: dict[str, object] = {}
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+            usage = event["usage"]
+    keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
+    return {name: value for name, key in keys.items() if isinstance(value := usage.get(key), int)}
 
 
 def _codex_error_message(stdout: str) -> str:

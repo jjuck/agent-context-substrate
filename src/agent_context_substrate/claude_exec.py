@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -39,7 +40,7 @@ def resolve_claude_command(command: str | Path | None = None) -> str | None:
         path = Path(text).expanduser()
         if path.is_file():
             return str(path)
-        found = shutil.which(text)
+        found = shutil.which(text) or _updated_app_command(path)
         if found:
             return found
     found = shutil.which("claude")
@@ -50,6 +51,20 @@ def resolve_claude_command(command: str | Path | None = None) -> str | None:
         if path.is_file():
             return str(path)
     return None
+
+
+def _updated_app_command(path: Path) -> str | None:
+    """The desktop app keeps its CLI in ``claude-code/<version>/[<hash>/]`` and moves it with every update."""
+
+    root = next((parent for parent in path.parents if parent.name == "claude-code"), None)
+    if root is None or path.name.lower() not in {"claude.exe", "claude"}:
+        return None
+
+    def version(candidate: Path) -> tuple[int, ...]:
+        return tuple(int(part) for part in re.findall(r"\d+", candidate.relative_to(root).parts[0]))
+
+    found = [item for pattern in (f"*/{path.name}", f"*/*/{path.name}") for item in root.glob(pattern) if item.is_file()]
+    return str(max(found, key=version)) if found else None
 
 
 def claude_cli_available(command: str | Path | None = None) -> bool:
@@ -66,8 +81,12 @@ class ClaudeExecRuntime:
         project_root: Path | str,
         timeout_seconds: int = 90,
         model: str | None = DEFAULT_CLAUDE_MODEL,
+        effort: str | None = None,
+        on_usage: Callable[[dict[str, int]], None] | None = None,
         runner: ClaudeRunner | None = None,
     ) -> None:
+        self.effort = effort
+        self.on_usage = on_usage
         self.claude_command = claude_command
         self.project_root = Path(project_root).expanduser()
         self.timeout_seconds = max(1, int(timeout_seconds))
@@ -120,6 +139,8 @@ class ClaudeExecRuntime:
             command.extend(["--json-schema", json.dumps(schema, ensure_ascii=False, separators=(",", ":"))])
         if self.model:
             command.extend(["--model", self.model])
+        if self.effort:
+            command.extend(["--effort", self.effort])
         return command
 
     def _run(self, *, prompt: str, schema: dict[str, object] | None, error_label: str) -> dict[str, object]:
@@ -146,6 +167,8 @@ class ClaudeExecRuntime:
         if payload.get("is_error") or result.returncode != 0:
             detail = str(payload.get("result") or payload.get("subtype") or result.stderr.strip())
             raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail[:500]}")
+        if self.on_usage is not None:
+            self.on_usage(claude_token_usage(payload))
         return payload
 
     def _command_for_execution(self) -> str:
@@ -165,6 +188,24 @@ def claude_exec_environment() -> dict[str, str]:
     env[CLAUDE_WORKER_ENV] = "1"
     env["AGENT_CONTEXT_SUBSTRATE_CODEX_SUMMARY"] = "1"
     return env
+
+
+def claude_token_usage(payload: dict[str, object]) -> dict[str, int]:
+    """Tokens of a result in the form of ``codex_token_usage``: ``input`` includes the cached part."""
+
+    raw = payload.get("usage")
+    usage = raw if isinstance(raw, dict) else {}
+
+    def count(key: str) -> int:
+        value = usage.get(key)
+        return value if isinstance(value, int) else 0
+
+    cached = count("cache_read_input_tokens")
+    return {
+        "input": count("input_tokens") + count("cache_creation_input_tokens") + cached,
+        "cached": cached,
+        "output": count("output_tokens"),
+    }
 
 
 def _parse_result(stdout: str) -> dict[str, object] | None:

@@ -9,7 +9,7 @@ from ..derived_indexes import refresh_derived_indexes
 from ..llm_runtime import LLMInputSafetyOptions
 from ..paths import HarnessPaths
 from ..process_lock import InterProcessFileLock
-from ..structured_llm import LLM_MODES, build_structured_llm
+from ..structured_llm import LLM_MODES, LLMUsage, build_structured_llm, parse_stage_models
 from ..wiki_compile import DraftRejected, build_draft, load_draft, save_draft
 from ..wiki_config import load_wiki_config
 from ..wiki_evidence import gather_evidence, load_evidence, plan_reading
@@ -45,6 +45,16 @@ def register_wiki_compile_command(
         "--overwrite-edits", action="store_true", help="With --publish: replace a page someone edited by hand"
     )
     parser.add_argument("--llm", choices=LLM_MODES, default="auto", help="CLI that reads, writes and checks")
+    parser.add_argument(
+        "--model",
+        action="append",
+        default=[],
+        metavar="STAGE:CLI=MODEL[@EFFORT]",
+        help=(
+            "Model of one stage (read, write, check) for one CLI (codex, claude), e.g. read:codex=gpt-6.1-terra@low; "
+            "repeatable. Default: gpt-6.2-sol for Codex; haiku reads and sonnet writes and checks for Claude"
+        ),
+    )
     parser.add_argument("--codex-cli-command", default=None, help="Codex executable")
     parser.add_argument("--claude-cli-command", default=None, help="Claude Code executable")
     parser.add_argument("--timeout-seconds", type=int, default=900, help="Limit per LLM call (default 900)")
@@ -72,17 +82,28 @@ def handle_wiki_compile_command(*, args: Any, llm: Any = None) -> int:
     if args.publish:
         return _publish(paths, topics, write=args.yes, overwrite_edits=args.overwrite_edits)
     if args.build:
+        usage = LLMUsage()
+        try:
+            models = parse_stage_models(args.model)
+        except ValueError as exc:
+            print(exc)
+            return 2
         llm = llm or build_structured_llm(
             mode=args.llm,
             project_root=paths.project_root,
             codex_command=args.codex_cli_command,
             claude_command=args.claude_cli_command,
             timeout_seconds=args.timeout_seconds,
+            models=models,
+            usage=usage,
         )
         if llm is None:
             print("no LLM CLI found; give --codex-cli-command or --claude-cli-command")
             return 2
-        return _build(paths, topics, llm=llm, force=args.force, workers=args.workers)
+        result = _build(paths, topics, llm=llm, force=args.force, workers=args.workers)
+        for line in usage.lines():
+            print(line)
+        return result
     return _status(paths, topics)
 
 
