@@ -34,7 +34,9 @@ from .commands.retrieval_eval import (
 )
 from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
 from .commands.prune_exports import handle_prune_exports_command, register_prune_exports_command
+from .commands.recall import handle_recall_command
 from .commands.review_queue import handle_review_queue_command, register_review_queue_command
+from .installed_paths import resolve_project_root, resolve_wiki_root
 from .query_expansion import add_expansion_arguments
 from .commands.session_context import handle_session_context_command, register_session_context_command
 from .commands.build_context_packet import (
@@ -109,6 +111,12 @@ def _add_project_root_argument(parser: argparse.ArgumentParser) -> None:
         default=str(Path.cwd()),
         help="Project root containing the local data/ directory",
     )
+
+
+def _add_installed_path_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(uses_installed_paths=True)
+    parser.add_argument("--project-root", help="Folder with ACS data/; default: this folder, else the installed one")
+    parser.add_argument("--wiki-root", help="Wiki folder; default: WIKI_PATH, else the installed one")
 
 
 def _add_claude_parsers(subparsers: argparse._SubParsersAction) -> None:
@@ -858,10 +866,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_claude_parsers(subparsers)
 
+    recall_parser = subparsers.add_parser(
+        "recall", help="Find what past Codex, Claude Code and Hermes conversations and the wiki say; works in any folder"
+    )
+    recall_parser.add_argument("query", nargs="*", help="Question or key words")
+    recall_parser.add_argument("--open", metavar="REF", help="Show a found passage with the text around it")
+    recall_parser.add_argument("--limit", type=int, default=5, help="Conversation passages to show")
+    recall_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
+    _add_installed_path_arguments(recall_parser)
+
     search_parser = subparsers.add_parser("search-knowledge", help="Search wiki, packets, recovery, graph, and optional raw messages")
     search_parser.add_argument("--query", required=True, help="Search query")
-    search_parser.add_argument("--wiki-root", default=default_wiki_root(), help="Obsidian/LLM Wiki root")
-    search_parser.add_argument("--mode", choices=["knowledge", "recovery", "graph"], default="knowledge")
+    search_parser.add_argument("--mode", choices=["knowledge", "recovery", "graph", "conversation"], default="knowledge")
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")
     search_parser.add_argument("--graph-depth", type=int, default=0)
@@ -888,7 +904,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--as-of", default=None, help="Evaluate atom revisions as reviewed at this ISO-8601 time")
     search_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     add_expansion_arguments(search_parser)
-    _add_project_root_argument(search_parser)
+    _add_installed_path_arguments(search_parser)
 
     index_parser = subparsers.add_parser(
         "rebuild-search-index",
@@ -900,9 +916,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     expand_parser = subparsers.add_parser("expand-hit", help="Expand a retrieval hit id into full content")
     expand_parser.add_argument("--hit-id", required=True, help="Retrieval hit id from search-knowledge")
-    expand_parser.add_argument("--wiki-root", default=default_wiki_root(), help="Obsidian/LLM Wiki root")
     expand_parser.add_argument("--json", action="store_true", help="Print JSON detail instead of content")
-    _add_project_root_argument(expand_parser)
+    _add_installed_path_arguments(expand_parser)
     return parser
 
 
@@ -910,6 +925,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_text_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "uses_installed_paths", False):
+        root = resolve_project_root(args.project_root)
+        args.wiki_root = str(resolve_wiki_root(args.wiki_root, project_root=root, default=default_wiki_root()))
+        args.project_root = str(root)
 
     if args.command == "init-wiki":
         return handle_init_wiki_command(args=args)
@@ -1004,6 +1023,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "rebuild-search-index":
         return handle_rebuild_search_index_command(args=args)
+
+    if args.command == "recall":
+        return handle_recall_command(args=args)
 
     if args.command == "search-knowledge":
         return handle_search_knowledge_command(args=args)

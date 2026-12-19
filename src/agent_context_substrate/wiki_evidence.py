@@ -124,7 +124,7 @@ def plan_reading(
 
     jobs: list[ReadingJob] = []
     seen: dict[str, set[str]] = {topic.page: set(evidence[topic.page].read) for topic in topics}
-    for session, raw_path, fallback_date in _finalized_sessions(project_root):
+    for session, raw_path, fallback_date in finalized_sessions(project_root):
         in_acs = _same_folder(read_session_cwd(str(raw_path)), project_root)
         wanted = [topic for topic in topics if topic.include_acs_sessions or not in_acs]
         if not wanted:
@@ -280,7 +280,7 @@ def _context(text: str, quote: str) -> str:
     return text[max(0, start - CONTEXT_CHARS) : start + len(quote) + CONTEXT_CHARS]
 
 
-def _finalized_sessions(project_root: Path) -> Iterable[tuple[str, Path, str]]:
+def finalized_sessions(project_root: Path) -> Iterable[tuple[str, Path, str]]:
     ledger_path = project_root / "data" / "index" / "session_ledger.json"
     try:
         records = json.loads(ledger_path.read_text(encoding="utf-8")).get("session_finalize") or {}

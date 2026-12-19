@@ -26,6 +26,13 @@ DEFAULT_MAX_CHARS = 4000
 DEFAULT_MAX_AGE_DAYS = 14
 DEFAULT_SOURCES = ("startup", "clear")
 DEFAULT_SCAN_LIMIT = 400
+# After compaction the earlier hint may be gone from the context.
+SEARCH_HINT_SOURCES = ("startup", "clear", "compact")
+SEARCH_HINT = """# Past work is searchable
+ACS keeps this user's earlier Codex and Claude Code conversations from every folder. When a request points to earlier work (a past decision, cause, number, "last time", or a product, machine, person or project name you do not know), run this first, before searching files, the web or asking the user:
+agent-context-substrate recall "key words"
+Then read around a result with: agent-context-substrate recall --open REF
+Skip it when the request is self-contained."""
 MAX_ITEM_CHARS = 300
 MAX_ITEMS_PER_SECTION = 6
 _RAW_HEAD_BYTES = 64 * 1024
@@ -41,6 +48,7 @@ class SessionStartSettings:
     max_age_days: float = DEFAULT_MAX_AGE_DAYS
     sources: tuple[str, ...] = DEFAULT_SOURCES
     disabled_reason: str = ""
+    search_hint: bool = True
 
 
 @dataclass(frozen=True)
@@ -74,6 +82,7 @@ def resolve_session_start_settings(
         max_chars=_positive_int(config.get("session_start_max_chars"), DEFAULT_MAX_CHARS),
         max_age_days=_positive_float(config.get("session_start_max_age_days"), DEFAULT_MAX_AGE_DAYS),
         sources=sources,
+        search_hint=config.get("session_start_search_hint") is not False,
     )
 
 
@@ -96,8 +105,6 @@ def build_session_start_output(
     if not settings.enabled:
         return {}, f"disabled ({settings.disabled_reason})"
     source = str(payload.get("source") or "startup").strip().lower()
-    if source not in settings.sources:
-        return {}, f"source {source!r} not in {list(settings.sources)}"
     project_root_value = str(config.get("project_root") or "").strip()
     if not project_root_value:
         return {}, "missing project_root"
@@ -105,23 +112,33 @@ def build_session_start_output(
     if not cwd:
         return {}, "missing cwd"
 
-    found = find_recent_recovery_brief(
-        Path(project_root_value).expanduser(),
-        cwd=cwd,
-        exclude_session_id=str(payload.get("session_id") or ""),
-        max_age_days=settings.max_age_days,
-        now=now,
-    )
-    if found is None:
-        return {}, "no recent recovery brief for this workspace"
-    text = render_session_start_context(found, max_chars=settings.max_chars)
+    found = None
+    if source in settings.sources:
+        found = find_recent_recovery_brief(
+            Path(project_root_value).expanduser(),
+            cwd=cwd,
+            exclude_session_id=str(payload.get("session_id") or ""),
+            max_age_days=settings.max_age_days,
+            now=now,
+        )
+    parts: list[str] = []
+    details: list[str] = []
+    if found is not None:
+        parts.append(render_session_start_context(found, max_chars=settings.max_chars))
+        details.append(f"recovery brief {found.session_id}")
+    if settings.search_hint and source in SEARCH_HINT_SOURCES:
+        parts.append(SEARCH_HINT)
+        details.append("search hint")
+    if not parts:
+        return {}, f"nothing to add for source {source!r}"
+    text = "\n\n".join(parts)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": text,
         }
     }
-    return output, f"injected recovery brief {found.session_id} ({len(text)} chars)"
+    return output, f"injected {' and '.join(details)} ({len(text)} chars)"
 
 
 def find_recent_recovery_brief(
