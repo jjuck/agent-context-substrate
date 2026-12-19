@@ -10,7 +10,7 @@ from typing import Protocol
 
 from .codex_cli import resolve_codex_command
 from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
-from .codex_exec import CodexExecRuntime
+from .codex_exec import DEFAULT_CODEX_MODEL, CodexExecRuntime
 from .llm_runtime import (
     AgentLLMRouter,
     LLMInputSafetyOptions,
@@ -565,7 +565,7 @@ class CodexCliSummarizerBackend:
             codex_command=self.codex_command,
             project_root=self.project_root,
             timeout_seconds=self.timeout_seconds,
-            model=str(self.routing_hints["model"]) if self.routing_hints.get("model") else None,
+            model=str(self.routing_hints.get("model") or DEFAULT_CODEX_MODEL),
         )
         return runtime.run_structured(
             prompt=_codex_summary_prompt(kind=kind, request_json=request_json),

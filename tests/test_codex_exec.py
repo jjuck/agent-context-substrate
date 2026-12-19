@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from agent_context_substrate.codex_exec import CodexExecRuntime
 
 
@@ -44,7 +46,7 @@ def test_codex_exec_runtime_owns_isolated_structured_execution(tmp_path: Path) -
     assert "--ignore-user-config" in command
     assert "--ignore-rules" in command
     assert "approval_policy=never" in command
-    assert "service_tier=fast" in command
+    assert not any("service_tier" in part for part in command)
     assert "model_reasoning_effort=low" in command
     assert "features.hooks=false" in command
     assert command[-3:-1] == ["--model", "gpt-test"]
@@ -179,3 +181,26 @@ def test_codex_exec_failure_reports_the_json_error_event(tmp_path, monkeypatch) 
     with pytest.raises(RuntimeError, match="You hit your usage limit"):
         runtime.run_structured(prompt="p", schema={"type": "object"}, schema_filename="s.json", error_label="x")
     assert seen["stdin"] is subprocess.DEVNULL
+
+
+@pytest.mark.parametrize(("model", "commands_run"), [(None, 2), ("gpt-chosen", 1)])
+def test_unavailable_default_model_falls_back_to_the_cli_model(tmp_path: Path, model: str | None, commands_run: int) -> None:
+    fake_codex = tmp_path / "codex.exe"
+    fake_codex.write_text("", encoding="utf-8")
+    commands: list[list[str]] = []
+
+    def runner(command: list[str], **_kwargs):
+        commands.append(command)
+        if "--model" in command:
+            event = {"type": "error", "message": "The 'x' model is not supported when using Codex with a ChatGPT account."}
+            return subprocess.CompletedProcess(command, 1, stdout=json.dumps(event), stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="fine", stderr="")
+
+    options = {"model": model} if model else {}
+    runtime = CodexExecRuntime(codex_command=str(fake_codex), project_root=tmp_path, runner=runner, **options)
+    if model:
+        with pytest.raises(RuntimeError, match="not supported"):
+            runtime.run_text(prompt="p", error_label="w")
+    else:
+        assert runtime.run_text(prompt="p", error_label="w") == "fine"
+    assert len(commands) == commands_run

@@ -125,7 +125,6 @@ def build_structured_llm(
                 timeout_seconds=timeout_seconds,
                 model=choice.model,
                 reasoning_effort=choice.effort,
-                service_tier="default",  # nobody waits for this; "fast" uses up the plan sooner
                 on_usage=count,
             )
         return ClaudeExecRuntime(

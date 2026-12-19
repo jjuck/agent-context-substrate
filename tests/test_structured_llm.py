@@ -81,7 +81,7 @@ def test_codex_model_per_stage(cli, label, model, effort):
     assert build("codex-cli")("p", {"type": "object"}, label) == {"ok": True}
     assert _option(commands[0], "--model") == model
     assert f"model_reasoning_effort={effort}" in commands[0]
-    assert "service_tier=default" in commands[0]
+    assert not any("service_tier" in part for part in commands[0])
 
 
 @pytest.mark.parametrize(

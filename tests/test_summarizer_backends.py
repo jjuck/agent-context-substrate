@@ -132,7 +132,8 @@ def test_codex_cli_summarizer_invokes_codex_exec_with_safety_flags_and_parses_js
     assert "--ignore-rules" in command
     assert "approval_policy=never" in command
     assert "-c" in command
-    assert "service_tier=fast" in command
+    assert not any("service_tier" in part for part in command)
+    assert command[command.index("--model") + 1] == "gpt-6.2-sol"
     assert "model_reasoning_effort=low" in command
     assert "features.hooks=false" in command
     assert "--json" in command

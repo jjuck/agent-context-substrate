@@ -358,7 +358,7 @@ agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publi
 | `write` 문서 작성 | `gpt-6.2-sol`, medium | `sonnet`, medium | 호출이 적고 품질을 좌우함 |
 | `check` 문장 검증 | `gpt-6.2-sol`, low | `sonnet`, low | 마지막 단계라 놓친 오류가 그대로 위키에 들어감 |
 
-- Codex의 빠른 처리(`service_tier=fast`)는 한도를 더 쓰므로 `wiki-compile`에서는 끕니다. 끝나면 단계별 호출 수와 토큰을 `usage` 줄로 출력합니다.
+- 끝나면 단계별 호출 수와 토큰을 `usage` 줄로 출력합니다.
 - 읽기 모델은 실제 대화로 비교해 정했습니다(2026-12-19, 추론 강도 low, 찾은 사실 수). `gpt-6-luna`는 인용 오류는 적지만 대화에 따라 대부분을 놓칩니다. Claude는 CLI 대신 같은 모델의 에이전트로 쟀습니다.
 
 | 대화 | gpt-6-luna | gpt-6.1-terra | gpt-6.2-sol | gpt-6.3-astra | haiku | sonnet |
