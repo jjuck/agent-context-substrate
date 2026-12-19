@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import os
+import re
 import subprocess
 import time
 
@@ -13,6 +14,9 @@ from .codex_cli import resolve_codex_command
 
 CodexRunner = Callable[..., subprocess.CompletedProcess[str]]
 
+# Without --model, codex exec picks the most capable and most expensive model.
+DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+MAX_ARGUMENT_PROMPT_CHARS = 20_000
 WORKER_TEMP_PREFIX = ".acs-codex-worker-"
 # A worker run is bounded by its timeout (seconds to minutes); anything this old is a leftover.
 STALE_WORKER_TEMP_SECONDS = 6 * 60 * 60
@@ -62,9 +66,13 @@ class CodexExecRuntime:
         codex_command: str | None = None,
         project_root: Path | str,
         timeout_seconds: int = 90,
-        model: str | None = None,
+        model: str | None = DEFAULT_CODEX_MODEL,
+        reasoning_effort: str = "low",
+        on_usage: Callable[[dict[str, int]], None] | None = None,
         runner: CodexRunner | None = None,
     ) -> None:
+        self.reasoning_effort = reasoning_effort
+        self.on_usage = on_usage
         self.codex_command = codex_command
         self.project_root = Path(project_root).expanduser()
         self.timeout_seconds = max(1, int(timeout_seconds))
@@ -94,6 +102,8 @@ class CodexExecRuntime:
                 error_label=error_label,
                 timeout_seconds=self.timeout_seconds,
             )
+        if self.on_usage is not None:
+            self.on_usage(codex_token_usage(result.stdout))
         return parse_codex_exec_json_payload(result.stdout, error_label=error_label)
 
     def run_text(self, *, prompt: str, error_label: str, timeout_seconds: int | None = None) -> str:
@@ -106,6 +116,7 @@ class CodexExecRuntime:
         return result.stdout
 
     def build_command(self, *, prompt: str, schema_path: Path | None = None) -> list[str]:
+        # No service_tier: the standard speed. "fast" uses up the plan sooner and nobody waits for these runs.
         command = [
             self._command_for_execution(),
             "exec",
@@ -120,9 +131,7 @@ class CodexExecRuntime:
             "-c",
             "approval_policy=never",
             "-c",
-            "service_tier=fast",
-            "-c",
-            "model_reasoning_effort=low",
+            f"model_reasoning_effort={self.reasoning_effort}",
             "-c",
             "features.hooks=false",
         ]
@@ -141,7 +150,11 @@ class CodexExecRuntime:
         error_label: str,
         timeout_seconds: int,
     ) -> subprocess.CompletedProcess[str]:
-        command = self.build_command(prompt=prompt, schema_path=schema_path)
+        # Windows limits a command line to 32,767 characters; longer prompts go through stdin ("-").
+        by_stdin = len(prompt) > MAX_ARGUMENT_PROMPT_CHARS
+        command = self.build_command(prompt="-" if by_stdin else prompt, schema_path=schema_path)
+        # Otherwise an inherited open stdin makes codex wait for more input.
+        stdin: dict[str, object] = {"input": prompt} if by_stdin else {"stdin": subprocess.DEVNULL}
         result = self.runner(
             command,
             cwd=str(self.project_root),
@@ -149,8 +162,7 @@ class CodexExecRuntime:
             encoding="utf-8",
             errors="replace",
             capture_output=True,
-            # The prompt is an argument; an inherited open stdin makes codex wait for more input.
-            stdin=subprocess.DEVNULL,
+            **stdin,
             timeout=timeout_seconds,
             check=False,
             shell=False,
@@ -158,6 +170,12 @@ class CodexExecRuntime:
         )
         if result.returncode != 0:
             detail = _codex_error_message(result.stdout) or result.stderr.strip() or result.stdout.strip()
+            if self.model == DEFAULT_CODEX_MODEL and _UNAVAILABLE_MODEL.search(detail):
+                # Our default, not the user's choice: an account without it uses the CLI's own model.
+                self.model = None
+                return self._run(
+                    prompt=prompt, schema_path=schema_path, error_label=error_label, timeout_seconds=timeout_seconds
+                )
             raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail}")
         return result
 
@@ -166,6 +184,24 @@ class CodexExecRuntime:
         if command:
             return command
         raise RuntimeError("codex worker unavailable: codex command was not found")
+
+
+def codex_token_usage(stdout: str) -> dict[str, int]:
+    """Tokens of a ``--json`` run; ``cached`` is the part of ``input`` read from the prompt cache."""
+
+    usage: dict[str, object] = {}
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+            usage = event["usage"]
+    keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
+    return {name: value for name, key in keys.items() if isinstance(value := usage.get(key), int)}
+
+
+_UNAVAILABLE_MODEL = re.compile(r"\bmodel\b.*\b(?:not supported|not found|does not exist|no longer available)", re.IGNORECASE)
 
 
 def _codex_error_message(stdout: str) -> str:

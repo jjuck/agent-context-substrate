@@ -160,7 +160,7 @@ $AcsCodex = "$env:USERPROFILE\.codex"
 
 계속 감시하려면 `--once`를 빼세요. `--interval-seconds`로 polling 간격을 설정하고 Ctrl+C로 중지합니다. Watcher는 처리한 rollout fingerprint를 `data/index/codex_watcher_state.json`에 기록합니다.
 
-새 Codex 설치의 기본값은 `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, `wiki_auto_min_score=0.85`입니다. `auto`는 hook을 끈 격리된 읽기 전용 `codex exec`에 제한된 JSON 입력을 주고 반환된 strict JSON을 검증합니다. Timeout, CLI 실패, 잘못된 JSON, lint 실패 시 heuristic summary로 fallback하고 `fallback_from` / `fallback_reason`을 기록합니다. ACS는 Codex CLI 로그인을 재사용하며 Codex OAuth token을 읽지 않습니다. `setup-codex`는 감지한 직접 `codex.exe`를 `codex_cli_command`로 고정합니다. 수동 finalize도 같은 정책 flag를 받습니다.
+새 Codex 설치의 기본값은 `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, `wiki_auto_min_score=0.85`입니다. `auto`는 hook을 끈 격리된 읽기 전용 `codex exec`에 제한된 JSON 입력을 주고 반환된 strict JSON을 검증합니다. Timeout, CLI 실패, 잘못된 JSON, lint 실패 시 heuristic summary로 fallback하고 `fallback_from` / `fallback_reason`을 기록합니다. 요약과 judge의 모델은 `gpt-6.2-sol`(일반 속도)이고 `summary_model`로 바꿉니다. 계정에서 쓸 수 없으면 CLI 기본 모델을 씁니다. ACS는 Codex CLI 로그인을 재사용하며 Codex OAuth token을 읽지 않습니다. `setup-codex`는 감지한 직접 `codex.exe`를 `codex_cli_command`로 고정합니다. 수동 finalize도 같은 정책 flag를 받습니다.
 
 ```powershell
 & $AcsCli codex-finalize --thread-id '<THREAD_ID>' `

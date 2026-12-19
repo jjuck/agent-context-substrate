@@ -60,6 +60,8 @@ Request time: knowledge / recovery / graph search -> expand-hit -> provenance
 | 중복 처리 | completed artifact 존재와 promotion/summary/judge mode 일치 시 재사용 | queue는 thread별 latest-wins; worker가 처리 전과 wiki 쓰기 전 rollout fingerprint 확인; watcher는 rollout fingerprint 사용 |
 | 실패 처리 | failed ledger, 기본 retry budget 3; 예외 전파 | queue backoff `retry` → `dead_letter`(`codex-jobs list/retry`); lock 경합은 attempt를 소비하지 않고 defer; hook 오류는 대화 종료를 막지 않음 |
 
+LLM 요약의 파일 목록은 대화 본문과 대조합니다. 본문에 없는 파일은 목록에서만 빼고, 검색용 요약에 핵심어가 없으면 덧붙입니다. 지어낸 파일이 요약 문장에도 나오면 요약 전체를 버리고 heuristic으로 대체합니다.
+
 Claude Code는 Codex와 같은 enqueue/worker 모델을 `data/index/claude_jobs.sqlite3`와 `claude-*` 명령으로 제공하며 Codex와 finalize lock을 공유합니다.
 
 두 finalize 경로는 기본 artifact paths를 ledger에 기록한 뒤 recovery를 만들고 recovery path를 포함해 다시 기록합니다. `completed`는 lint 이슈가 없거나 recovery 품질이 좋다는 뜻이 아닙니다. 실패 시 partial artifact가 남을 수 있습니다.
@@ -322,6 +324,50 @@ agent-context-substrate wiki-tidy --project-root . --wiki-root <WIKI> --definiti
 - 예전 형식 페이지의 관련 문서가 링크 3개 이하뿐이면 자동 생성된 무관한 링크로 보고 다시 계산합니다.
 - `index.md`에서는 ACS가 쓴 요약만 바꾸고 중복 줄을 합칩니다. 사람이 쓴 설명은 그대로 둡니다.
 - 페이지는 삭제하지 않습니다. 시험용으로 보이는 페이지는 `looks_like_test_page`로 알리기만 합니다.
+
+#### 주제별 문서 작성 (`wiki-compile`)
+
+문장 단위 쓰기는 대화 하나가 여러 페이지에 문장을 밀어 넣습니다. `wiki-compile`은 반대로 주제 하나가 관련 대화 전체에서 근거를 모아 문서를 통째로 다시 씁니다.
+
+```bash
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --define topic.json   # 주제 등록
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI>                       # 안 읽은 분량 확인 (LLM 없음)
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --build               # 초안 작성과 검증
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publish             # 바뀌는 파일 미리보기
+agent-context-substrate wiki-compile --project-root . --wiki-root <WIKI> --publish --yes       # 위키에 반영
+```
+
+주제는 `<WIKI>/_system/topics.json`에 저장합니다.
+
+```json
+{"page": "MIC 분석 앱", "scope": "다룰 범위를 설명하는 한두 문장", "terms": ["관련 대화를 찾는 말"], "replaces": ["이 문서로 합칠 기존 페이지"], "min_mentions": 5}
+```
+
+1. **근거 수집** ([`wiki_evidence.py`](../src/agent_context_substrate/wiki_evidence.py)): `terms`가 `min_mentions`번 이상 나온 대화에서 해당 메시지와 앞뒤 메시지를 읽습니다. 도구 출력과 주입된 문맥은 제외합니다. 인용문이 원문에 없는 메모는 버립니다. 읽은 메시지의 해시를 저장하므로 다음에는 새 메시지만 읽고, 사용 한도로 중단돼도 같은 명령으로 이어집니다.
+2. **작성** ([`wiki_compile.py`](../src/agent_context_substrate/wiki_compile.py)): 정의, 요약, 주제에 맞는 섹션, 용어 표를 씁니다. 메모 번호가 없는 문장은 버립니다(일반 용어 설명은 예외). 새 근거가 없는 주제는 다시 쓰지 않습니다. 문장과 표 행은 합쳐서 80개 이하로 요청하고, 120개(용어 포함)를 넘으면 한 번 줄여 쓰게 합니다.
+3. **검증**: 별도 LLM 호출이 문장마다 원문 발췌와 대조합니다. 고친 문장은 한 번 더 검증하고, 그래도 뒷받침되지 않거나 판정이 없는 문장은 뺍니다. 원래 대화에 잘못된 내용이 있으면 잡지 못합니다.
+4. **반영** ([`wiki_publish.py`](../src/agent_context_substrate/wiki_publish.py)): 합쳐진 페이지를 `data/wiki_patches/compile-backups/<시각>/`으로 옮기고 다른 문서의 링크와 index를 고칩니다. 쓰기가 실패하면 되돌립니다. 검증에서 30% 넘게 빠진 초안과, 반영 후 사람이 고친 페이지(`--overwrite-edits` 없을 때)는 거부합니다.
+
+- 반영된 주제의 페이지와 합쳐진 이름은 문장 단위 자동 쓰기에서 제외됩니다. 등록만 하고 반영하지 않은 주제는 예전 방식 그대로입니다.
+- 근거, 초안, 미리보기는 `data/wiki_compile/`(git 제외)에 있습니다. 자동 실행은 없습니다.
+- ACS 프로젝트 폴더에서 한 대화는 위키 자체를 이야기하므로 기본으로 제외합니다. 필요하면 주제에 `"include_acs_sessions": true`를 넣습니다.
+- `--llm auto`는 setup-claude가 고른 CLI(없으면 Codex)를 먼저 쓰고 실패하면 다른 CLI를 씁니다.
+- 단계마다 모델과 추론 강도가 다릅니다([`structured_llm.py`](../src/agent_context_substrate/structured_llm.py)). `--model STAGE:CLI=MODEL[@EFFORT]`로 바꿉니다(예: `--model read:codex=gpt-6.1-terra@low`). 모델 이름이 `default`면 CLI 기본 모델을 쓰는데, Codex에서는 가장 비싼 모델일 수 있습니다.
+
+| 단계 | Codex | Claude | 이유 |
+|---|---|---|---|
+| `read` 근거 읽기 | `gpt-6.2-sol`, low | `haiku`, low | 호출이 가장 많고, 인용문이 원문에 있는지 코드가 확인함 |
+| `write` 문서 작성 | `gpt-6.2-sol`, medium | `sonnet`, medium | 호출이 적고 품질을 좌우함 |
+| `check` 문장 검증 | `gpt-6.2-sol`, low | `sonnet`, low | 마지막 단계라 놓친 오류가 그대로 위키에 들어감 |
+
+- 끝나면 단계별 호출 수와 토큰을 `usage` 줄로 출력합니다.
+- 읽기 모델은 실제 대화로 비교해 정했습니다(2026-12-19, 추론 강도 low, 찾은 사실 수). `gpt-6-luna`는 인용 오류는 적지만 대화에 따라 대부분을 놓칩니다. Claude는 CLI 대신 같은 모델의 에이전트로 쟀습니다.
+
+| 대화 | gpt-6-luna | gpt-6.1-terra | gpt-6.2-sol | gpt-6.3-astra | haiku | sonnet |
+|---|---|---|---|---|---|---|
+| A | 6 | 15 | 24 | 33 | 24 | 26 |
+| B | 2 | 19 | 32 | 36 | 25 | 32 |
+| C | 33 | 32 | 35 | 36 | - | - |
 
 RecoveryBrief는 task/macro context, decisions/progress, files/pages, next actions/open questions, risk notes, provenance를 담습니다. ledger의 `summary_unit_path`(없으면 `data/exports/summaries/<packet_id>-unit-v2.json`)에 구조화된 unit summary가 있으면 그 `next_actions`를 먼저 쓰고, `open_questions`, `risk_notes`와 packet에 없는 decisions/progress를 보충합니다. 이때 `summary_source`는 `unit_summary_v2`, 아니면 `packet`입니다. 읽을 수 없는 V2 파일은 무시합니다. `quality_gate`는 누락 항목과 score를 보고합니다. finalize 성공과 독립적인 품질 신호이며 부족한 brief의 저장을 자동 차단하지 않습니다.
 

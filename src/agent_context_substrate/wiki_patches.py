@@ -12,6 +12,7 @@ from .promotions import PromotionCandidate
 from .safe_paths import safe_wiki_target_path
 from .wiki_config import load_wiki_config
 from .wiki_placement import WikiPlacement, safe_resolved_wiki_placement
+from .wiki_publish import compiled_page_covering
 from .wiki_page_body import WikiPageBody, mentioned_pages, merge_revision, rewrite_page_body
 from .wiki_pages import collect_durable_wiki_pages
 
@@ -229,6 +230,8 @@ def _plan_flexible_wiki_patch_operations(
         if resolved is None:
             continue
         placement, target_path = resolved
+        if compiled_page_covering(wiki_root, target_path.stem):
+            continue  # wiki-compile reads the conversations itself
         group_key = str(target_path.resolve()).lower()
         if group_key not in grouped:
             grouped[group_key] = (placement.target, target_path, placement, [])
@@ -347,6 +350,11 @@ def apply_wiki_patch_proposal(
         if operation.operation not in ALPHA_WIKI_PATCH_OPERATIONS:
             skipped_patch_ids.append(operation.patch_id)
             skipped_reasons[operation.patch_id] = f"unsupported operation: {operation.operation}"
+            continue
+        compiled = compiled_page_covering(wiki_root, target_path.stem)
+        if compiled is not None:
+            skipped_patch_ids.append(operation.patch_id)
+            skipped_reasons[operation.patch_id] = f"covered by the compiled page {compiled}"
             continue
         policy_reason = _write_policy_rejection_reason(proposal=proposal, operation=operation)
         if policy_reason is not None:

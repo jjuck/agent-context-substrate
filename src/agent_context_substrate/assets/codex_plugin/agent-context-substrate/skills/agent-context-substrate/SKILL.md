@@ -64,7 +64,7 @@ agent-context-substrate config-codex show
 agent-context-substrate config-codex set --key wiki_auto_mode --value apply-flexible
 ```
 
-`auto` tries `codex exec` with read-only sandbox, `approval_policy=never`, `service_tier=fast`, low reasoning effort, hooks disabled, and inline bounded JSON input, then falls back to heuristic summaries when the CLI is unavailable or output validation fails. The wiki write judge uses the same signed-in Codex runtime when `wiki_write_judge_mode=auto`.
+`auto` tries `codex exec` with read-only sandbox, `approval_policy=never`, `gpt-6.2-sol` (change it with `config-codex set --key summary_model`), low reasoning effort, standard speed, hooks disabled, and inline bounded JSON input, then falls back to heuristic summaries when the CLI is unavailable or output validation fails. The wiki write judge uses the same signed-in Codex runtime when `wiki_write_judge_mode=auto`.
 
 ## Retrieval
 

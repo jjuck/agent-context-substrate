@@ -823,7 +823,7 @@ def test_doctor_codex_summary_smoke_is_opt_in(tmp_path: Path, monkeypatch) -> No
                 stdout="agent-context-substrate@personal  installed, enabled  0.2.0\n",
                 stderr="",
             )
-        assert "service_tier=fast" in command
+        assert command[command.index("--model") + 1] == "gpt-6.2-sol"
         return subprocess.CompletedProcess(args=command, returncode=0, stdout="ACS_CODEX_SUMMARY_SMOKE_OK\n", stderr="")
 
     monkeypatch.setattr("agent_context_substrate.codex_setup.subprocess.run", fake_run)

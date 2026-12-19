@@ -228,6 +228,7 @@ def test_agent_llm_summarizer_backend_falls_back_when_micro_summary_fails_lint()
     def hallucinating_router(request: dict[str, object]) -> dict[str, object]:
         payload = _micro_payload(request["evidence"])
         payload["files"] = ["invented.py"]
+        payload["knowledge_summary"] = "The fix is in invented.py."
         return payload
 
     backend = AgentLLMSummarizerBackend(router=hallucinating_router, fallback_backend=HeuristicSummarizerBackend())
@@ -248,3 +249,32 @@ def test_get_summarizer_backend_rejects_agent_llm_without_router() -> None:
         assert "agent-llm summarizer requires an injected Agent LLM router" in str(exc)
     else:
         raise AssertionError("agent-llm without router should fail")
+
+
+def test_agent_llm_summary_keeps_its_content_when_only_the_file_list_is_wrong() -> None:
+    evidence = build_micro_evidence_bundle(raw_bundle=_raw_bundle(), micro_id="micro-agent-files")
+
+    def router(request: dict[str, object]) -> dict[str, object]:
+        payload = _micro_payload(request["evidence"])
+        payload["files"] = [*payload["files"], "invented.py"]
+        return payload
+
+    micro = AgentLLMSummarizerBackend(router=router).summarize_micro(evidence, schema_version="micro_summary_v2")
+
+    assert micro.metadata.fallback_reason is None
+    assert micro.knowledge_summary == _micro_payload(evidence.to_dict())["knowledge_summary"]
+    assert micro.files == _micro_payload(evidence.to_dict())["files"]
+
+
+def test_agent_llm_summary_gets_missing_retrieval_keywords_appended() -> None:
+    evidence = build_micro_evidence_bundle(raw_bundle=_raw_bundle(), micro_id="micro-agent-keywords")
+    files = _micro_payload(evidence.to_dict())["files"]
+
+    def router(request: dict[str, object]) -> dict[str, object]:
+        return {**_micro_payload(request["evidence"]), "retrieval_summary": "xyzzy", "entities": [], "concepts": []}
+
+    micro = AgentLLMSummarizerBackend(router=router).summarize_micro(evidence, schema_version="micro_summary_v2")
+
+    assert files
+    assert micro.metadata.fallback_reason is None
+    assert micro.retrieval_summary == f"xyzzy ({', '.join(files)})"

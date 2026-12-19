@@ -160,7 +160,7 @@ This is a processing command, not a dry-run. It discovers sessions across the se
 
 Omit `--once` for continuous polling; use `--interval-seconds` to set the polling interval and Ctrl+C to stop. The watcher records processed rollout fingerprints in `data/index/codex_watcher_state.json`.
 
-New Codex installs default to `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, and `wiki_auto_min_score=0.85`. `auto` runs an isolated, read-only `codex exec` (no hooks) with bounded JSON input and validates the strict JSON it returns; on timeout, CLI failure, invalid JSON, or lint failure it falls back to heuristic summaries and records `fallback_from` / `fallback_reason`. ACS reuses the Codex CLI login and never reads Codex OAuth tokens; `setup-codex` pins a detected direct `codex.exe` as `codex_cli_command`. Manual finalize accepts the same policy flags:
+New Codex installs default to `summary_mode=auto`, `wiki_auto_mode=apply-flexible`, `wiki_write_judge_mode=auto`, and `wiki_auto_min_score=0.85`. `auto` runs an isolated, read-only `codex exec` (no hooks) with bounded JSON input and validates the strict JSON it returns; on timeout, CLI failure, invalid JSON, or lint failure it falls back to heuristic summaries and records `fallback_from` / `fallback_reason`. Summaries and the judge use `gpt-6.2-sol` at standard speed; set `summary_model` to change it. An account without that model uses the CLI's default. ACS reuses the Codex CLI login and never reads Codex OAuth tokens; `setup-codex` pins a detected direct `codex.exe` as `codex_cli_command`. Manual finalize accepts the same policy flags:
 
 ```powershell
 & $AcsCli codex-finalize --thread-id '<THREAD_ID>' `
