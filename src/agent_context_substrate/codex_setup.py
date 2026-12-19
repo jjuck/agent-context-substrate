@@ -13,6 +13,7 @@ import shutil
 import sys
 import tomllib
 
+from .llm_runtime import DEFAULT_LLM_MAX_INPUT_CHARS
 from .codex_cli import (
     classify_codex_cli_path,
     default_local_app_data,
@@ -637,7 +638,7 @@ def default_codex_local_config(*, codex_home: Path | str | None, project_root: P
         "codex_cli_command": None,
         "codex_timeout_seconds": 90,
         "llm_redact": "on",
-        "llm_max_input_chars": 12_000,
+        "llm_max_input_chars": DEFAULT_LLM_MAX_INPUT_CHARS,
         "llm_allow_code_snippets": "off",
         "llm_path_policy": "redact",
         "wiki_auto_mode": "apply-flexible",

@@ -120,7 +120,7 @@ def _summary_pipeline_kwargs(config: AgentContextSubstratePluginConfig, hook_kwa
         "summary_cache": bool(getattr(config, "summary_cache", False)),
         "llm_safety": llm_safety_class(
             redact=bool(getattr(config, "llm_redact", True)),
-            max_input_chars=int(getattr(config, "llm_max_input_chars", 12_000)),
+            max_input_chars=int(getattr(config, "llm_max_input_chars", 24_000)),
             allow_code_snippets=bool(getattr(config, "llm_allow_code_snippets", False)),
             path_policy=str(getattr(config, "llm_path_policy", "redact") or "redact"),
         ),
