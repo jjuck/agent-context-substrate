@@ -10,6 +10,7 @@ from .atom_lifecycle import inactive_atom_refs
 from .retrieval_atoms import find_atom_rows, search_atoms
 from .search_index import fuse_rankings, index_status, query_search_index
 from .paths import HarnessPaths
+from .conversation_index import open_passage, search_conversations
 from .retrieval_graph import (
     find_topic_map_edge as _find_topic_map_edge,
     find_topic_map_node as _find_topic_map_node,
@@ -84,8 +85,10 @@ def search_knowledge(
         return []
 
     normalized_mode = mode.strip().lower() if mode else "knowledge"
-    if normalized_mode not in {"knowledge", "graph", "recovery"}:
+    if normalized_mode not in {"knowledge", "graph", "recovery", "conversation"}:
         raise ValueError(f"Unsupported retrieval mode: {mode!r}")
+    if normalized_mode == "conversation":
+        return search_conversations(query, project_root=project_root, limit=max(0, limit))
 
     hits: list[RetrievalHit] = []
     if normalized_mode == "graph":
@@ -361,6 +364,14 @@ def expand_hit(
                 "candidate_id": payload.get("candidate_id", ""),
                 "packet_id": payload.get("packet_id", ""),
             },
+        )
+
+    if source_type == "conversation":
+        content = open_passage(str(payload.get("reference", "")), project_root=project_root)
+        return RetrievalHitDetail(
+            hit=_hit_from_payload(payload, content=_make_snippet(content, [])),
+            content=content,
+            metadata={"source_type": source_type, "source_path": source_path, "reference": payload.get("reference", "")},
         )
 
     if source_type == "raw_message":

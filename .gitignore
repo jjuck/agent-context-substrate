@@ -31,6 +31,8 @@ data/index/topic_map.md
 data/index/codex_hook_events.jsonl
 data/index/search.sqlite
 data/index/search.sqlite-*
+data/index/conversations.sqlite
+data/index/conversations.sqlite-*
 data/index/.tmp-*
 data/index/claude_jobs.sqlite3
 data/index/claude_jobs.sqlite3-*

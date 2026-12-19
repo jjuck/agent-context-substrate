@@ -13,6 +13,7 @@ import pytest
 from agent_context_substrate.claude_hook import run_claude_session_start_hook
 from agent_context_substrate.cli import main
 from agent_context_substrate.session_start import (
+    SEARCH_HINT,
     SESSION_START_MARKER,
     build_session_start_output,
     find_recent_recovery_brief,
@@ -173,7 +174,11 @@ def test_build_session_start_output_switches(project: dict[str, Path]) -> None:
     output, detail = build_session_start_output(payload=payload, config=config, env={}, now=NOW)
     assert output["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert "Newest task in a subfolder" in output["hookSpecificOutput"]["additionalContext"]
+    assert output["hookSpecificOutput"]["additionalContext"].endswith(SEARCH_HINT)
     assert "new-child" in detail
+
+    elsewhere = build_session_start_output(payload={**payload, "cwd": "/no/earlier/work"}, config=config, env={}, now=NOW)[0]
+    assert elsewhere["hookSpecificOutput"]["additionalContext"] == SEARCH_HINT
 
     assert build_session_start_output(payload=payload, config=config, env={"ACS_SESSION_START": "0"}, now=NOW)[0] == {}
     assert build_session_start_output(
@@ -184,11 +189,16 @@ def test_build_session_start_output_switches(project: dict[str, Path]) -> None:
     )[0] == {}
     resumed = {**payload, "source": "resume"}
     assert build_session_start_output(payload=resumed, config=config, env={}, now=NOW)[0] == {}
+    compacted = build_session_start_output(payload={**payload, "source": "compact"}, config=config, env={}, now=NOW)[0]
+    assert compacted["hookSpecificOutput"]["additionalContext"] == SEARCH_HINT
     assert build_session_start_output(
         payload=resumed, config={**config, "session_start_sources": ["startup", "resume"]}, env={}, now=NOW
     )[0]
     budget = build_session_start_output(
-        payload=payload, config={**config, "session_start_max_chars": 300}, env={}, now=NOW
+        payload=payload,
+        config={**config, "session_start_max_chars": 300, "session_start_search_hint": False},
+        env={},
+        now=NOW,
     )[0]
     assert len(budget["hookSpecificOutput"]["additionalContext"]) <= 300
 

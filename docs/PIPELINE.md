@@ -215,6 +215,21 @@ Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `includ
 
 ### SQLite FTS5 인덱스 (`rebuild-search-index`)
 
+### 원본 대화 검색 (`recall`)
+
+요약에는 대화의 일부만 남으므로, 원본 대화도 바로 검색합니다.
+
+```powershell
+agent-context-substrate recall "핵심 단어"
+agent-context-substrate recall --open REF
+```
+
+- 어느 폴더에서든 동작합니다. 현재 폴더에 ACS 자료가 없으면 `setup-claude`/`setup-codex` 설정의 `project_root`와 `wiki_root`를 씁니다. `search-knowledge`와 `expand-hit`도 같습니다.
+- 대상은 finalize를 마친 Codex, Claude Code, Hermes 대화에서 사람과 에이전트가 쓴 글입니다. 도구 출력과 자동 주입된 글은 뺍니다. 결과에서 비밀번호·토큰 같은 값과 이메일은 가립니다.
+- `data/index/conversations.sqlite`에 약 1,200자 단위로 색인합니다. 검색할 때마다 바뀐 대화만 다시 읽습니다. 원본의 사본이므로 지워도 다음 검색 때 다시 만들어집니다.
+- `search-knowledge --mode conversation`은 같은 검색을 JSON 등 기존 형식으로 돌려줍니다.
+- SessionStart hook은 과거 작업이 언급되면 먼저 `recall`을 쓰라는 짧은 안내를 새 세션에 넣습니다(`startup`, `/clear`, 압축 후). `"session_start_search_hint": false`로 끕니다.
+
 `rebuild-search-index`는 wiki 페이지와 atom 그룹을 `data/index/search.sqlite`에 색인합니다. FTS5(SQLite 내장 전문 검색)의 두 tokenizer를 씁니다. `trigram`은 3글자 부분 문자열 단위라 한국어 조사·어미가 붙은 단어나 식별자 일부도 찾고, `unicode61`은 단어·접두어 단위로 BM25(문서 길이를 보정한 단어 빈도 점수) 순위를 냅니다.
 
 - 임시 파일에 만든 뒤 `os.replace`로 교체하므로 검색 중 반쯤 만들어진 인덱스를 읽지 않습니다. `meta` 테이블에 `schema_version`과 원본(wiki 페이지·atom 파일의 경로/mtime/크기) fingerprint를 기록합니다.
