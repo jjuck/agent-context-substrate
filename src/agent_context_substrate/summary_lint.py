@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+import re
 from typing import Any, Mapping
 
 from .heuristic_metadata import extract_metadata_signals
@@ -90,7 +91,8 @@ def _summary_metadata_confidence(summary: MicroSummaryV2 | UnitSummaryV2) -> flo
     return summary.metadata.confidence
 
 
-def _lint_retrieval_keywords(summary: MicroSummaryV2, *, raw_text: str) -> list[SummaryLintIssue]:
+def _missing_retrieval_keywords(summary: MicroSummaryV2, *, raw_text: str) -> list[str]:
+    """Grounded keywords of the summary, when its retrieval summary contains none of them."""
     normalized_raw_text = _normalize_semantic_text(raw_text)
     expected_keywords = [
         keyword
@@ -102,6 +104,12 @@ def _lint_retrieval_keywords(summary: MicroSummaryV2, *, raw_text: str) -> list[
         return []
     if not expected_keywords or any(_normalize_semantic_text(keyword) in normalized_retrieval for keyword in expected_keywords):
         return []
+    return expected_keywords
+
+
+def _lint_retrieval_keywords(summary: MicroSummaryV2, *, raw_text: str) -> list[SummaryLintIssue]:
+    if not _missing_retrieval_keywords(summary, raw_text=raw_text):
+        return []
     return [
         SummaryLintIssue(
             code="retrieval_keywords_present",
@@ -109,6 +117,69 @@ def _lint_retrieval_keywords(summary: MicroSummaryV2, *, raw_text: str) -> list[
             message="retrieval_summary should include at least one grounded file, entity, or concept keyword.",
         )
     ]
+
+
+def _normalize_path_text(value: str) -> str:
+    return " ".join(re.sub(r"[\\/]+", "/", str(value)).casefold().split())
+
+
+def _ungrounded_files(summary: MicroSummaryV2, *, bundle: SessionBundle) -> list[str]:
+    """Files named nowhere in the conversation.
+
+    The extracted file list covers only some extensions and messages, so the text decides.
+    """
+    source_files = set(extract_metadata_signals(_bundle_raw_messages(bundle)).files)
+    text = _normalize_path_text(_bundle_text(bundle))
+    return [path for path in summary.files if path not in source_files and not _names_file(text, path)]
+
+
+def _names_file(normalized_text: str, file_path: str) -> bool:
+    name = _normalize_path_text(file_path).removeprefix("./")
+    # "a.py" is not named by "data.py" or "a.py.bak"; a Korean particle may follow the name.
+    pattern = rf"(?<![a-z0-9_.-]){re.escape(name)}(?![a-z0-9_]|[.-][a-z0-9_])"
+    return bool(name) and re.search(pattern, normalized_text) is not None
+
+
+MAX_ADDED_KEYWORDS = 8
+
+
+def repair_micro_summary(
+    summary: MicroSummaryV2,
+    *,
+    raw_bundle: Mapping[str, Any] | SessionBundle,
+) -> MicroSummaryV2:
+    """Fix what code can fix, instead of losing the whole summary to lint.
+
+    Made-up entries leave the file list; one that the summary text also mentions stays, so lint
+    still rejects it. A retrieval summary without any grounded keyword gets them appended.
+    """
+    bundle = resolve_session_bundle(raw_bundle)
+    invented = _ungrounded_files(summary, bundle=bundle)
+    if invented:
+        summary = _without_unmentioned_files(summary, invented)
+    keywords = _missing_retrieval_keywords(summary, raw_text=_bundle_text(bundle))
+    if keywords:
+        added = ", ".join(list(dict.fromkeys(keywords))[:MAX_ADDED_KEYWORDS])
+        summary = replace(summary, retrieval_summary=f"{summary.retrieval_summary.rstrip()} ({added})")
+    return summary
+
+
+def _without_unmentioned_files(summary: MicroSummaryV2, invented: list[str]) -> MicroSummaryV2:
+    prose = _normalize_path_text(
+        "\n".join(
+            [
+                summary.recovery_summary,
+                summary.knowledge_summary,
+                summary.retrieval_summary,
+                summary.user_intent,
+                summary.assistant_outcome,
+                *(item.text for item in [*summary.decisions, *summary.claims, *summary.action_items]),
+                *summary.open_questions,
+            ]
+        )
+    )
+    dropped = {path for path in invented if not _names_file(prose, path)}
+    return replace(summary, files=[path for path in summary.files if path not in dropped])
 
 
 def _lint_new_entities(summary: MicroSummaryV2, *, raw_text: str) -> list[SummaryLintIssue]:
@@ -204,8 +275,7 @@ def lint_micro_summary_v2(
         issues.extend(_lint_evidence_items(items, field=field, valid_message_ids=valid_message_ids))
 
     raw_text = _bundle_text(bundle)
-    source_files = set(extract_metadata_signals(_bundle_raw_messages(bundle)).files)
-    invented_files = [file_path for file_path in summary.files if file_path not in source_files]
+    invented_files = _ungrounded_files(summary, bundle=bundle)
     if invented_files:
         issues.append(
             SummaryLintIssue(

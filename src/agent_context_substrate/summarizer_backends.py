@@ -19,7 +19,7 @@ from .llm_runtime import (
 )
 from .models import EvidenceMessage, MicroEvidenceBundle, MicroSummaryV2, UnitSummaryV2
 from .summarizer import build_micro_summary_v2, build_unit_summary_v2
-from .summary_lint import lint_micro_summary_v2, lint_unit_summary_v2
+from .summary_lint import lint_micro_summary_v2, lint_unit_summary_v2, repair_micro_summary
 
 
 class SummarizerBackend(Protocol):
@@ -110,7 +110,7 @@ class AgentLLMSummarizerBackend:
                     "routing_hints": self.routing_hints,
                 }
             )
-            summary = MicroSummaryV2.from_dict(payload)
+            summary = _micro_summary_from_payload(payload, evidence)
             self._raise_if_micro_summary_fails_lint(summary, evidence)
             return summary
         except Exception as exc:
@@ -233,7 +233,7 @@ class HybridSummarizerBackend:
                     "routing_hints": self.routing_hints,
                 }
             )
-            summary = MicroSummaryV2.from_dict(payload)
+            summary = _micro_summary_from_payload(payload, evidence)
             self._raise_if_micro_summary_fails_lint(summary, evidence)
             return summary
         except Exception as exc:
@@ -354,7 +354,7 @@ class CustomCommandSummarizerBackend:
             raise ValueError(f"Unsupported micro summary schema_version={schema_version!r}")
         try:
             payload = self._run_command({"kind": "micro", **evidence.to_dict()})
-            summary = MicroSummaryV2.from_dict(payload)
+            summary = _micro_summary_from_payload(payload, evidence)
             self._raise_if_micro_summary_fails_lint(summary, evidence)
             return summary
         except Exception as exc:
@@ -493,7 +493,7 @@ class CodexCliSummarizerBackend:
                 },
                 schema=_micro_summary_json_schema(),
             )
-            summary = MicroSummaryV2.from_dict(payload)
+            summary = _micro_summary_from_payload(payload, evidence)
             self._raise_if_micro_summary_fails_lint(summary, evidence)
             return summary
         except Exception as exc:
@@ -774,6 +774,10 @@ class HeuristicSummarizerBackend:
             micro_summaries=micro_summaries,
             related_pages=list(related_pages or []),
         )
+
+
+def _micro_summary_from_payload(payload: dict[str, object], evidence: MicroEvidenceBundle) -> MicroSummaryV2:
+    return repair_micro_summary(MicroSummaryV2.from_dict(payload), raw_bundle=_raw_bundle_from_evidence(evidence))
 
 
 def _raw_bundle_from_evidence(evidence: MicroEvidenceBundle) -> dict:

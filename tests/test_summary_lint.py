@@ -1,5 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,3 +156,26 @@ def test_lint_unit_summary_v2_reports_unknown_micro_ids_and_invalid_evidence() -
         "evidence_required",
         "micro_reference_exists",
     ]
+
+
+@pytest.mark.parametrize(
+    ("named", "grounded"),
+    [
+        ("C:/work/Viewer.exe", True),
+        ("C:\\work\\Viewer.exe", True),
+        ("viewer.exe", True),
+        ("./src/app.vue", True),
+        ("iewer.exe", False),
+        ("app.vu", False),
+        ("archive.dat", False),
+        ("C:/other/Viewer.exe", False),
+    ],
+)
+def test_files_are_checked_against_the_conversation_text(named: str, grounded: bool) -> None:
+    raw_bundle = _raw_bundle()
+    raw_bundle["messages"][0]["content"] += r" C:\work\Viewer.exe를 열고 src/app.vue, archive.dat.bak 확인"
+    summary = replace(build_micro_summary_v2(raw_bundle=raw_bundle, micro_id="m"), files=[named])
+
+    codes = [issue.code for issue in lint_micro_summary_v2(summary, raw_bundle=raw_bundle).issues]
+
+    assert ("no_new_files" not in codes) is grounded
