@@ -6,6 +6,9 @@ import json
 import re
 
 
+# Summaries of a longer conversation read its older part in pieces (long_conversation.py).
+DEFAULT_LLM_MAX_INPUT_CHARS = 24_000
+
 AgentLLMRouter = Callable[[dict[str, object]], dict[str, object] | str]
 
 
@@ -14,7 +17,7 @@ class LLMInputSafetyOptions:
     """Safety controls for payloads sent to opt-in LLM/custom workers."""
 
     redact: bool = True
-    max_input_chars: int = 12_000
+    max_input_chars: int = DEFAULT_LLM_MAX_INPUT_CHARS
     allow_code_snippets: bool = False
     path_policy: str = "redact"
 
@@ -78,6 +81,12 @@ def prepare_llm_request(
     if not isinstance(prepared, dict):
         raise TypeError("LLM request must sanitize to a JSON object")
     return _bound_llm_request(prepared, max_chars=safety.max_input_chars)
+
+
+def llm_request_fits(request: dict[str, object], *, safety: LLMInputSafetyOptions) -> bool:
+    """Whether ``prepare_llm_request`` would send the request without leaving anything out."""
+
+    return _json_size(_sanitize_value(request, safety=safety)) <= safety.max_input_chars
 
 
 def _parse_router_json_response(

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from ..llm_runtime import DEFAULT_LLM_MAX_INPUT_CHARS
 from ..packet_builder import PacketBuildOptions, PacketBuildResult
 from ..raw_extract import build_typed_session_bundle
 from ..safe_paths import safe_artifact_stem
@@ -164,7 +165,7 @@ def handle_build_context_packet_command(
             llm_safety=(
                 llm_safety_options(
                     llm_redact=getattr(args, "llm_redact", "on"),
-                    llm_max_input_chars=getattr(args, "llm_max_input_chars", 12_000),
+                    llm_max_input_chars=getattr(args, "llm_max_input_chars", DEFAULT_LLM_MAX_INPUT_CHARS),
                     llm_allow_code_snippets=getattr(args, "llm_allow_code_snippets", "off"),
                     llm_path_policy=getattr(args, "llm_path_policy", "redact"),
                 )

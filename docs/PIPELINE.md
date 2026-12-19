@@ -104,7 +104,14 @@ standalone CLI handler는 `agent-llm`/`hybrid`를 거절합니다. parser choice
 
 V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`를 구분합니다. decisions/claims/action items에는 evidence-backed text를 사용합니다. metadata에는 mode, schema/prompt version, input hash, confidence와 fallback 정보를 기록합니다. backend의 parse/repair/lint/fallback 이후에도 `summary_pipeline.py`가 session ID, evidence와 micro/unit references를 검사하고 invariant 위반이면 export를 거절합니다. cache를 읽을 때도 검사합니다.
 
-외부 summarizer 입력의 기본 safety는 redact on, 최대 12,000자, code snippets off, local path policy redact입니다. 이 설정은 외부 호출용 payload에 적용합니다. 로컬 raw/evidence/packet/cache 전체를 익명화하는 정책으로 간주하면 안 됩니다.
+외부 summarizer 입력의 기본 safety는 redact on, 최대 24,000자, code snippets off, local path policy redact입니다. 이 설정은 외부 호출용 payload에 적용합니다. 로컬 raw/evidence/packet/cache 전체를 익명화하는 정책으로 간주하면 안 됩니다.
+
+대화가 한 번에 보낼 크기(`llm_max_input_chars`)를 넘으면 `codex-cli`, `claude-cli`, `auto` 요약은 중간을 잘라 내지 않고 나눠 읽습니다([`long_conversation.py`](../src/agent_context_substrate/long_conversation.py)).
+
+- 앞부분은 한도의 절반 크기씩 차례로 읽어 하나의 누적 메모(목표, 결정, 결과, 사실, 남은 일)로 합칩니다. 나중에 뒤집힌 내용은 마지막 상태만 남기고, 메모마다 근거 message ID를 붙입니다. 실제로 읽은 ID가 없는 메모는 버립니다.
+- 최근 부분은 메모로 줄이지 않고 원문 그대로 최종 요약에 넣습니다.
+- 메모는 `data/cache/conversation_notes/<session_id>.json`에 단계마다 저장합니다. 대화가 이어지거나 중간에 실패해도 이미 읽은 조각은 다시 보내지 않습니다. 이 파일은 지워도 다시 만들어집니다.
+- 메모 단계가 실패하면 다른 LLM 실패와 같이 heuristic 요약으로 대체합니다. `custom-command`, `agent-llm`, `hybrid` 요약은 나눠 읽지 않습니다.
 
 `summary_judge_mode=hybrid`는 선택적 평가 JSON을 생성하며 기본값은 `off`입니다. V2 없이 judge를 요청하면 거절됩니다. Judge는 mechanical lint와 summary/evidence, Hermes finalize에서는 recovery `quality_gate`도 입력으로 사용합니다. router 실패 시 mechanical verdict로 내려가며 summary를 고치거나 wiki patch를 적용하는 gate가 아닙니다.
 

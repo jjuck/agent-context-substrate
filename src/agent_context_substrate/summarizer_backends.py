@@ -15,8 +15,10 @@ from .llm_runtime import (
     AgentLLMRouter,
     LLMInputSafetyOptions,
     call_router_with_json_repair,
+    llm_request_fits,
     prepare_llm_request,
 )
+from .long_conversation import long_conversation_evidence
 from .models import EvidenceMessage, MicroEvidenceBundle, MicroSummaryV2, UnitSummaryV2
 from .summarizer import build_micro_summary_v2, build_unit_summary_v2
 from .summary_lint import lint_micro_summary_v2, lint_unit_summary_v2, repair_micro_summary
@@ -483,16 +485,23 @@ class CodexCliSummarizerBackend:
         if schema_version != "micro_summary_v2":
             raise ValueError(f"Unsupported micro summary schema_version={schema_version!r}")
         try:
-            payload = self._run_codex_exec(
-                kind="micro",
-                request={
-                    "kind": "micro",
-                    "schema_version": schema_version,
-                    "evidence": evidence.to_dict(),
-                    "routing_hints": self.routing_hints,
-                },
-                schema=_micro_summary_json_schema(),
-            )
+            request: dict[str, object] = {
+                "kind": "micro",
+                "schema_version": schema_version,
+                "evidence": evidence.to_dict(),
+                "routing_hints": self.routing_hints,
+            }
+            is_long = not llm_request_fits(request, safety=self.llm_safety)
+            if is_long:
+                request["evidence"] = long_conversation_evidence(
+                    evidence,
+                    safety=self.llm_safety,
+                    llm=self._run_structured,
+                    cache_dir=self.project_root / "data" / "cache" / "conversation_notes",
+                )
+            payload = self._run_codex_exec(kind="micro", request=request, schema=_micro_summary_json_schema())
+            if is_long:
+                payload["message_ids"] = list(evidence.message_ids)
             summary = _micro_summary_from_payload(payload, evidence)
             self._raise_if_micro_summary_fails_lint(summary, evidence)
             return summary
@@ -561,6 +570,14 @@ class CodexCliSummarizerBackend:
     ) -> dict[str, object]:
         prepared_request = _prepare_llm_request(request, safety=self.llm_safety)
         request_json = json.dumps(prepared_request, ensure_ascii=False, sort_keys=True)
+        return self._run_structured(
+            _codex_summary_prompt(kind=kind, request_json=request_json), self._summary_schema(schema), f"{kind}-summary"
+        )
+
+    def _summary_schema(self, schema: dict[str, object]) -> dict[str, object]:
+        return schema
+
+    def _run_structured(self, prompt: str, schema: dict[str, object], name: str) -> dict[str, object]:
         runtime = CodexExecRuntime(
             codex_command=self.codex_command,
             project_root=self.project_root,
@@ -568,10 +585,7 @@ class CodexCliSummarizerBackend:
             model=str(self.routing_hints.get("model") or DEFAULT_CODEX_MODEL),
         )
         return runtime.run_structured(
-            prompt=_codex_summary_prompt(kind=kind, request_json=request_json),
-            schema=schema,
-            schema_filename=f"{kind}-summary-schema.json",
-            error_label="codex-cli summarizer",
+            prompt=prompt, schema=schema, schema_filename=f"{name}-schema.json", error_label="codex-cli summarizer"
         )
 
     def _raise_if_micro_summary_fails_lint(
@@ -707,26 +721,17 @@ class ClaudeCliSummarizerBackend(CodexCliSummarizerBackend):
         super().__init__(**kwargs)
         self.claude_command = claude_command
 
-    def _run_codex_exec(
-        self,
-        *,
-        kind: str,
-        request: dict[str, object],
-        schema: dict[str, object],
-    ) -> dict[str, object]:
-        prepared_request = _prepare_llm_request(request, safety=self.llm_safety)
-        request_json = json.dumps(prepared_request, ensure_ascii=False, sort_keys=True)
+    def _summary_schema(self, schema: dict[str, object]) -> dict[str, object]:
+        return _with_metadata_mode(schema, self.name)
+
+    def _run_structured(self, prompt: str, schema: dict[str, object], name: str) -> dict[str, object]:
         runtime = ClaudeExecRuntime(
             claude_command=self.claude_command,
             project_root=self.project_root,
             timeout_seconds=self.timeout_seconds,
             model=_claude_model_hint(self.routing_hints),
         )
-        return runtime.run_structured(
-            prompt=_codex_summary_prompt(kind=kind, request_json=request_json),
-            schema=_with_metadata_mode(schema, self.name),
-            error_label="claude-cli summarizer",
-        )
+        return runtime.run_structured(prompt=prompt, schema=schema, error_label="claude-cli summarizer")
 
 
 def _with_metadata_mode(schema: dict[str, object], mode: str) -> dict[str, object]:
@@ -834,7 +839,10 @@ def _codex_summary_prompt(*, kind: str, request_json: str) -> str:
         "Preserve unresolved explicit_questions in open_questions. "
         "When the schema has next_actions and the work is not finished, list the concrete next steps "
         "the next session should take there; leave it empty only when nothing is left to do. "
-        "Only copy files, entities, and concepts that appear verbatim in the provided evidence."
+        "Only copy files, entities, and concepts that appear verbatim in the provided evidence. "
+        "If the evidence has notes_on_earlier_messages, they cover the older part of the conversation and "
+        "latest_messages is the newest part as it was said: summarize the whole conversation, cite the message "
+        "ids given there, and where the two differ the latest messages are right."
     )
 
 

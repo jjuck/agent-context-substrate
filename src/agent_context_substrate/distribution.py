@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 
+from .llm_runtime import DEFAULT_LLM_MAX_INPUT_CHARS
 from .wiki_config import default_category_registry
 
 PERSONAL_PATH_PATTERNS = (
@@ -367,7 +368,7 @@ def _write_codex_local_config(
                 "codex_cli_command": None,
                 "codex_timeout_seconds": 90,
                 "llm_redact": "on",
-                "llm_max_input_chars": 12_000,
+                "llm_max_input_chars": DEFAULT_LLM_MAX_INPUT_CHARS,
                 "llm_allow_code_snippets": "off",
                 "llm_path_policy": "redact",
                 "wiki_auto_mode": "apply-flexible",

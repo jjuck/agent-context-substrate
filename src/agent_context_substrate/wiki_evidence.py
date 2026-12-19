@@ -157,10 +157,7 @@ def read_talk(raw_path: Path, *, session: str, fallback_date: str = "") -> list[
         if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
             continue
         text = str(item.get("content") or "").strip()
-        folded = text.casefold()
-        if not text or folded.startswith(_NOT_TALK_PREFIXES):
-            continue
-        if item["role"] == "user" and folded.startswith(_INJECTED_USER_PREFIXES):
+        if not is_talk(str(item["role"]), text):
             continue
         message = Message(
             session=session,
@@ -173,6 +170,15 @@ def read_talk(raw_path: Path, *, session: str, fallback_date: str = "") -> list[
             seen.add(message.key)
             talk.append(message)
     return talk
+
+
+def is_talk(role: str, text: str) -> bool:
+    """Whether a message is what the person or the agent said, not injected context."""
+
+    folded = text.casefold()
+    if not folded or folded.startswith(_NOT_TALK_PREFIXES):
+        return False
+    return role != "user" or not folded.startswith(_INJECTED_USER_PREFIXES)
 
 
 def gather_evidence(

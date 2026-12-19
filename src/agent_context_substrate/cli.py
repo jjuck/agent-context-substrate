@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from .llm_runtime import DEFAULT_LLM_MAX_INPUT_CHARS
 from .artifact_pipeline import (
     apply_wiki_patch_file,
     export_atoms,
@@ -192,7 +193,7 @@ def _add_claude_parsers(subparsers: argparse._SubParsersAction) -> None:
         help="CLI that auto summaries and the auto wiki judge try first (claude falls back to codex)",
     )
     claude_finalize.add_argument("--llm-redact", choices=["on", "off"], default="on")
-    claude_finalize.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    claude_finalize.add_argument("--llm-max-input-chars", type=int, default=DEFAULT_LLM_MAX_INPUT_CHARS)
     claude_finalize.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
     claude_finalize.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
     claude_finalize.add_argument("--expected-transcript-path", default=None, help=argparse.SUPPRESS)
@@ -345,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     build_packet.add_argument(
         "--llm-max-input-chars",
         type=int,
-        default=12_000,
+        default=DEFAULT_LLM_MAX_INPUT_CHARS,
         help="Maximum JSON payload size sent to opt-in LLM/custom summary modes after safety filtering.",
     )
     build_packet.add_argument(
@@ -816,7 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Timeout for each codex exec summary call in codex-cli/auto modes.",
     )
     codex_finalize.add_argument("--llm-redact", choices=["on", "off"], default="on")
-    codex_finalize.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    codex_finalize.add_argument("--llm-max-input-chars", type=int, default=DEFAULT_LLM_MAX_INPUT_CHARS)
     codex_finalize.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
     codex_finalize.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
     codex_finalize.add_argument("--expected-rollout-path", default=None, help=argparse.SUPPRESS)
@@ -858,7 +859,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     codex_watch.add_argument("--codex-timeout-seconds", type=int, default=None)
     codex_watch.add_argument("--llm-redact", choices=["on", "off"], default="on")
-    codex_watch.add_argument("--llm-max-input-chars", type=int, default=12_000)
+    codex_watch.add_argument("--llm-max-input-chars", type=int, default=DEFAULT_LLM_MAX_INPUT_CHARS)
     codex_watch.add_argument("--llm-allow-code-snippets", choices=["on", "off"], default="off")
     codex_watch.add_argument("--llm-path-policy", choices=["redact", "allow"], default="redact")
     _add_wiki_auto_arguments(codex_watch)

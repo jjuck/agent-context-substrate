@@ -8,6 +8,7 @@ import os
 import sqlite3
 import sys
 
+from ..llm_runtime import DEFAULT_LLM_MAX_INPUT_CHARS
 from ..codex_integration import (
     run_codex_thread_finalize_pipeline,
     run_codex_watch_loop,
@@ -247,7 +248,7 @@ def handle_codex_watch_command(*, args: Any) -> int:
 def _llm_safety_from_args(args: Any) -> LLMInputSafetyOptions:
     return LLMInputSafetyOptions(
         redact=getattr(args, "llm_redact", "on") == "on",
-        max_input_chars=getattr(args, "llm_max_input_chars", 12_000),
+        max_input_chars=getattr(args, "llm_max_input_chars", DEFAULT_LLM_MAX_INPUT_CHARS),
         allow_code_snippets=getattr(args, "llm_allow_code_snippets", "off") == "on",
         path_policy=getattr(args, "llm_path_policy", "redact"),
     )
