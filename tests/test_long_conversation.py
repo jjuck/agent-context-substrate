@@ -136,13 +136,24 @@ def test_secrets_and_injected_context_are_not_sent(tmp_path: Path) -> None:
     assert "[...]" in sent  # the overlong message was shortened, not dropped
 
 
+def test_only_a_question_still_waiting_for_an_answer_is_passed_on(tmp_path: Path) -> None:
+    asked = [{"id": 101, "role": "user", "content": "Which port?"}]
+    answered = [*asked, {"id": 102, "role": "assistant", "content": "Port 8080."}]
+    assert _run(_evidence(20, extra=asked), FakeLLM(), tmp_path)["explicit_questions"] == ["Which port?"]
+    assert _run(_evidence(20, extra=answered), FakeLLM(), tmp_path)["explicit_questions"] == []
+
+
 def _summary(evidence) -> dict[str, object]:
     return {
         "micro_id": evidence.micro_id, "session_id": evidence.session_id, "message_ids": [],
         "recovery_summary": "r", "knowledge_summary": "k", "retrieval_summary": "q",
         "user_intent": None, "assistant_outcome": None,
         "decisions": [{"text": "from the first message", "evidence_message_ids": [1], "confidence": 0.9}],
-        "claims": [], "action_items": [], "open_questions": [], "files": [], "entities": [], "concepts": [],
+        "claims": [
+            {"text": "half real", "evidence_message_ids": [2, 999], "confidence": 0.9},
+            {"text": "unproven", "evidence_message_ids": [999], "confidence": 0.9},
+        ],
+        "action_items": [], "open_questions": [], "files": [], "entities": [], "concepts": [],
         "metadata": {
             "mode": "codex-cli", "schema_version": "micro_summary_v2", "prompt_version": None, "model": None,
             "input_hash": "x", "created_at": "2026-01-01T00:00:00+00:00", "confidence": 0.9,
@@ -167,7 +178,8 @@ def test_backend_takes_notes_only_for_a_long_conversation(monkeypatch, tmp_path:
     backend = CodexCliSummarizerBackend(project_root=tmp_path, llm_safety=LLMInputSafetyOptions(max_input_chars=6_000))
     summary = backend.summarize_micro(evidence, schema_version="micro_summary_v2")
 
-    assert summary.metadata.mode == "codex-cli"
+    assert summary.metadata.mode == "codex-cli"  # one wrong message id does not cost the summary
+    assert [(item.text, item.evidence_message_ids) for item in summary.claims] == [("half real", [2])]
     assert "llm_input_truncated" not in summary_prompts[0]
     assert bool(notes_llm.pieces) is long
     assert ("note 1" in summary_prompts[0]) is long

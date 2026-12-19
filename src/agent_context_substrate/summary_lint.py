@@ -150,10 +150,18 @@ def repair_micro_summary(
 ) -> MicroSummaryV2:
     """Fix what code can fix, instead of losing the whole summary to lint.
 
-    Made-up entries leave the file list; one that the summary text also mentions stays, so lint
+    A decision, claim or action that cites no message of the conversation is left out, and so are
+    made-up ids next to real ones. Made-up entries leave the file list; one that the summary text also mentions stays, so lint
     still rejects it. A retrieval summary without any grounded keyword gets them appended.
     """
     bundle = resolve_session_bundle(raw_bundle)
+    valid_ids = _bundle_message_ids(bundle)
+    summary = replace(
+        summary,
+        decisions=_with_real_evidence(summary.decisions, valid_ids),
+        claims=_with_real_evidence(summary.claims, valid_ids),
+        action_items=_with_real_evidence(summary.action_items, valid_ids),
+    )
     invented = _ungrounded_files(summary, bundle=bundle)
     if invented:
         summary = _without_unmentioned_files(summary, invented)
@@ -162,6 +170,11 @@ def repair_micro_summary(
         added = ", ".join(list(dict.fromkeys(keywords))[:MAX_ADDED_KEYWORDS])
         summary = replace(summary, retrieval_summary=f"{summary.retrieval_summary.rstrip()} ({added})")
     return summary
+
+
+def _with_real_evidence(items: list[EvidenceBackedText], valid_ids: set[int]) -> list[EvidenceBackedText]:
+    cited = [(item, [number for number in item.evidence_message_ids if number in valid_ids]) for item in items]
+    return [replace(item, evidence_message_ids=numbers) for item, numbers in cited if numbers]
 
 
 def _without_unmentioned_files(summary: MicroSummaryV2, invented: list[str]) -> MicroSummaryV2:

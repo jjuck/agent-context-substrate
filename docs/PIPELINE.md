@@ -60,7 +60,7 @@ Request time: knowledge / recovery / graph search -> expand-hit -> provenance
 | 중복 처리 | completed artifact 존재와 promotion/summary/judge mode 일치 시 재사용 | queue는 thread별 latest-wins; worker가 처리 전과 wiki 쓰기 전 rollout fingerprint 확인; watcher는 rollout fingerprint 사용 |
 | 실패 처리 | failed ledger, 기본 retry budget 3; 예외 전파 | queue backoff `retry` → `dead_letter`(`codex-jobs list/retry`); lock 경합은 attempt를 소비하지 않고 defer; hook 오류는 대화 종료를 막지 않음 |
 
-LLM 요약의 파일 목록은 대화 본문과 대조합니다. 본문에 없는 파일은 목록에서만 빼고, 검색용 요약에 핵심어가 없으면 덧붙입니다. 지어낸 파일이 요약 문장에도 나오면 요약 전체를 버리고 heuristic으로 대체합니다.
+LLM 요약의 파일 목록은 대화 본문과 대조합니다. 본문에 없는 파일은 목록에서만 빼고, 대화에 없는 message ID를 근거로 든 결정·주장·할 일은 그 항목만 빼고, 검색용 요약에 핵심어가 없으면 덧붙입니다. 지어낸 파일이 요약 문장에도 나오면 요약 전체를 버리고 heuristic으로 대체합니다.
 
 Claude Code는 Codex와 같은 enqueue/worker 모델을 `data/index/claude_jobs.sqlite3`와 `claude-*` 명령으로 제공하며 Codex와 finalize lock을 공유합니다.
 

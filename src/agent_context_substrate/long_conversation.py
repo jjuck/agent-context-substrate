@@ -11,6 +11,7 @@ from pathlib import Path
 import hashlib
 import json
 
+from .heuristic_recovery import extract_recovery_fields
 from .llm_runtime import LLMInputSafetyOptions, sanitize_llm_text
 from .models import MicroEvidenceBundle
 from .safe_paths import safe_child_path
@@ -53,8 +54,16 @@ def long_conversation_evidence(
         "notes_on_earlier_messages": notes,
         "latest_messages": _latest(messages, at_least=len(newest), max_chars=limit // 2),
         "files": _listed(evidence.files, safety=safety, max_chars=limit // 16),
-        "explicit_questions": _listed(evidence.explicit_questions, safety=safety, max_chars=limit // 16),
+        # Not every question ever asked: most were answered, and would come back as open ones.
+        "explicit_questions": _listed(_unanswered(evidence), safety=safety, max_chars=limit // 16),
     }
+
+
+def _unanswered(evidence: MicroEvidenceBundle) -> list[str]:
+    messages = sorted([*evidence.user_messages, *evidence.assistant_messages], key=lambda message: message.message_id)
+    return extract_recovery_fields(
+        [{"id": item.message_id, "role": item.role, "content": item.content} for item in messages]
+    ).follow_up_questions
 
 
 def _messages(evidence: MicroEvidenceBundle, *, safety: LLMInputSafetyOptions, max_chars: int) -> list[Item]:
