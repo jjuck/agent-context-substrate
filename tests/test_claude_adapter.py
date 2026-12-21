@@ -328,8 +328,9 @@ def test_worker_refreshes_job_when_transcript_grew(env: dict[str, Path]) -> None
     )
 
     assert result.refreshed_count == 1 and result.completed_count == 1
-    assert queue.get(stale.id).status == "completed"
-    assert len(queue.list_jobs(status="completed")) == 2
+    assert queue.get(stale.id).status == "superseded"
+    assert queue.get(stale.id).superseded_by_job_id is not None
+    assert len(queue.list_jobs(status="completed")) == 1
 
 
 def test_claude_finalize_exports_packet_and_recovery(env: dict[str, Path]) -> None:

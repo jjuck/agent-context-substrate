@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import json
 import re
 
+from .token_telemetry import router_attempt
+
 
 # Summaries of a longer conversation read its older part in pieces (long_conversation.py).
 DEFAULT_LLM_MAX_INPUT_CHARS = 24_000
@@ -56,19 +58,26 @@ def call_router_with_json_repair(
     safety: LLMInputSafetyOptions,
     error_label: str,
 ) -> dict[str, object]:
-    response = router(prepare_llm_request(request, safety=safety))
-    try:
-        return _parse_router_json_response(response, error_label=error_label)
-    except json.JSONDecodeError as exc:
-        repair_request = {
-            "kind": "repair-json",
-            "schema_version": request.get("schema_version"),
-            "invalid_json": response,
-            "json_error": str(exc),
-            "original_request": request,
-            "instruction": "Return only one strict JSON object matching the original schema.",
-        }
-        repaired_response = router(prepare_llm_request(repair_request, safety=safety))
+    prepared = prepare_llm_request(request, safety=safety)
+    with router_attempt(prepared) as attempt:
+        response = router(prepared)
+        attempt.response(response)
+        try:
+            return _parse_router_json_response(response, error_label=error_label)
+        except json.JSONDecodeError as exc:
+            attempt.event["status"] = "error"
+            repair_request = {
+                "kind": "repair-json",
+                "schema_version": request.get("schema_version"),
+                "invalid_json": response,
+                "json_error": str(exc),
+                "original_request": request,
+                "instruction": "Return only one strict JSON object matching the original schema.",
+            }
+    prepared_repair = prepare_llm_request(repair_request, safety=safety)
+    with router_attempt(prepared_repair, retry=True) as attempt:
+        repaired_response = router(prepared_repair)
+        attempt.response(repaired_response)
         return _parse_router_json_response(repaired_response, error_label=error_label)
 
 

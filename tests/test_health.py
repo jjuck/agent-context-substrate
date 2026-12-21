@@ -81,6 +81,8 @@ def test_collect_health_reports_quality_backlog_and_targets(tmp_path) -> None:
         "promotions.pending_rate": "warn",
         "wiki_judge.review_required_rate": "ok",
         "jobs.dead_letter": "warn",
+        "hooks.codex.warning_count": "ok",
+        "hooks.claude.warning_count": "warn",
     }
     markdown = render_health_markdown(report)
     assert "| recovery.missing_next_step_rate | 0.5 | <= 0.3 | warn |" in markdown

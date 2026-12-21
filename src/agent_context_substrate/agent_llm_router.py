@@ -5,6 +5,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .token_telemetry import TokenAttempt
+
 
 class AgentLLMRouterUnavailable(RuntimeError):
     """Raised when the host Agent does not expose a compatible LLM router."""
@@ -62,8 +64,10 @@ def build_agent_llm_router(host: object, *, path_policy: str = "redact") -> Call
 
     def router(request: dict[str, object]) -> dict[str, object]:
         host_request = build_host_llm_request(request, path_policy=path_policy)
-        raw_response = _invoke_router_method(method, host_request)
-        return _extract_json_object(raw_response)
+        with TokenAttempt(provider="agent-host", model=None, prompt=host_request, label=str(request.get("kind"))) as attempt:
+            raw_response = _invoke_router_method(method, host_request)
+            attempt.response(raw_response)
+            return _extract_json_object(raw_response)
 
     return router
 
@@ -87,18 +91,20 @@ def build_hermes_auxiliary_llm_router(
 
     def router(request: dict[str, object]) -> dict[str, object]:
         host_request = build_host_llm_request(request, path_policy=path_policy)
-        raw_response = call_llm(
-            task="agent_context_substrate_summary",
-            messages=host_request["messages"],
-            temperature=0,
-            max_tokens=4096,
-            extra_body={"response_format": host_request["response_format"]},
-        )
-        if extract_content is not None:
-            content = extract_content(raw_response)
-            if content:
-                return _extract_json_object(content)
-        return _extract_json_object(raw_response)
+        with TokenAttempt(provider="hermes-auxiliary", model=None, prompt=host_request, label=str(request.get("kind"))) as attempt:
+            raw_response = call_llm(
+                task="agent_context_substrate_summary",
+                messages=host_request["messages"],
+                temperature=0,
+                max_tokens=4096,
+                extra_body={"response_format": host_request["response_format"]},
+            )
+            attempt.response(raw_response)
+            if extract_content is not None:
+                content = extract_content(raw_response)
+                if content:
+                    return _extract_json_object(content)
+            return _extract_json_object(raw_response)
 
     return router
 

@@ -198,8 +198,11 @@ def _parse_time(value: object) -> datetime | None:
     text = str(value or "").strip()
     if not text:
         return None
-    if text.isdigit():
-        return datetime.fromtimestamp(int(text), tz=timezone.utc)
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", text):
+        try:
+            return datetime.fromtimestamp(float(text), tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:

@@ -22,7 +22,7 @@ from .codex_cli import (
     resolve_codex_command,
 )
 from .codex_exec import CodexExecRuntime
-from .codex_jobs import CodexJobQueue, default_codex_jobs_path
+from .codex_jobs import default_codex_jobs_path
 from .codex_source import (
     codex_hook_support_status,
     codex_installed_hook_status,
@@ -36,6 +36,7 @@ from .codex_wiki_root import (
 from .codex_worker import default_codex_worker_status_path, read_codex_worker_status
 from .distribution import init_wiki, install_codex_plugin
 from .paths import HarnessPaths
+from .health import hook_summary, hook_summary_line, read_job_counts
 
 
 CODEX_PLUGIN_NAME = "agent-context-substrate"
@@ -76,11 +77,13 @@ class CodexDoctorReport:
     checks: dict[str, str]
     messages: list[str] = field(default_factory=list)
     paths: dict[str, Path] = field(default_factory=dict)
+    stop_trace: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
             "checks": dict(self.checks),
+            "stop_trace": dict(self.stop_trace),
             "messages": list(self.messages),
             "paths": {name: str(path) for name, path in self.paths.items()},
         }
@@ -410,14 +413,14 @@ def doctor_codex(
     if trigger_strategy == "hook-enqueue":
         if queue_path.exists():
             try:
-                queue_health = CodexJobQueue(queue_path).health()
+                queue_counts = read_job_counts(queue_path)
             except (OSError, sqlite3.Error):
                 checks["codex_job_queue"] = STATUS_WARN
                 checks["codex_dead_letter_queue"] = STATUS_SKIPPED
             else:
                 checks["codex_job_queue"] = STATUS_OK
                 checks["codex_dead_letter_queue"] = (
-                    STATUS_WARN if queue_health.dead_letter_count else STATUS_OK
+                    STATUS_WARN if queue_counts.get("dead_letter") else STATUS_OK
                 )
         else:
             checks["codex_job_queue"] = STATUS_WARN
@@ -450,6 +453,8 @@ def doctor_codex(
         local_config=local_config,
     )
     checks["codex_hook_recent_workspace_skips"] = workspace_skips.status
+    trace = hook_summary(project_root_path, "codex", local_config.get("hook_event_log_path"))
+    checks["codex_stop_trace"] = STATUS_WARN if trace["warning_count"] else STATUS_OK
     checks["codex_summary_cli_config"] = _summary_cli_config_status(
         summary_mode=summary_mode,
         configured_codex_cli=configured_codex_cli,
@@ -469,7 +474,7 @@ def doctor_codex(
     checks["obsidian_available"] = STATUS_OK if shutil.which("obsidian") or shutil.which("Obsidian") else STATUS_WARN
 
     ok = all(checks.get(name) == STATUS_OK for name in REQUIRED_CODEX_CHECKS)
-    if checks.get("codex_plugin_registered") == STATUS_MISSING:
+    if checks.get("codex_plugin_registered") == STATUS_MISSING or trace["warning_count"]:
         ok = False
     report_paths = dict(paths)
     report_paths["wiki_root_effective"] = wiki_root_path
@@ -488,12 +493,14 @@ def doctor_codex(
     return CodexDoctorReport(
         ok=ok,
         checks=checks,
+        stop_trace=trace,
         paths=report_paths,
         messages=(
             _doctor_messages(checks=checks, paths=paths, trigger_strategy=trigger_strategy)
             + _wiki_root_messages(resolution=wiki_root_resolution)
             + plugin_registry.messages
             + workspace_skips.messages
+            + [hook_summary_line(trace)]
             + _codex_cli_recovery_messages(
                 configured_codex_cli=configured_codex_cli,
                 effective_codex_cli=effective_codex_cli,

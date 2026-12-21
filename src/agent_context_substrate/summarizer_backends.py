@@ -11,6 +11,7 @@ from typing import Protocol
 from .codex_cli import resolve_codex_command
 from .claude_exec import DEFAULT_CLAUDE_MODEL, ClaudeExecRuntime, resolve_claude_command
 from .codex_exec import DEFAULT_CODEX_MODEL, CodexExecRuntime
+from .token_telemetry import TokenAttempt, input_hash, record_fallback, telemetry_context
 from .llm_runtime import (
     AgentLLMRouter,
     LLMInputSafetyOptions,
@@ -413,26 +414,31 @@ class CustomCommandSummarizerBackend:
             )
 
     def _run_command(self, payload: dict[str, object]) -> dict[str, object]:
-        result = subprocess.run(
-            self.command,
-            input=json.dumps(_prepare_llm_request(payload, safety=self.llm_safety), ensure_ascii=False),
-            text=True,
-            capture_output=True,
-            timeout=self.timeout_seconds,
-            check=False,
-            shell=False,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"custom-command summarizer failed with exit_code={result.returncode}: {result.stderr.strip()}"
+        prepared = _prepare_llm_request(payload, safety=self.llm_safety)
+        with TokenAttempt(
+            provider="custom-command", model=None, prompt=prepared, label=str(payload.get("kind"))
+        ) as attempt:
+            result = subprocess.run(
+                self.command,
+                input=json.dumps(prepared, ensure_ascii=False),
+                text=True,
+                capture_output=True,
+                timeout=self.timeout_seconds,
+                check=False,
+                shell=False,
             )
-        try:
-            parsed = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"custom-command summarizer returned invalid JSON: {exc}") from exc
-        if not isinstance(parsed, dict):
-            raise ValueError("custom-command summarizer must return a JSON object")
-        return parsed
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"custom-command summarizer failed with exit_code={result.returncode}: {result.stderr.strip()}"
+                )
+            try:
+                parsed = json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"custom-command summarizer returned invalid JSON: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("custom-command summarizer must return a JSON object")
+            attempt.response(parsed)
+            return parsed
 
     def _raise_if_micro_summary_fails_lint(
         self,
@@ -570,9 +576,14 @@ class CodexCliSummarizerBackend:
     ) -> dict[str, object]:
         prepared_request = _prepare_llm_request(request, safety=self.llm_safety)
         request_json = json.dumps(prepared_request, ensure_ascii=False, sort_keys=True)
-        return self._run_structured(
-            _codex_summary_prompt(kind=kind, request_json=request_json), self._summary_schema(schema), f"{kind}-summary"
-        )
+        version = cli_prompt_version(kind)
+        with telemetry_context(prompt_version=version, stage=f"summary_{kind}"):
+            result = self._run_structured(
+                _codex_summary_prompt(kind=kind, request_json=request_json), self._summary_schema(schema), f"{kind}-summary"
+            )
+        if isinstance(result.get("metadata"), dict):
+            result["metadata"]["prompt_version"] = version
+        return result
 
     def _summary_schema(self, schema: dict[str, object]) -> dict[str, object]:
         return schema
@@ -846,6 +857,11 @@ def _codex_summary_prompt(*, kind: str, request_json: str) -> str:
     )
 
 
+def cli_prompt_version(kind: str) -> str:
+    template = _codex_summary_prompt(kind=kind, request_json="")
+    return f"{kind}-{input_hash(template)[:16]}"
+
+
 def _codex_cli_available(command: str | None = None) -> bool:
     return resolve_codex_command(command) is not None
 
@@ -1039,6 +1055,8 @@ def _with_fallback_metadata(
     fallback_from: str,
     fallback_reason: str,
 ):
+    record_fallback(stage="summary_micro" if isinstance(summary, MicroSummaryV2) else "summary_unit",
+                    source=fallback_from, target=summary.metadata.mode if summary.metadata else "unknown")
     if summary.metadata is None:
         return summary
     return replace(

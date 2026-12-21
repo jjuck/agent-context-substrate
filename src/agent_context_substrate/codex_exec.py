@@ -10,6 +10,7 @@ import subprocess
 import time
 
 from .codex_cli import resolve_codex_command
+from .token_telemetry import TokenAttempt, telemetry_context
 
 
 CodexRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -155,27 +156,38 @@ class CodexExecRuntime:
         command = self.build_command(prompt="-" if by_stdin else prompt, schema_path=schema_path)
         # Otherwise an inherited open stdin makes codex wait for more input.
         stdin: dict[str, object] = {"input": prompt} if by_stdin else {"stdin": subprocess.DEVNULL}
-        result = self.runner(
-            command,
-            cwd=str(self.project_root),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            **stdin,
-            timeout=timeout_seconds,
-            check=False,
-            shell=False,
-            env=codex_exec_environment(),
-        )
+        with TokenAttempt(provider="codex", model=self.model, prompt=prompt,
+                          label=error_label, schema=schema_path.read_text(encoding="utf-8") if schema_path else None) as attempt:
+            result = self.runner(
+                command,
+                cwd=str(self.project_root),
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                **stdin,
+                timeout=timeout_seconds,
+                check=False,
+                shell=False,
+                env=codex_exec_environment(),
+            )
+            attempt.usage(codex_token_usage(result.stdout))
+            if result.returncode != 0:
+                attempt.event["status"] = "error"
+            elif schema_path is not None:
+                try:
+                    parse_codex_exec_json_payload(result.stdout, error_label=error_label)
+                except ValueError:
+                    attempt.event["status"] = "error"
         if result.returncode != 0:
             detail = _codex_error_message(result.stdout) or result.stderr.strip() or result.stdout.strip()
             if self.model == DEFAULT_CODEX_MODEL and _UNAVAILABLE_MODEL.search(detail):
                 # Our default, not the user's choice: an account without it uses the CLI's own model.
                 self.model = None
-                return self._run(
-                    prompt=prompt, schema_path=schema_path, error_label=error_label, timeout_seconds=timeout_seconds
-                )
+                with telemetry_context(fallback=True, retry=True, attempt=2):
+                    return self._run(
+                        prompt=prompt, schema_path=schema_path, error_label=error_label, timeout_seconds=timeout_seconds
+                    )
             raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail}")
         return result
 
@@ -189,16 +201,19 @@ class CodexExecRuntime:
 def codex_token_usage(stdout: str) -> dict[str, int]:
     """Tokens of a ``--json`` run; ``cached`` is the part of ``input`` read from the prompt cache."""
 
-    usage: dict[str, object] = {}
+    usages: list[dict[str, object]] = []
     for line in (stdout or "").splitlines():
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
         if isinstance(event, dict) and event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
-            usage = event["usage"]
+            usages.append(event["usage"])
     keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
-    return {name: value for name, key in keys.items() if isinstance(value := usage.get(key), int)}
+    # Turn usage is incremental. If any turn lacks a field, its aggregate is unknown.
+    return {name: sum(usage[key] for usage in usages) for name, key in keys.items()
+            if usages and all(type(usage.get(key)) is int and usage[key] >= 0 for usage in usages)}
+
 
 
 _UNAVAILABLE_MODEL = re.compile(r"\bmodel\b.*\b(?:not supported|not found|does not exist|no longer available)", re.IGNORECASE)

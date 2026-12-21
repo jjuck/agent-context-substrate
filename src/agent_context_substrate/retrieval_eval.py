@@ -13,9 +13,9 @@ answer it) or ``"abstain": true`` (nothing should be returned). Optional: ``forb
 
 Session-pair queries (built from real data by ``build-retrieval-eval``) instead give
 ``expected_sessions``: any hit whose provenance names one of those sessions answers
-it. ``before`` (ISO time) drops hits from sessions that started at or after it, so
-the later session does not find itself. Such sets run with ``live=True`` against the
-real project and wiki, which are only read.
+it. ``before`` (ISO time) excludes future and undated material before indexing.
+Legacy ``as_of`` remains a lifecycle filter; use ``before`` for snapshot isolation.
+Such sets run with ``live=True`` against isolated copies of read-only sources.
 
 A hit id is any provenance entry of a hit (``wiki:<path>``, ``claim:<atom_id>``, ...);
 topic-map node provenance also counts as the bare node id. The corpus is copied to a
@@ -30,16 +30,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
 from typing import Any
+import hashlib
 import json
 import math
-import shutil
+import platform
 import tempfile
 import time
 
 from .query_expansion import QueryExpander, search_with_expansions
 from .retrieval import search_knowledge
-from .retrieval_eval_pairs import session_ids_in, session_start_times
+from .retrieval_eval_pairs import session_ids_in, load_session_infos
 from .retrieval_types import RetrievalHit
+from .retrieval_eval_snapshot import stage_snapshot, recent_session_hits
 from .search_index import rebuild_search_index
 from .topic_map import build_topic_map, export_topic_map
 
@@ -61,6 +63,9 @@ class EvalQuery:
     graph_depth: int = 0
     expected_sessions: list[str] = field(default_factory=list)
     before: str | None = None
+    task_id: str | None = None
+    split: str | None = None
+    forbidden_conclusions: list[str] = field(default_factory=list)
 
     @property
     def targets(self) -> list[str]:
@@ -83,6 +88,9 @@ class EvalQuery:
             graph_depth=int(payload.get("graph_depth", 0)),
             expected_sessions=[str(item) for item in payload.get("expected_sessions", [])],
             before=payload.get("before"),
+            task_id=payload.get("task_id"),
+            split=payload.get("split"),
+            forbidden_conclusions=[str(item) for item in payload.get("forbidden_conclusions", [])],
         )
         if query.abstain == bool(query.targets):
             raise ValueError(f"query {query.query_id}: give either expected ids/sessions or abstain=true")
@@ -91,13 +99,19 @@ class EvalQuery:
 
 def load_eval_queries(path: Path) -> list[EvalQuery]:
     queries = [
-        EvalQuery.from_dict(json.loads(line))
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        EvalQuery.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     ids = [query.query_id for query in queries]
     if len(ids) != len(set(ids)):
         raise ValueError("query ids must be unique")
+    tasks: dict[str, str] = {}
+    for query in queries:
+        if query.split is not None:
+            if query.split not in {"development", "holdout"} or not query.task_id:
+                raise ValueError("split queries require a task_id and development/holdout split")
+            previous = tasks.setdefault(query.task_id, query.split)
+            if previous != query.split:
+                raise ValueError(f"task {query.task_id} leaks across evaluation splits")
     return queries
 
 
@@ -121,71 +135,136 @@ def run_retrieval_eval(
     live: bool = False,
     wiki_root: Path | str | None = None,
     expander: QueryExpander | None = None,
+    split: str | None = None,
+    compare_recent: bool = False,
+    recent_sessions: int = 3,
+    context_chars: int = 12000,
 ) -> dict[str, Any]:
-    """Evaluate a corpus copy, or with ``live=True`` the project at ``corpus_dir`` in place.
+    """Evaluate isolated copies of a corpus, or live read-only project sources.
 
     ``expander`` turns on query expansion: each query's rewrites are searched too and
     fused with RRF (the rewrite itself is not timed).
     """
 
+    if repeats < 1 or not ks or min(ks) < 1 or recent_sessions < 1 or context_chars < 1:
+        raise ValueError("repeats, ks, recent_sessions and context_chars must be positive")
     corpus = Path(corpus_dir)
-    queries = load_eval_queries(Path(queries_path) if queries_path else corpus / "queries.jsonl")
-    max_k = max(ks)
+    query_file = Path(queries_path) if queries_path else corpus / "queries.jsonl"
+    queries = load_eval_queries(query_file)
+    if split not in {None, "development", "holdout"}:
+        raise ValueError("split must be development or holdout")
+    if split:
+        queries = [query for query in queries if query.split == split]
+        if not queries:
+            raise ValueError(f"no queries in split {split}")
+    if live and wiki_root is None:
+        raise ValueError("live evaluation needs the wiki root")
+    project_source = corpus if live else corpus / "project"
+    wiki_source = Path(wiki_root) if live else corpus / "wiki"
+    manifest_path = corpus / "snapshot.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     extra = {"backend": backend} if backend else {}
-    if live:
-        if wiki_root is None:
-            raise ValueError("live evaluation needs the wiki root")
-        results = _run_queries(
-            queries, search=search, project_root=corpus, wiki_root=Path(wiki_root), limit=max_k,
-            repeats=repeats, extra=extra, expander=expander,
-        )
-        return _report(results, ks=ks)
-    with tempfile.TemporaryDirectory(prefix="acs-retrieval-eval-") as scratch:
-        project_root, staged_wiki = _stage_corpus(corpus, Path(scratch))
-        if backend in {"auto", "hybrid"}:
-            rebuild_search_index(project_root, staged_wiki)
-        results = _run_queries(
-            queries, search=search, project_root=project_root, wiki_root=staged_wiki, limit=max_k,
-            repeats=repeats, extra=extra, expander=expander,
-        )
-    return _report(results, ks=ks)
-
-
-def _run_queries(
-    queries: list[EvalQuery],
-    *,
-    search: SearchFn,
-    project_root: Path,
-    wiki_root: Path,
-    limit: int,
-    repeats: int,
-    extra: dict[str, Any],
-    expander: QueryExpander | None,
-) -> list[dict[str, Any]]:
-    starts = session_start_times(project_root) if any(query.before for query in queries) else {}
-    results = []
+    results, recent_results, snapshots = [], [], []
+    # Each cutoff has its own immutable tree. All derived state is built only
+    # after filtering; future content cannot affect graph edges or FTS ranking.
+    groups: dict[str | None, list[EvalQuery]] = {}
     for query in queries:
-        expansions = expander(query.query) if expander is not None else []
-        results.append(
-            _run_query(
-                query, search=search, project_root=project_root, wiki_root=wiki_root, limit=limit,
-                repeats=repeats, extra=extra, expansions=expansions, session_starts=starts,
+        groups.setdefault(query.before, []).append(query)
+    session_infos = load_session_infos(corpus) if live else []
+    session_ends = {info.session_id.lower(): info.ended_at for info in session_infos}
+    session_starts = {info.session_id.lower(): info.started_at for info in session_infos}
+    with tempfile.TemporaryDirectory(prefix="acs-retrieval-eval-") as scratch:
+        for index, (cutoff, group) in enumerate(groups.items()):
+            project_root, staged_wiki, snapshot = stage_snapshot(
+                project_source,
+                wiki_source,
+                Path(scratch) / str(index),
+                cutoff=cutoff,
+                manifest=manifest,
+                session_ends=session_ends,
             )
-        )
-    return results
+            snapshots.append(snapshot)
+            export_topic_map(
+                topic_map=build_topic_map(project_root=project_root, wiki_root=staged_wiki), project_root=project_root
+            )
+            if backend in {"auto", "hybrid"}:
+                rebuild_search_index(project_root, staged_wiki)
+            starts = session_starts if cutoff else {}
+            for query in group:
+                expansions = expander(query.query) if expander is not None else []
+                results.append(
+                    _run_query(
+                        query,
+                        search=search,
+                        project_root=project_root,
+                        wiki_root=staged_wiki,
+                        limit=max(ks),
+                        repeats=repeats,
+                        extra=extra,
+                        expansions=expansions,
+                        session_starts=starts,
+                        context_chars=context_chars,
+                    )
+                )
+                if compare_recent:
 
+                    def recent_search(_query, **kwargs):
+                        return recent_session_hits(
+                            project_root,
+                            count=recent_sessions,
+                            limit=kwargs["limit"],
+                            context_chars=context_chars,
+                            session_ends=session_ends,
+                        )
 
-def _stage_corpus(corpus: Path, scratch: Path) -> tuple[Path, Path]:
-    project_root = scratch / "project"
-    wiki_root = scratch / "wiki"
-    for name, target in (("project", project_root), ("wiki", wiki_root)):
-        source = corpus / name
-        if source.exists():
-            shutil.copytree(source, target)
-        else:
-            target.mkdir(parents=True)
-    export_topic_map(topic_map=build_topic_map(project_root=project_root, wiki_root=wiki_root), project_root=project_root)
-    return project_root, wiki_root
+                    recent_results.append(
+                        _run_query(
+                            query,
+                            search=recent_search,
+                            project_root=project_root,
+                            wiki_root=staged_wiki,
+                            limit=max(ks),
+                            repeats=repeats,
+                            extra={},
+                            session_starts=starts,
+                            context_chars=context_chars,
+                        )
+                    )
+    report = _report(results, ks=ks)
+    report["conditions"] = {
+        "backend": backend or "auto",
+        "split": split or "all",
+        "repeats": repeats,
+        "query_sha256": hashlib.sha256(query_file.read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "machine": platform.machine(),
+        "system": platform.platform(),
+        "processor": platform.processor(),
+        "latency_scope": "median search only; snapshot/index build and expansion excluded",
+        "expansion": "enabled" if expander else "disabled",
+        "snapshots": snapshots,
+        "context_chars": context_chars,
+        "context_tokens": "unmeasured; chars/4 estimate only",
+        "answer_generation": "not_run",
+        "wrong_answer_confirmation": "unmeasured_requires_answer_review",
+    }
+    if compare_recent:
+        report["recent_only"] = _report(recent_results, ks=ks)
+        report["conditions"]["recent_only"] = {
+            "sessions": recent_sessions,
+            "context_chars": context_chars,
+            "ranking": "newest_session_first_query_independent",
+            "rank_unit": "session",
+        }
+    if live:
+        for section in [report, *([report["recent_only"]] if compare_recent else [])]:
+            for row in section["per_query"]:
+                row["ranked_evidence"] = [
+                    ["sha256:" + hashlib.sha256(ref.encode()).hexdigest() for ref in evidence]
+                    for evidence in row["ranked_evidence"]
+                ]
+        report["conditions"]["evidence_ids"] = "sha256 anonymized for live sources"
+    return report
 
 
 def _run_query(
@@ -199,6 +278,7 @@ def _run_query(
     extra: dict[str, Any],
     expansions: list[str] | None = None,
     session_starts: dict[str, Any] | None = None,
+    context_chars: int = 12000,
 ) -> dict[str, Any]:
     timings: list[float] = []
     hits: list[RetrievalHit] = []
@@ -222,6 +302,7 @@ def _run_query(
             hits = search(query.query, limit=fetch, **kwargs)
         timings.append((time.perf_counter() - started) * 1000)
     ranked_ids: list[set[str]] = []
+    supplied_chars = 0
     for hit in hits:
         ids = hit_ids(hit)
         sessions = session_ids_in([getattr(hit, "hit_id", ""), getattr(hit, "source_path", ""), *ids])
@@ -229,8 +310,19 @@ def _run_query(
             (start := (session_starts or {}).get(session)) is not None and start >= cutoff for session in sessions
         ):
             continue
+        size = len(getattr(hit, "title", "")) + len(getattr(hit, "snippet", ""))
+        if supplied_chars + size > context_chars:
+            continue
+        supplied_chars += size
         ranked_ids.append(ids | {f"session:{session}" for session in sessions})
-    return {"query": query, "ranked_ids": ranked_ids[:limit], "latency_ms": median(timings)}
+        if len(ranked_ids) >= limit:
+            break
+    return {
+        "query": query,
+        "ranked_ids": ranked_ids[:limit],
+        "latency_ms": median(timings),
+        "context_chars": supplied_chars,
+    }
 
 
 def _parse_before(value: str | None):
@@ -270,7 +362,8 @@ def _report(results: list[dict[str, Any]], *, ks: tuple[int, ...]) -> dict[str, 
                 1.0 if _found_within(item["ranked_ids"], item["query"].targets, k) else 0.0 for item in items
             )
             out[f"full_recall@{k}"] = _mean(
-                1.0 if _found_within(item["ranked_ids"], item["query"].targets, k) == set(item["query"].targets)
+                1.0
+                if _found_within(item["ranked_ids"], item["query"].targets, k) == set(item["query"].targets)
                 else 0.0
                 for item in items
             )
@@ -291,11 +384,60 @@ def _report(results: list[dict[str, Any]], *, ks: tuple[int, ...]) -> dict[str, 
     report["latency_ms"] = {"p50": _percentile(latencies, 50), "p95": _percentile(latencies, 95)}
     categories = sorted({result["query"].category for result in answerable})
     report["by_category"] = {
-        category: metrics([item for item in answerable if item["query"].category == category]) for category in categories
+        category: metrics([item for item in answerable if item["query"].category == category])
+        for category in categories
     }
     report["misses"] = sorted(
         item["query"].query_id for item in answerable if _first_rank(item["ranked_ids"], item["query"].targets) is None
     )
+    # Fractions retain explicit numerators and denominators; reciprocal-rank
+    # sums are not rounded until presentation. Missing answer review is not zero.
+    counts = {}
+    for k in ks:
+        counts[f"recall@{k}"] = {
+            "numerator": sum(bool(_found_within(i["ranked_ids"], i["query"].targets, k)) for i in answerable),
+            "denominator": len(answerable),
+        }
+        counts[f"full_recall@{k}"] = {
+            "numerator": sum(
+                _found_within(i["ranked_ids"], i["query"].targets, k) == set(i["query"].targets) for i in answerable
+            ),
+            "denominator": len(answerable),
+        }
+    counts["mrr"] = {
+        "numerator": sum(
+            1 / rank if (rank := _first_rank(i["ranked_ids"], i["query"].targets)) else 0 for i in answerable
+        ),
+        "denominator": len(answerable),
+    }
+    counts["abstain_accuracy"] = {
+        "numerator": sum(not i["ranked_ids"] for i in abstaining),
+        "denominator": len(abstaining),
+    }
+    guarded = [i for i in answerable if i["query"].forbidden]
+    counts[f"forbidden_rate@{max_k}"] = {
+        "numerator": sum(bool(_found_within(i["ranked_ids"], i["query"].forbidden, max_k)) for i in guarded),
+        "denominator": len(guarded),
+    }
+    report["metric_counts"] = counts
+    report["wrong_answer_confirmation"] = {
+        "numerator": None,
+        "denominator": 0,
+        "status": "unmeasured_no_answer_generation",
+    }
+    report["per_query"] = [
+        {
+            "id": i["query"].query_id,
+            "task_id": i["query"].task_id,
+            "split": i["query"].split,
+            "category": i["query"].category,
+            "ranked_evidence": [sorted(ids) for ids in i["ranked_ids"]],
+            "context_chars": i.get("context_chars", 0),
+            "estimated_context_tokens": math.ceil(i.get("context_chars", 0) / 4),
+            "forbidden_conclusions": i["query"].forbidden_conclusions,
+        }
+        for i in results
+    ]
     return report
 
 

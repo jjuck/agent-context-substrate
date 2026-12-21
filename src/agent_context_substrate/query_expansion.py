@@ -18,6 +18,7 @@ from typing import Any
 import hashlib
 import json
 
+from .token_telemetry import telemetry_context
 from .llm_runtime import LLMInputSafetyOptions, prepare_llm_request
 from .retrieval import search_knowledge
 from .retrieval_types import RetrievalHit
@@ -211,9 +212,10 @@ def build_cli_query_expander(
 
     def first_that_works(query: str) -> list[str]:
         error: Exception | None = None
-        for expander in available:
+        for index, expander in enumerate(available):
             try:
-                return expander(query)
+                with telemetry_context(fallback=index > 0, attempt=index + 1):
+                    return expander(query)
             except Exception as exc:  # try the next CLI
                 error = exc
         raise error or RuntimeError("no query expander available")

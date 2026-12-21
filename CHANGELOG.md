@@ -4,6 +4,9 @@ All notable changes to Agent Context Substrate are summarized here.
 
 ## Unreleased
 
+- Correlate Codex and Claude Stop receipts, retries, replacement jobs and recovery artifacts. Inspect pre-registration failures with `doctor-codex`, `health` and `hook-traces`.
+- Add time-filtered retrieval benchmarks, recent-session comparison, private `quality-review` sheets and opt-in `token-usage` reports. See [measurement procedures](docs/MEASUREMENTS.ko.md).
+
 - Recovery briefs now read the structured unit summary (`*-unit-v2.json`): its explicit `next_actions` lead, and `open_questions`, `risk_notes` and missing decisions/progress are merged in. Briefs record `summary_source` and `risk_notes`.
 - Add read-only `health` for recovery quality, summary backends, review backlog, write-judge outcomes, job state and export storage against default targets (`--json`, `--fail-on-warn`).
 - Add `rebuild-recovery-briefs` (`--dry-run`, `--session-id`) to backfill recovery briefs for finalized sessions.

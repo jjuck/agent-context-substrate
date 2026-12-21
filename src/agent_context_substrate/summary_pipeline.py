@@ -14,7 +14,7 @@ from .paths import HarnessPaths
 from .recovery import RecoveryQualityReport
 from .safe_paths import safe_artifact_stem, safe_child_path
 from .session_bundle import SessionBundle, ensure_session_bundle, resolve_session_bundle
-from .summarizer_backends import AgentLLMRouter, LLMInputSafetyOptions, SummarizerBackend, get_summarizer_backend
+from .summarizer_backends import AgentLLMRouter, LLMInputSafetyOptions, SummarizerBackend, cli_prompt_version, get_summarizer_backend
 from .summary_judge import evaluate_summary_with_judge, export_summary_judge_verdict
 from .summary_lint import SummaryLintReport, lint_micro_summary_v2, lint_unit_summary_v2
 
@@ -310,6 +310,7 @@ def _summary_cache_input(*, options: SummaryOptions, evidence_dict: dict[str, ob
         },
         "micro_schema_version": "micro_summary_v2",
         "unit_schema_version": "unit_summary_v2",
+        "cli_prompts": [cli_prompt_version(kind) for kind in ("micro", "unit")],
         "evidence": evidence_dict,
     }
 

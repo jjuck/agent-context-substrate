@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 
+from .token_telemetry import TokenAttempt
+
 ClaudeRunner = Callable[..., subprocess.CompletedProcess[str]]
 
 CLAUDE_CLI_ENV = "ACS_CLAUDE_CLI"
@@ -147,29 +149,38 @@ class ClaudeExecRuntime:
         command = self.build_command(schema=schema)
         self.project_root.mkdir(parents=True, exist_ok=True)
         # The prompt goes through stdin: requests can exceed the Windows command-line limit.
-        result = self.runner(
-            command,
-            input=prompt,
-            cwd=str(self.project_root),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=self.timeout_seconds,
-            check=False,
-            shell=False,
-            env=claude_exec_environment(),
-        )
-        payload = _parse_result(result.stdout)
-        if payload is None:
-            detail = result.stderr.strip() or result.stdout.strip()
-            raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail[:500]}")
-        if payload.get("is_error") or result.returncode != 0:
-            detail = str(payload.get("result") or payload.get("subtype") or result.stderr.strip())
-            raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail[:500]}")
-        if self.on_usage is not None:
-            self.on_usage(claude_token_usage(payload))
-        return payload
+        with TokenAttempt(provider="claude", model=self.model, prompt=prompt, label=error_label, schema=schema) as attempt:
+            result = self.runner(
+                command,
+                input=prompt,
+                cwd=str(self.project_root),
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                timeout=self.timeout_seconds,
+                check=False,
+                shell=False,
+                env=claude_exec_environment(),
+            )
+            payload = _parse_result(result.stdout)
+            if payload is None:
+                detail = result.stderr.strip() or result.stdout.strip()
+                raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail[:500]}")
+            attempt.usage(claude_token_usage(payload))
+            if payload.get("is_error") or result.returncode != 0:
+                detail = str(payload.get("result") or payload.get("subtype") or result.stderr.strip())
+                raise RuntimeError(f"{error_label} failed with exit_code={result.returncode}: {detail[:500]}")
+            if self.on_usage is not None:
+                self.on_usage(claude_token_usage(payload))
+            if schema is not None and not isinstance(payload.get("structured_output"), dict):
+                try:
+                    valid = isinstance(json.loads(str(payload.get("result") or "")), dict)
+                except ValueError:
+                    valid = False
+                if not valid:
+                    attempt.event["status"] = "error"
+            return payload
 
     def _command_for_execution(self) -> str:
         command = resolve_claude_command(self.claude_command)
@@ -196,16 +207,20 @@ def claude_token_usage(payload: dict[str, object]) -> dict[str, int]:
     raw = payload.get("usage")
     usage = raw if isinstance(raw, dict) else {}
 
-    def count(key: str) -> int:
+    def count(key: str) -> int | None:
         value = usage.get(key)
-        return value if isinstance(value, int) else 0
+        return value if type(value) is int and value >= 0 else None
 
-    cached = count("cache_read_input_tokens")
-    return {
-        "input": count("input_tokens") + count("cache_creation_input_tokens") + cached,
-        "cached": cached,
-        "output": count("output_tokens"),
-    }
+    parts = [count(key) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+    result: dict[str, int] = {}
+    if all(value is not None for value in parts):
+        result["input"] = sum(parts)
+    if (cached := count("cache_read_input_tokens")) is not None:
+        result["cached"] = cached
+    if (output := count("output_tokens")) is not None:
+        result["output"] = output
+    return result
+
 
 
 def _parse_result(stdout: str) -> dict[str, object] | None:

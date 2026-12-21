@@ -18,6 +18,7 @@ import re
 
 from .artifact_archive import ARCHIVE_READ_ERRORS, open_artifact
 from .safe_paths import safe_artifact_stem
+from .token_telemetry import record_injected_context
 
 
 SESSION_START_ENV = "ACS_SESSION_START"
@@ -138,6 +139,7 @@ def build_session_start_output(
             "additionalContext": text,
         }
     }
+    record_injected_context(text)
     return output, f"injected {' and '.join(details)} ({len(text)} chars)"
 
 

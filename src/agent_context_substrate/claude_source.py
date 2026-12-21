@@ -81,13 +81,12 @@ def resolve_claude_session(
 ) -> ClaudeSessionRecord:
     if transcript_path:
         path = Path(transcript_path).expanduser()
-        if not path.is_file():
-            raise KeyError(f"Claude transcript not found: {path}")
-        return ClaudeSessionRecord(session_id=session_id, transcript_path=path)
+        if path.is_file():
+            return ClaudeSessionRecord(session_id=session_id, transcript_path=path)
     for record in discover_claude_sessions(claude_home=claude_home):
         if record.session_id == session_id:
             return record
-    raise KeyError(f"Claude session not found: {session_id}")
+    raise KeyError(f"Claude transcript not found for session: {session_id}")
 
 
 def build_claude_session_bundle(

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "source": "anonymous synthetic fixture; no real conversations",
+  "conditions": {
+    "model": "none; deterministic retrieval only",
+    "answer_token_limit": null,
+    "context_char_limit": 12000
+  },
+  "files": {}
+}

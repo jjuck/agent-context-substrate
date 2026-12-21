@@ -34,6 +34,7 @@ from .commands.retrieval_eval import (
     register_retrieval_eval_command,
 )
 from .commands.health import handle_health_command, handle_rebuild_recovery_briefs_command, register_health_commands
+from .commands.measurements import handle_measurement, register_measurements
 from .commands.prune_exports import handle_prune_exports_command, register_prune_exports_command
 from .commands.recall import handle_recall_command
 from .commands.review_queue import handle_review_queue_command, register_review_queue_command
@@ -246,6 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_wiki_tidy_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_build_retrieval_eval_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_measurements(subparsers, _add_project_root_argument)
     register_session_context_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_review_queue_command(subparsers, add_project_root_argument=_add_project_root_argument)
 
@@ -1004,6 +1006,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "health":
         return handle_health_command(args=args)
+
+    if args.command in {"quality-review", "token-usage", "hook-traces"}:
+        return handle_measurement(args)
 
     if args.command == "rebuild-recovery-briefs":
         return handle_rebuild_recovery_briefs_command(args=args)

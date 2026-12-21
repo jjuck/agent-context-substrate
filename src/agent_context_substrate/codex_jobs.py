@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
@@ -41,6 +41,8 @@ class CodexJob:
     lease_expires_at: float | None
     last_error: str
     completed_at: float | None
+    superseded_by_job_id: int | None = None
+    completion_artifacts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -127,15 +129,6 @@ class CodexJobQueue:
             ).fetchone()
             if existing is not None:
                 return _job_from_row(existing)
-            connection.execute(
-                """
-                UPDATE codex_jobs
-                SET status = 'superseded', updated_at = ?, lease_owner = NULL,
-                    lease_token = NULL, lease_expires_at = NULL
-                WHERE thread_id = ? AND status IN ('queued', 'retry')
-                """,
-                (timestamp, thread_id),
-            )
             cursor = connection.execute(
                 """
                 INSERT INTO codex_jobs (
@@ -152,6 +145,13 @@ class CodexJobQueue:
                     timestamp,
                     timestamp,
                 ),
+            )
+            connection.execute(
+                """UPDATE codex_jobs SET status = 'superseded', updated_at = ?,
+                superseded_by_job_id = ?, lease_owner = NULL, lease_token = NULL,
+                lease_expires_at = NULL
+                WHERE thread_id = ? AND id <> ? AND status IN ('queued', 'retry')""",
+                (timestamp, cursor.lastrowid, thread_id, cursor.lastrowid),
             )
             row = connection.execute(
                 "SELECT * FROM codex_jobs WHERE id = ?",
@@ -290,6 +290,7 @@ class CodexJobQueue:
         lease_token: str | None,
         *,
         now: float | None = None,
+        artifacts: Mapping[str, str] | None = None,
     ) -> bool:
         timestamp = _resolve_time(now)
         if not lease_token:
@@ -298,13 +299,30 @@ class CodexJobQueue:
             cursor = connection.execute(
                 """
                 UPDATE codex_jobs
-                SET status = 'completed', updated_at = ?, completed_at = ?,
+                SET status = 'completed', updated_at = ?, completed_at = ?, completion_artifacts_json = ?,
                     lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
                     last_error = ''
                 WHERE id = ? AND status = 'leased' AND lease_token = ?
                   AND lease_expires_at > ?
                 """,
-                (timestamp, timestamp, job_id, lease_token, timestamp),
+                (timestamp, timestamp, json.dumps(dict(artifacts or {})), job_id, lease_token, timestamp),
+            )
+        return cursor.rowcount == 1
+
+    def supersede(
+        self, job_id: int, lease_token: str | None, successor_id: int, *, now: float | None = None
+    ) -> bool:
+        """Link a leased stale snapshot to the job responsible for its final outcome."""
+        timestamp = _resolve_time(now)
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                """UPDATE codex_jobs SET status = 'superseded', updated_at = ?,
+                superseded_by_job_id = ?, lease_owner = NULL, lease_token = NULL,
+                lease_expires_at = NULL WHERE id = ? AND status = 'leased'
+                AND lease_token = ? AND lease_expires_at > ? AND id <> ?
+                AND EXISTS (SELECT 1 FROM codex_jobs AS successor
+                            WHERE successor.id = ? AND successor.thread_id = codex_jobs.thread_id)""",
+                (timestamp, successor_id, job_id, lease_token, timestamp, successor_id, successor_id),
             )
         return cursor.rowcount == 1
 
@@ -472,6 +490,11 @@ class CodexJobQueue:
                     ON codex_jobs (thread_id, status)
                     """
                 )
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(codex_jobs)")}
+                if "superseded_by_job_id" not in columns:
+                    connection.execute("ALTER TABLE codex_jobs ADD COLUMN superseded_by_job_id INTEGER")
+                if "completion_artifacts_json" not in columns:
+                    connection.execute("ALTER TABLE codex_jobs ADD COLUMN completion_artifacts_json TEXT NOT NULL DEFAULT '{}'")
                 connection.commit()
             except BaseException:
                 connection.rollback()
@@ -544,6 +567,8 @@ def _job_from_row(row: sqlite3.Row) -> CodexJob:
         lease_expires_at=None if row["lease_expires_at"] is None else float(row["lease_expires_at"]),
         last_error=str(row["last_error"]),
         completed_at=None if row["completed_at"] is None else float(row["completed_at"]),
+        superseded_by_job_id=row["superseded_by_job_id"],
+        completion_artifacts=json.loads(row["completion_artifacts_json"]),
     )
 
 

@@ -31,6 +31,7 @@ from .codex_jobs import (
 from .codex_runtime_config import codex_config_digest, load_codex_runtime_config
 from .codex_source import CodexThreadRecord, discover_codex_threads
 from .ledger import SessionLedger
+from .hook_trace import filter_artifacts
 from .process_lock import InterProcessFileLock, LockTimeoutError
 
 
@@ -279,19 +280,30 @@ def _process_job(
 ) -> str:
     lease_token = job.lease_token
     payload = adapter.hook_payload(job)
+    payload.update(trace_id=str(job.payload.get("trace_id") or ""), job_id=job.id, attempt_count=job.attempt_count)
+    adapter.append_event(config, payload=payload, status="attempt", detail=f"worker claimed job_id={job.id}; attempts={job.attempt_count}")
     try:
         current_config = adapter.load_config()
         adapter.validate_config(current_config, project_root)
         current_digest = codex_config_digest(current_config)
-        current_fingerprint = encode_rollout_fingerprint(adapter.current_fingerprint(job, current_config))
+        try:
+            current_fingerprint = encode_rollout_fingerprint(adapter.current_fingerprint(job, current_config))
+        except (KeyError, FileNotFoundError):
+            if job.config_digest != current_digest or not _has_durable_completion_receipt(project_root=project_root, job=job):
+                raise
+            if not queue.complete(job.id, lease_token, artifacts=_completion_artifacts(project_root, job)):
+                raise RuntimeError(f"lost lease while accepting completion receipt for job {job.id}")
+            adapter.append_event(current_config, payload=payload, status="finalized",
+                                 detail=f"worker recovered durable completion receipt with unavailable source; job_id={job.id}")
+            return "completed"
         if job.config_digest != current_digest or job.rollout_fingerprint != current_fingerprint:
-            queue.enqueue(
+            successor = queue.enqueue(
                 thread_id=job.thread_id,
                 rollout_fingerprint=current_fingerprint,
                 config_digest=current_digest,
                 payload=job.payload,
             )
-            if not queue.complete(job.id, lease_token):
+            if not queue.supersede(job.id, lease_token, successor.id):
                 raise RuntimeError(f"lost lease while refreshing job {job.id}")
             adapter.append_event(
                 current_config,
@@ -315,7 +327,7 @@ def _process_job(
 
         expected = decode_rollout_fingerprint(job.rollout_fingerprint)
         if _has_durable_completion_receipt(project_root=project_root, job=job):
-            if not queue.complete(job.id, lease_token):
+            if not queue.complete(job.id, lease_token, artifacts=_completion_artifacts(project_root, job)):
                 raise RuntimeError(f"lost lease while accepting completion receipt for job {job.id}")
             adapter.mark_processed(decision, fingerprint=expected)
             adapter.append_event(
@@ -373,13 +385,13 @@ def _process_job(
         latest_fingerprint = encode_rollout_fingerprint(adapter.current_fingerprint(job, latest_config))
         latest_digest = codex_config_digest(latest_config)
         if latest_fingerprint != job.rollout_fingerprint or latest_digest != job.config_digest:
-            queue.enqueue(
+            successor = queue.enqueue(
                 thread_id=job.thread_id,
                 rollout_fingerprint=latest_fingerprint,
                 config_digest=latest_digest,
                 payload=job.payload,
             )
-            if not queue.complete(job.id, lease_token):
+            if not queue.supersede(job.id, lease_token, successor.id):
                 raise RuntimeError(f"lost lease while refreshing completed job {job.id}")
             adapter.append_event(
                 latest_config,
@@ -388,7 +400,7 @@ def _process_job(
                 detail=f"rollout changed during finalize; newest snapshot queued; job_id={job.id}",
             )
             return "refreshed"
-        if not queue.complete(job.id, lease_token):
+        if not queue.complete(job.id, lease_token, artifacts=_completion_artifacts(project_root, job)):
             raise RuntimeError(f"lost lease while completing job {job.id}")
         adapter.mark_processed(decision, fingerprint=expected)
         adapter.append_event(
@@ -399,6 +411,11 @@ def _process_job(
         )
         return "completed"
     except Exception as exc:
+        if isinstance(exc, (KeyError, FileNotFoundError)) and codex_config_digest(adapter.load_config()) == job.config_digest and _has_durable_completion_receipt(project_root=project_root, job=job):
+            if queue.complete(job.id, lease_token, artifacts=_completion_artifacts(project_root, job)):
+                adapter.append_event(config, payload=payload, status="finalized",
+                                     detail=f"worker recovered completion after source became unavailable; job_id={job.id}")
+                return "completed"
         error = f"{type(exc).__name__}: {exc}"
         if _refresh_failed_job_if_inputs_changed(
             adapter=adapter,
@@ -438,13 +455,13 @@ def _refresh_failed_job_if_inputs_changed(
         return False
     if current_fingerprint == job.rollout_fingerprint and current_digest == job.config_digest:
         return False
-    queue.enqueue(
+    successor = queue.enqueue(
         thread_id=job.thread_id,
         rollout_fingerprint=current_fingerprint,
         config_digest=current_digest,
         payload=job.payload,
     )
-    if not queue.complete(job.id, lease_token):
+    if not queue.supersede(job.id, lease_token, successor.id):
         return False
     adapter.append_event(
         current_config,
@@ -623,6 +640,17 @@ def _find_thread(thread_id: str, config: dict[str, Any]) -> CodexThreadRecord:
     if thread is None:
         raise KeyError(f"Codex thread not found: {thread_id}")
     return thread
+
+
+def _completion_artifacts(project_root: Path, job: CodexJob) -> dict[str, str]:
+    try:
+        record = SessionLedger(project_root / "data" / "index" / "session_ledger.json").get_record(
+            job.thread_id, "session_finalize")
+        if record and record.status == "completed" and record.artifact_paths.get("rollout_fingerprint") == job.rollout_fingerprint and record.artifact_paths.get("config_digest") == job.config_digest:
+            return filter_artifacts(record.artifact_paths)
+    except (OSError, ValueError, KeyError):
+        pass
+    return {}
 
 
 def _has_durable_completion_receipt(*, project_root: Path, job: CodexJob) -> bool:

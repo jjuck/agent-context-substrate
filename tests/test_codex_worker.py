@@ -312,7 +312,8 @@ def test_worker_refreshes_a_stale_snapshot_before_running_finalize(tmp_path: Pat
 
     assert result.refreshed_count == 1
     assert result.completed_count == 1
-    assert queue.get(stale_id).status == "completed"
+    assert queue.get(stale_id).status == "superseded"
+    assert queue.get(stale_id).superseded_by_job_id is not None
     assert len(calls) == 1
     assert queue.health().pending_count == 0
 

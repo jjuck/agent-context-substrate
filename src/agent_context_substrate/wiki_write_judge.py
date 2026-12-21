@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .token_telemetry import record_fallback, telemetry_context
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -220,9 +222,10 @@ class FallbackJudgeRouter:
 
     def __call__(self, request: dict[str, object]) -> dict[str, object]:
         error: Exception | None = None
-        for router in self.routers:
+        for index, router in enumerate(self.routers):
             try:
-                return router(request)
+                with telemetry_context(fallback=index > 0, attempt=index + 1):
+                    return router(request)
             except Exception as exc:  # noqa: BLE001 - next CLI gets its turn
                 error = exc
         raise error or RuntimeError("no wiki write judge router available")
@@ -337,6 +340,7 @@ def evaluate_wiki_write_with_judge(
         )
         return _validate_candidate_selection(decision=decision, candidates=candidates)
     except Exception as exc:
+        record_fallback(stage="wiki_judge", source="llm", target="mechanical")
         return _review_required_decision(
             code="judge_unavailable",
             message=f"Wiki write judge router failed; keeping proposal for review: {type(exc).__name__}",

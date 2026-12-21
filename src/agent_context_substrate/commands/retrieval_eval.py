@@ -27,11 +27,15 @@ def register_retrieval_eval_command(subparsers: argparse._SubParsersAction[argpa
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Evaluate the real --project-root and --wiki-root in place (read-only) instead of a corpus copy",
+        help="Evaluate the real --project-root and --wiki-root through isolated read-only source snapshots instead of a corpus copy",
     )
     parser.add_argument("--project-root", default=".", help="Project root for --live")
     parser.add_argument("--wiki-root", default=None, help="Wiki root for --live")
     parser.add_argument("--queries", default=None, help="Queries JSONL (default: <corpus>/queries.jsonl)")
+    parser.add_argument("--split", choices=["development", "holdout"], default=None)
+    parser.add_argument("--compare-recent", action="store_true", help="Compare query-independent recent-session context")
+    parser.add_argument("--recent-sessions", type=int, default=3)
+    parser.add_argument("--context-chars", type=int, default=12000, help="Shared character budget for both retrieval paths")
     add_expansion_arguments(parser)
     parser.add_argument(
         "--backend",
@@ -96,9 +100,13 @@ def handle_eval_retrieval_command(*, args: Any) -> int:
         live=args.live,
         wiki_root=args.wiki_root,
         expander=expander,
+        split=args.split, compare_recent=args.compare_recent,
+        recent_sessions=args.recent_sessions, context_chars=args.context_chars,
     )
     if expander is not None:
         report["expansion"] = {"mode": args.expand, "llm_calls": expander.calls, "failures": expander.failures}
+    if args.compare_recent and not args.json:
+        print("recent_only=" + json.dumps(quality_metrics(report["recent_only"]), sort_keys=True))
     if args.write_baseline:
         Path(args.write_baseline).write_text(
             json.dumps(quality_metrics(report), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

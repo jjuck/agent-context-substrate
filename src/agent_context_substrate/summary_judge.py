@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .token_telemetry import record_fallback
+
 from dataclasses import dataclass, field as dataclass_field
 import json
 from pathlib import Path
@@ -176,6 +178,7 @@ def evaluate_summary_with_judge(
         )
         return JudgeVerdict.from_dict(payload)
     except Exception as exc:
+        record_fallback(stage="summary_judge", source="llm", target="mechanical")
         return _mechanical_verdict(
             recovery_quality_gate=recovery_quality_gate,
             extra_issues=[

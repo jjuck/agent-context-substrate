@@ -25,6 +25,7 @@ from .codex_hook import (
 from .codex_jobs import CodexJob, CodexJobQueue, encode_rollout_fingerprint
 from .codex_runtime_config import codex_config_digest
 from .codex_wiki_root import resolve_codex_wiki_root
+from .hook_trace import begin_trace, event_artifacts, trace_event_fields
 
 
 _CONFIG_ERRORS = {
@@ -133,14 +134,21 @@ def run_claude_stop_finalize_hook(
         return {}
     config_path = Path(config_path).expanduser()
     config = load_claude_runtime_config(config_path)
-    decision = build_claude_stop_finalize_decision(
-        payload=payload,
-        config=config,
-        python_executable=python_executable,
-    )
+    payload = begin_trace(payload)
+    append_claude_hook_event(config, payload=payload, status="received", detail="Stop received")
+    try:
+        decision = build_claude_stop_finalize_decision(
+            payload=payload,
+            config=config,
+            python_executable=python_executable,
+        )
+    except Exception as exc:
+        message = f"ACS Claude pre-enqueue failure: {type(exc).__name__}: {exc}"
+        append_claude_hook_event(config, payload=payload, status="failed", detail=message)
+        return _non_blocking_failure(message)
     if not decision.should_finalize:
-        append_claude_hook_event(config, payload=payload, status="skipped", detail=decision.skip_reason)
-        if decision.skip_reason in _CONFIG_ERRORS:
+        append_claude_hook_event(config, payload=payload, status="failed" if decision.skip_reason in _CONFIG_ERRORS or decision.skip_reason == "transcript not found" else "skipped", detail=decision.skip_reason)
+        if decision.skip_reason in _CONFIG_ERRORS or decision.skip_reason == "transcript not found":
             return _non_blocking_failure(f"ACS Claude hook configuration error: {decision.skip_reason}")
         return _ok()
 
@@ -148,6 +156,8 @@ def run_claude_stop_finalize_hook(
     if trigger_strategy == "hook-enqueue":
         try:
             job = enqueue_claude_stop_job(config=config, payload=payload, decision=decision)
+            payload["job_id"] = job.id
+            payload["source_format"] = "jsonl"
             append_claude_hook_event(
                 config,
                 payload=payload,
@@ -230,6 +240,8 @@ def enqueue_claude_stop_job(
         rollout_fingerprint=encode_rollout_fingerprint(record.fingerprint),
         config_digest=codex_config_digest(config),
         payload={
+            "trace_id": str(payload.get("trace_id") or ""),
+            "source_format": "jsonl",
             "transcript_path": str(record.transcript_path),
             "cwd": str(payload.get("cwd") or ""),
         },
@@ -256,6 +268,8 @@ def append_claude_hook_event(
         )
         wiki_root_resolution = resolve_codex_wiki_root(config)
         record = {
+            **trace_event_fields(payload, status, detail),
+            **event_artifacts(config, payload, status),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "status": status,
             "detail": detail,

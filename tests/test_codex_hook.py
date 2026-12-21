@@ -407,7 +407,7 @@ def test_stop_hook_enqueue_strategy_durably_queues_and_returns_without_finalizin
     assert output == {"continue": True}
     assert finalize_calls == []
     assert launches == [plugin_root]
-    assert launch_observed_events == [["enqueued"]]
+    assert launch_observed_events == [["received", "enqueued"]]
     assert health.pending_count == 1
     queued = queue.claim(worker_id="test", lease_seconds=30)
     assert queued is not None
@@ -923,7 +923,7 @@ def test_packaged_windows_command_launches_from_unrelated_cwd(tmp_path: Path, sh
     }).encode(), cwd=cwd, env=env, capture_output=True, timeout=20, check=False)
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
     assert json.loads(completed.stdout) == {"continue": True}
-    event = json.loads((project_root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8"))
+    event = json.loads((project_root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert event["status"] == "skipped"
     assert event["detail"] == "cwd outside configured allowed_workspace_roots"
     assert event["plugin_root"] == str(plugin_root)
@@ -954,6 +954,6 @@ def test_packaged_hook_failure_is_ascii_json_with_utf8_child_output(tmp_path: Pa
     output = json.loads(completed.stdout.decode("ascii"))
     assert output["continue"] is True
     assert "실패: 경로 확인" in output["systemMessage"]
-    event = json.loads((project_root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8"))
+    event = json.loads((project_root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert event["status"] == "failed"
     assert "실패: 경로 확인" in event["detail"]

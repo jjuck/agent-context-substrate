@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 
+from .token_telemetry import telemetry_context
+
 
 LLM_MODES = ("auto", "codex-cli", "claude-cli")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -66,12 +68,19 @@ class LLMUsage:
             total = self.totals.setdefault((stage, model), {"calls": 0, "input": 0, "cached": 0, "output": 0})
             total["calls"] += 1
             for key in ("input", "cached", "output"):
-                total[key] += usage.get(key, 0)
+                if key in usage:
+                    total[key] += usage[key]
+                else:
+                    total[f"{key}_missing"] = total.get(f"{key}_missing", 0) + 1
 
     def lines(self) -> list[str]:
+        def value(total: dict[str, int], key: str) -> str:
+            missing = total.get(f"{key}_missing", 0)
+            return f"unknown({missing}/{total['calls']} missing)" if missing else str(total[key])
+
         return [
-            f"usage stage={stage} model={model} calls={total['calls']} input={total['input']} "
-            f"cached={total['cached']} output={total['output']}"
+            f"usage stage={stage} model={model} calls={total['calls']} input={value(total, 'input')} "
+            f"cached={value(total, 'cached')} output={value(total, 'output')}"
             for (stage, model), total in sorted(self.totals.items())
         ]
 
@@ -138,11 +147,12 @@ def build_structured_llm(
 
     def call(prompt: str, schema: dict[str, object], label: str) -> dict[str, object]:
         errors: list[str] = []
-        for cli in order:
+        for index, cli in enumerate(order):
             try:
-                return runtime(cli, stages[label]).run_structured(
-                    prompt=prompt, schema=schema, schema_filename="wiki-compile-schema.json", error_label=label
-                )
+                with telemetry_context(fallback=index > 0, attempt=index + 1):
+                    return runtime(cli, stages[label]).run_structured(
+                        prompt=prompt, schema=schema, schema_filename="wiki-compile-schema.json", error_label=label
+                    )
             except Exception as exc:  # noqa: BLE001 - not logged in, usage limit, timeout: try the other CLI
                 errors.append(f"{cli}: {str(exc)[:300]}")
         raise RuntimeError("; ".join(errors))

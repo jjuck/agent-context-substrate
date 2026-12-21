@@ -16,6 +16,7 @@ import json
 import sqlite3
 
 from .paths import HarnessPaths
+from .hook_trace import summarize_hook_traces
 
 HEALTH_SCHEMA_VERSION = 1
 
@@ -44,7 +45,25 @@ DEFAULT_TARGETS = (
     HealthTarget("promotions.pending_rate", 0.50),
     HealthTarget("wiki_judge.review_required_rate", 0.70),
     HealthTarget("jobs.dead_letter", 0),
+    HealthTarget("hooks.codex.warning_count", 0),
+    HealthTarget("hooks.claude.warning_count", 0),
 )
+
+
+def hook_summary(project_root: Path, adapter: str, event_log_path: str | None = None) -> dict[str, Any]:
+    """Keep individual trace records out of the general-purpose health report."""
+    report = summarize_hook_traces(project_root, adapter, event_log_path=event_log_path)
+    report.pop("traces")
+    report["diagnostics"] = dict(Counter(row["code"] for row in report["diagnostics"]))
+    return report
+
+
+def hook_summary_line(summary: dict[str, Any]) -> str:
+    fields = ("state", "last_received_at", "last_enqueued_at", "last_success_at",
+              "pre_enqueue_failure_count", "unresolved_count", "warning_count")
+    return f"{summary['adapter']} Stop " + " ".join(
+        f"{key}={summary[key] if summary[key] is not None else '-'}" for key in fields
+    )
 
 
 def collect_health(project_root: Path | str) -> dict[str, Any]:
@@ -60,6 +79,7 @@ def collect_health(project_root: Path | str) -> dict[str, Any]:
         "wiki_patches": _status_counts(data_dir / "wiki_patches"),
         "wiki_judge": _judge_metrics(data_dir / "wiki_decisions"),
         "jobs": _job_metrics(paths.index_dir),
+        "hooks": {name: hook_summary(paths.project_root, name) for name in JOB_DATABASES},
         "storage": _storage_metrics(paths.exports_dir),
     }
     report["targets"] = [
@@ -116,6 +136,10 @@ def render_health_markdown(report: dict[str, Any]) -> str:
         f"- write-judge decisions: {judge['count']} ({_fmt_counts(judge['decisions'])}); "
         f"mean score {_fmt(judge['mean_score'])}",
         f"- top judge issues: {_fmt_counts(judge['top_issues'])}",
+        "",
+        "## Stop hooks",
+        "",
+        *(f"- {hook_summary_line(summary)}" for summary in report["hooks"].values()),
         "",
         "## Jobs and storage",
         "",
@@ -227,6 +251,16 @@ def _judge_metrics(decisions_dir: Path) -> dict[str, Any]:
     }
 
 
+def read_job_counts(path: Path) -> dict[str, int]:
+    """Inspect existing queues without running migrations or creating database files."""
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        rows = connection.execute("SELECT status, COUNT(*) FROM codex_jobs GROUP BY status").fetchall()
+    finally:
+        connection.close()
+    return {str(status): int(total) for status, total in sorted(rows, key=lambda row: -row[1])}
+
+
 def _job_metrics(index_dir: Path) -> dict[str, Any]:
     by_queue: dict[str, dict[str, int]] = {}
     for name, filename in JOB_DATABASES.items():
@@ -234,15 +268,10 @@ def _job_metrics(index_dir: Path) -> dict[str, Any]:
         if not path.is_file():
             continue
         try:
-            connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-            try:
-                rows = connection.execute("SELECT status, COUNT(*) FROM codex_jobs GROUP BY status").fetchall()
-            finally:
-                connection.close()
+            by_queue[name] = read_job_counts(path)
         except sqlite3.Error:
             by_queue[name] = {"unreadable": 1}
             continue
-        by_queue[name] = {str(status): int(total) for status, total in sorted(rows, key=lambda row: -row[1])}
     return {
         "by_queue": by_queue,
         "dead_letter": sum(statuses.get("dead_letter", 0) for statuses in by_queue.values()),

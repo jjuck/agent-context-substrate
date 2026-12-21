@@ -14,6 +14,7 @@ from .codex_jobs import CodexJob, CodexJobQueue, default_codex_jobs_path, encode
 from .codex_runtime_config import codex_config_digest, load_codex_runtime_config
 from .codex_source import discover_codex_threads
 from .codex_wiki_root import resolve_codex_wiki_root
+from .hook_trace import begin_trace, event_artifacts, trace_event_fields
 
 
 DEFAULT_HOOK_TIMEOUT_SECONDS = 110
@@ -120,14 +121,21 @@ def run_codex_stop_finalize_hook(
 ) -> dict[str, Any]:
     plugin_root_path = Path(plugin_root).expanduser()
     config = _load_config(plugin_root_path)
-    decision = build_codex_stop_finalize_decision(
-        payload=payload,
-        plugin_root=plugin_root_path,
-        python_executable=python_executable,
-        config=config,
-    )
+    payload = begin_trace(payload)
+    _append_hook_event(config, payload=payload, status="received", detail="Stop received", plugin_root=plugin_root_path)
+    try:
+        decision = build_codex_stop_finalize_decision(
+            payload=payload,
+            plugin_root=plugin_root_path,
+            python_executable=python_executable,
+            config=config,
+        )
+    except Exception as exc:
+        message = f"ACS Codex pre-enqueue failure: {type(exc).__name__}: {exc}"
+        _append_hook_event(config, payload=payload, status="failed", detail=message, plugin_root=plugin_root_path)
+        return _non_blocking_failure(message)
     if not decision.should_finalize:
-        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="skipped", detail=decision.skip_reason)
+        _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed" if decision.skip_reason in {"missing or invalid local_config.json", "missing project_root or wiki_root", "no wiki root resolved"} else "skipped", detail=decision.skip_reason)
         if decision.skip_reason in {
             "missing or invalid local_config.json",
             "missing project_root or wiki_root",
@@ -140,6 +148,8 @@ def run_codex_stop_finalize_hook(
     if trigger_strategy == "hook-enqueue":
         try:
             job = _enqueue_codex_stop_job(config=config, payload=payload, decision=decision)
+            payload["job_id"] = job.id
+            payload["source_format"] = job.payload.get("source_format", "jsonl")
             _append_hook_event(
                 config,
                 plugin_root=plugin_root_path,
@@ -251,6 +261,8 @@ def _enqueue_codex_stop_job(
         rollout_fingerprint=encode_rollout_fingerprint(thread.fingerprint),
         config_digest=codex_config_digest(config),
         payload={
+            "trace_id": str(payload.get("trace_id") or ""),
+            "source_format": "zstd" if thread.rollout_path.suffix == ".zst" else "jsonl",
             "turn_id": str(payload.get("turn_id") or ""),
             "cwd": str(payload.get("cwd") or ""),
         },
@@ -325,6 +337,8 @@ def _append_hook_event(
         )
         wiki_root_resolution = resolve_codex_wiki_root(config)
         record = {
+            **trace_event_fields(payload, status, detail),
+            **event_artifacts(config, payload, status),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "status": status,
             "detail": detail,
