@@ -222,6 +222,8 @@ def render_session_start_context(found: FoundRecoveryBrief, *, max_chars: int = 
         f"Session: {found.session_id} (finalized {found.updated_at[:16].replace('T', ' ')} UTC)",
     ]
     title = _clip(str(brief.get("task_title") or ""))
+    if projection := brief.get("episode_recovery"):
+        header.append(f"Work state: {projection['state']} (evidence IDs: {projection['state_evidence']})")
     if title:
         header.append(f"Task: {title}")
     sections: list[tuple[str, Any]] = [
@@ -301,6 +303,10 @@ def _load_brief(
         except (OSError, ValueError):
             continue
         if isinstance(brief, dict):
+            if brief.get("episode_recovery"):
+                from .episode_recovery import outdated
+                if outdated(project_root, brief):
+                    continue
             return brief, resolved
     return None
 

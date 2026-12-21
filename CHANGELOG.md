@@ -4,6 +4,8 @@ All notable changes to Agent Context Substrate are summarized here.
 
 ## Unreleased
 
+- Add opt-in incremental Micro summaries, evidence-backed episode recovery and automatic ranges for project task links. Preview changes with `rebuild-recovery-briefs --episodes --dry-run`. See [episode recovery](docs/EPISODE_RECOVERY.ko.md).
+
 - Add optional project-scoped task search and evidence-backed one-hop relations. Compare tree, relation and passage rankings with `scripts/benchmark_memory.py`. Existing search defaults are unchanged.
 
 - Link tasks to original message ranges across sessions with `memory-index`. Resolve scoped evidence and approved correction history via `expand-hit --memory-project`. See [memory pointers](docs/MEMORY_POINTERS.ko.md).

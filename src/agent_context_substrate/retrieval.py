@@ -270,6 +270,17 @@ def expand_hit(
     if source_type == "recovery_brief":
         path = _resolve_project_path(project_root, source_path, source_type=source_type)
         payload_json = json.loads(path.read_text(encoding="utf-8"))
+        if payload_json.get("episode_recovery"):
+            from .episode_recovery import outdated
+            if outdated(project_root, payload_json):
+                raise ValueError("episode brief is stale; rebuild after corrections")
+        if payload.get("episode_id"):
+            matches = [e for e in payload_json.get("episode_recovery", {}).get("episodes", [])
+                       if e.get("id") == payload["episode_id"] and e.get("input_hash") == payload.get("input_hash")
+                       and not e.get("superseded") and not e.get("withdrawn")]
+            if len(matches) != 1:
+                raise ValueError("episode no longer current")
+            payload_json = matches[0]
         content = json.dumps(payload_json, ensure_ascii=False, indent=2)
         hit = _hit_from_payload(payload, content=_make_snippet(content, _tokenize(content)[:1]))
         return RetrievalHitDetail(

@@ -25,6 +25,41 @@ def search_recovery_briefs(terms: list[str], project_root: Path) -> list[Retriev
         payload = load_json_object(path)
         if payload is None:
             continue
+        if payload.get("episode_recovery"):
+            from .episode_recovery import outdated
+
+            if outdated(project_root, payload):
+                continue
+            for episode in payload["episode_recovery"].get("episodes", []):
+                if episode["superseded"] or episode.get("withdrawn"):
+                    continue
+                excerpt = " ".join(i["text"] for i in episode["summary"]["items"])
+                relevance = score_text(excerpt, terms)
+                if relevance <= 0:
+                    continue
+                rel = path.relative_to(project_root).as_posix()
+                refs = [f"episode:{episode['id']}", episode["pointer"]]
+                title = f"{payload['task_title']} · {episode['start']}–{episode['end']}"
+                address = {
+                    "source_type": "recovery_brief",
+                    "source_path": rel,
+                    "session_id": payload["session_id"],
+                    "episode_id": episode["id"],
+                    "input_hash": episode["input_hash"],
+                    "title": title,
+                    "provenance": refs,
+                }
+                hits.append(
+                    RetrievalHit(
+                        encode_hit_id(address),
+                        "recovery_brief",
+                        rel,
+                        title,
+                        make_snippet(excerpt, terms),
+                        relevance,
+                        refs,
+                    )
+                )
         content = recovery_brief_search_text(payload)
         score = score_text(content, terms)
         if score <= 0:
@@ -68,6 +103,11 @@ def search_recovery_packets(terms: list[str], project_root: Path) -> list[Retrie
         packet = load_context_packet(path)
         if packet is None:
             continue
+        # A legacy packet can still contain decisions that the episode brief has retired.
+        updated = project_root / "data/exports/recovery" / path.name
+        if is_safe_project_artifact_path(updated, project_root, *_RECOVERY_BRIEF_PREFIX) and updated.is_file():
+            if (load_json_object(updated) or {}).get("episode_recovery"):
+                continue
         content = packet_recovery_search_text(packet)
         score = score_text(content, terms)
         if score <= 0:
@@ -103,6 +143,9 @@ def recovery_brief_search_text(payload: dict[str, object]) -> str:
         "task_title",
         "macro_context",
         "decisions",
+        "progress",
+        "next_actions",
+        "risk_notes",
         "critical_files",
         "open_questions",
         "related_pages",

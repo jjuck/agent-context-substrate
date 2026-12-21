@@ -29,7 +29,7 @@ from agent_context_substrate.search_index import rebuild_search_index
 CORPUS = Path(__file__).resolve().parents[1] / "tests/fixtures/retrieval_eval_0b"
 
 
-def bind_fixture(root):
+def bind_fixture(root, *, automatic=False):
     """Construct synthetic messages solely from the time-filtered source records.
 
     Bilingual headings identify workspaces. Only the first/later session notes
@@ -64,6 +64,7 @@ def bind_fixture(root):
                     "start": i,
                     "end": i,
                     "atoms": ["claim:" + row["atom_id"]],
+                    "auto": automatic,
                 }
             )
             tasks.append({"id": task, "title": heading, "episodes": [key]})
@@ -90,7 +91,7 @@ def summary(report):
     return {k: report[k] for k in ("metric_counts", "latency_ms", "mrr", "misses", "wrong_answer_confirmation")}
 
 
-def benchmark(split, repeats, budget):
+def benchmark(split, repeats, budget, automatic=False):
     base = run_retrieval_eval(
         CORPUS, split=split, repeats=repeats, backend="hybrid", compare_recent=True, context_chars=budget
     )
@@ -101,7 +102,8 @@ def benchmark(split, repeats, budget):
         root, wiki, snapshot = stage_snapshot(CORPUS / "project", CORPUS / "wiki", Path(tmp), cutoff=cutoff)
         if snapshot["sha256"] != base["conditions"]["snapshots"][0]["sha256"]:
             raise ValueError("source snapshot mismatch")
-        available = bind_fixture(root)
+        available = bind_fixture(root, automatic=automatic)
+        result["conditions"]["episode_mode"] = "automatic" if automatic else "manual"
         rebuild_search_index(root, wiki)
         for stage in STAGES:
             rows, loads, misses = [], [], {}
@@ -144,7 +146,8 @@ def benchmark(split, repeats, budget):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--split", choices=("development", "holdout"), default="development")
+    parser.add_argument("--auto", action="store_true", help="Derive the message ranges from the staged sessions")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--context-chars", type=int, default=12000)
     args = parser.parse_args()
-    print(json.dumps(benchmark(args.split, args.repeats, args.context_chars), indent=2))
+    print(json.dumps(benchmark(args.split, args.repeats, args.context_chars, args.auto), indent=2))

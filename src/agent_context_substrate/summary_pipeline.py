@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -14,7 +15,13 @@ from .paths import HarnessPaths
 from .recovery import RecoveryQualityReport
 from .safe_paths import safe_artifact_stem, safe_child_path
 from .session_bundle import SessionBundle, ensure_session_bundle, resolve_session_bundle
-from .summarizer_backends import AgentLLMRouter, LLMInputSafetyOptions, SummarizerBackend, cli_prompt_version, get_summarizer_backend
+from .summarizer_backends import (
+    AgentLLMRouter,
+    LLMInputSafetyOptions,
+    SummarizerBackend,
+    cli_prompt_version,
+    get_summarizer_backend,
+)
 from .summary_judge import evaluate_summary_with_judge, export_summary_judge_verdict
 from .summary_lint import SummaryLintReport, lint_micro_summary_v2, lint_unit_summary_v2
 
@@ -80,10 +87,20 @@ def build_v2_summary_artifacts(
     evidence = build_micro_evidence_bundle(session_bundle=session_bundle, micro_id=artifact_ids.micro_id)
     _validate_evidence_artifact_ids(session_id=evidence.session_id, micro_id=evidence.micro_id)
     cache_input = _summary_cache_input(options=options, evidence_dict=evidence.to_dict())
+    segmented = os.environ.get("ACS_EPISODE_MICROS") == "1"
+    if segmented:
+        from .episode_recovery import VERSION, ledger_stamp
+
+        cache_input.update(
+            episode_version=VERSION,
+            source=session_bundle.source,
+            ledger=ledger_stamp(paths, session_bundle.session_id),
+            messages=[m.to_dict() for m in session_bundle.messages],
+        )
     cache_key = _summary_cache_key(cache_input)
     cache_path = _summary_cache_path(paths=paths, cache_key=cache_key)
 
-    if options.summary_cache and cache_path.exists():
+    if (options.summary_cache or segmented) and cache_path.exists():
         micro_summary, unit_summary = _load_summary_cache(cache_path)
         micro_summary = _bind_source(_close_micro_summary_evidence_ids(micro_summary), session_bundle)
         if session_bundle.source in {"codex", "claude-code"}:
@@ -123,7 +140,10 @@ def build_v2_summary_artifacts(
         )
 
     backend = _build_backend(options=options, backend_factory=backend_factory)
-    micro_summary = backend.summarize_micro(evidence, schema_version="micro_summary_v2")
+    if segmented:
+        micro_summary = _episode_micro(session_bundle, paths, backend, evidence, cache_input)
+    else:
+        micro_summary = backend.summarize_micro(evidence, schema_version="micro_summary_v2")
     micro_summary = _bind_source(_close_micro_summary_evidence_ids(micro_summary), session_bundle)
     _validate_micro_summary(
         session_bundle=session_bundle,
@@ -154,11 +174,11 @@ def build_v2_summary_artifacts(
         micro_summary=micro_summary,
         unit_summary=unit_summary,
     )
-    if options.summary_cache:
+    if options.summary_cache or segmented:
         _write_summary_cache(
             cache_path=cache_path,
             cache_key=cache_key,
-            cache_input=cache_input,
+            cache_input={"episode_version": cache_input["episode_version"]} if segmented else cache_input,
             micro_summary=micro_summary,
             unit_summary=unit_summary,
         )
@@ -186,14 +206,71 @@ def _raise_for_lint_issues(*, artifact: str, report: SummaryLintReport) -> None:
     raise SummaryPipelineInvariantError(f"{artifact} failed summary lint: {codes}")
 
 
+def _episode_micro(bundle, paths, backend, evidence, cache_input):
+    """Cache per-range Micro V2s, exposing a compatible aggregate to existing packet and Atom consumers."""
+    from .derived_indexes import _atomic_write
+    from .episode_recovery import build_episodes
+
+    projection = build_episodes(paths, bundle.to_raw_bundle())
+    parts = []
+    messages = {m.id: m for m in bundle.messages}
+    settings = {
+        k: v
+        for k, v in cache_input.items()
+        if k not in {"evidence", "messages", "unit_title", "related_pages", "goal", "ledger"}
+    }
+    for item in projection["episodes"]:
+        if item["superseded"] or item["withdrawn"]:
+            continue
+        ids = item["message_ids"]
+        subset = replace(bundle, messages=[messages[mid] for mid in ids])
+        key = _summary_cache_key(dict(settings, episode=item["input_hash"]))
+        path = safe_child_path(paths.cache_dir / "episode_micros", key, ".json")
+        if path.is_file():
+            part = MicroSummaryV2.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        else:
+            piece = build_micro_evidence_bundle(session_bundle=subset, micro_id=item["id"])
+            part = backend.summarize_micro(piece, schema_version="micro_summary_v2")
+            part = _bind_source(_close_micro_summary_evidence_ids(part), subset)
+        if part.micro_id != item["id"] or not set(part.message_ids).issubset(ids):
+            raise SummaryPipelineInvariantError("episode cache points outside its source range")
+        _validate_micro_summary(session_bundle=subset, micro_summary=part, expected_session_id=bundle.session_id)
+        if not path.exists():
+            _atomic_write(path, json.dumps(part.to_dict(), ensure_ascii=False))
+        parts.append(part)
+    if not parts:
+        raise SummaryPipelineInvariantError("no active source range for episode summaries")
+    last = parts[-1]
+    merged = {field: [entry for part in parts for entry in getattr(part, field)] for field in ("claims", "decisions")}
+    for name in ("files", "entities", "concepts"):
+        merged[name] = list(dict.fromkeys(value for part in parts for value in getattr(part, name)))
+    for name in ("recovery_summary", "knowledge_summary", "retrieval_summary"):
+        merged[name] = "\n".join(getattr(part, name) for part in parts)
+    metadata = replace(last.metadata, input_hash=projection["input_hash"]) if last.metadata else None
+    return replace(
+        last,
+        micro_id=evidence.micro_id,
+        message_ids=[mid for p in parts for mid in p.message_ids],
+        metadata=metadata,
+        **merged,
+    )
+
+
 def _bind_source(summary: MicroSummaryV2, bundle: SessionBundle) -> MicroSummaryV2:
     """The adapter, not generated metadata, identifies the raw session namespace."""
     if bundle.source not in {"codex", "claude-code"}:
         return summary
-    return replace(summary, provenance=RawSessionReference(
-        session_id=bundle.session_id, message_ids=list(summary.message_ids), source=bundle.source,
-        started_at=bundle.started_at, ended_at=bundle.ended_at, title=bundle.title,
-    ))
+    return replace(
+        summary,
+        provenance=RawSessionReference(
+            session_id=bundle.session_id,
+            message_ids=list(summary.message_ids),
+            source=bundle.source,
+            started_at=bundle.started_at,
+            ended_at=bundle.ended_at,
+            title=bundle.title,
+        ),
+    )
 
 
 def _close_micro_summary_evidence_ids(summary: MicroSummaryV2) -> MicroSummaryV2:
@@ -219,7 +296,9 @@ def _summary_artifact_ids(*, options: SummaryOptions) -> _SummaryArtifactIds:
     return _SummaryArtifactIds(packet_id=packet_id, micro_id=micro_id, unit_id=unit_id)
 
 
-def _validate_summary_source_session(*, session_bundle: Mapping[str, Any] | SessionBundle, options: SummaryOptions) -> None:
+def _validate_summary_source_session(
+    *, session_bundle: Mapping[str, Any] | SessionBundle, options: SummaryOptions
+) -> None:
     bundle = ensure_session_bundle(session_bundle)
     raw_session_id = bundle.session_id
     if raw_session_id == options.session_id:

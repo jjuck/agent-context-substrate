@@ -66,7 +66,7 @@ def _history(root: Path, project: str) -> list[Json]:
     return document["versions"]
 
 
-def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
+def _session_rows(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
     source = episode["source"]
     if source not in SOURCES:
         raise ValueError("unsupported source")
@@ -96,13 +96,21 @@ def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Jso
     ids = [m["id"] for m in messages]
     if len(ids) != len(set(ids)):
         return "ambiguous", []
+    return ("archived" if actual != path else "ok"), messages
+
+
+def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
+    status, messages = _session_rows(root, episode, aliases)
+    if not messages:
+        return status, []
+    ids = [m["id"] for m in messages]
     if episode["start"] not in ids or episode["end"] not in ids:
         return "missing", []
     rows = messages[ids.index(episode["start"]) : ids.index(episode["end"]) + 1]
     if not rows:
         return "missing", []
     selected = [{k: row.get(k) for k in ("id", "role", "content", "timestamp")} for row in rows]
-    return ("archived" if actual != path else "ok"), selected
+    return status, selected
 
 
 def _fingerprint(episode: Json, rows: list[Json]) -> str:
@@ -248,11 +256,75 @@ def _write(path: Path, data: Json) -> None:
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def _auto_ranges(root: Path, spec: Json) -> Json:
+    """Expand only explicitly assigned sessions. Never infer a project from a matching title."""
+    from .episode_recovery import build_episodes
+
+    groups = {}
+    expanded = []
+    for item in spec["episodes"]:
+        if not item.get("auto"):
+            expanded.append(item)
+            continue
+        alias = _id(item["id"])
+        if alias in groups:
+            raise ValueError("duplicate automatic group")
+        status, messages = _session_rows(root, item, spec["aliases"])
+        if not messages:
+            raise ValueError(f"cannot segment source ({status})")
+        raw = {"session": {"id": item["session_id"], "source": item["source"]}, "messages": messages}
+        projection = build_episodes(HarnessPaths(project_root=root), raw)
+        groups[alias] = []
+        remaining = set(item.get("atoms", []))
+        for e in projection["episodes"]:
+            if e["superseded"] or e.get("withdrawn"):
+                continue
+            child = {k: e[k] for k in ("source", "session_id", "start", "end")}
+            child["id"] = e["id"] + "-" + e["input_hash"][:12]
+            child["atoms"] = []
+            if remaining:
+                _, rows = _range(root, child, spec["aliases"])
+                for ref in sorted(remaining):
+                    try:
+                        _atom_key(root, ref, child, rows)
+                    except ValueError:
+                        continue
+                    child["atoms"].append(ref)
+                    remaining.remove(ref)
+            expanded.append(child)
+            groups[alias].append(child["id"])
+        if remaining or not groups[alias]:
+            raise ValueError(f"{alias}: no unambiguous active segment for requested evidence")
+
+    def single(key):
+        if key not in groups:
+            return key
+        if len(groups[key]) != 1:
+            raise ValueError("ambiguous automatic relation endpoint; select a specific segment")
+        return groups[key][0]
+
+    tasks = [
+        dict(task, episodes=[key for name in task["episodes"] for key in groups.get(name, [name])])
+        for task in spec["tasks"]
+    ]
+    relations = []
+    for relation in spec.get("relations", []):
+        edge = dict(relation)
+        if "evidence" in edge:
+            edge["evidence"] = single(edge["evidence"])
+        if edge["type"] == "resolved_by":
+            edge["target"] = single(edge["target"])
+        relations.append(edge)
+    return dict(spec, episodes=expanded, tasks=tasks, relations=relations)
+
+
 def import_memory(root: Path, spec: Json, *, now: datetime | None = None) -> Json:
     project = _id(spec["project_id"])
     file = _file(root, "memory", project)
     with InterProcessFileLock(file.parent / ".registry.lock"):
         history = _history(root, project)
+        if any(item.get("auto") for item in spec["episodes"]):
+            spec = _auto_ranges(root, spec)
         sealed = _seal(root, spec, history)
         if not history or any(history[-1].get(k, []) != v for k, v in sealed.items()):
             if spec.get("base_revision", 0) != len(history):

@@ -14,6 +14,8 @@ Agent Context Substrate documentation is organized by audience. When documents d
 
 ## Maintainer References
 
+See [Episode recovery (Korean)](./EPISODE_RECOVERY.ko.md) for incremental summaries, private previews, selective replacement and verification limits.
+
 See [Project-scoped memory pointers (Korean)](./MEMORY_POINTERS.ko.md) for task links, historical lookup and original message ranges.
 
 See [Stop tracing, quality benchmarks and token usage (Korean)](./MEASUREMENTS.ko.md) for reproducible measurements and private review sheets.

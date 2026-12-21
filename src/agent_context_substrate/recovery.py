@@ -61,6 +61,7 @@ class RecoveryBrief:
     risk_notes: list[str] = field(default_factory=list)
     # "unit_summary_v2" when the structured (LLM or heuristic V2) unit summary fed the brief, else "packet".
     summary_source: str = "packet"
+    episode_recovery: dict | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -77,6 +78,7 @@ class RecoveryBrief:
             "related_pages": list(self.related_pages),
             "provenance": list(self.provenance),
             "summary_source": self.summary_source,
+            **({"episode_recovery": self.episode_recovery} if self.episode_recovery else {}),
             "quality_gate": self.quality_gate.to_dict() if self.quality_gate else None,
         }
 
@@ -192,7 +194,8 @@ def evaluate_recovery_brief_quality(brief: RecoveryBrief) -> RecoveryQualityRepo
             message="Recovery brief should include critical files or related pages for fast re-entry.",
         )
 
-    has_next_step = bool(brief.next_actions or brief.open_questions)
+    has_next_step = bool(brief.next_actions or brief.open_questions or
+                         (brief.episode_recovery or {}).get("state") == "completed")
     checks.append(has_next_step)
     if not has_next_step:
         _append_quality_issue(
@@ -231,11 +234,9 @@ def _derive_next_actions(*, progress: list[str], decisions: list[str], open_ques
 def export_recovery_brief(brief: RecoveryBrief, paths: HarnessPaths) -> Path:
     export_dir = paths.exports_dir / "recovery"
     export_dir.mkdir(parents=True, exist_ok=True)
-    output_path = export_dir / f"{brief.session_id}.json"
-    output_path.write_text(
-        json.dumps(brief.to_dict(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    from .derived_indexes import _atomic_write
+    output_path = export_dir / f"{safe_artifact_stem(brief.session_id)}.json"
+    _atomic_write(output_path, json.dumps(brief.to_dict(), ensure_ascii=False, indent=2))
     return output_path
 
 
@@ -246,7 +247,10 @@ def build_recovery_brief(
     wiki_root: Path,
     max_items: int = 5,
     export: bool = True,
+    episodes: bool | None = None,
 ) -> RecoveryBrief:
+    if episodes is None:
+        episodes = os.environ.get("ACS_EPISODE_RECOVERY") == "1"
     old_value = os.environ.get("WIKI_PATH")
     os.environ["WIKI_PATH"] = str(Path(wiki_root).resolve())
     try:
@@ -324,6 +328,15 @@ def build_recovery_brief(
             risk_notes=risk_notes,
             summary_source="unit_summary_v2" if unit_v2 is not None else "packet",
         )
+        if episodes:
+            from .episode_recovery import NoUsableMessages, project_brief
+            try:
+                changes = project_brief(paths, record.artifact_paths, brief_without_gate, unit_v2, max_items)
+            except NoUsableMessages:
+                if not export:
+                    raise
+            else:
+                brief_without_gate = replace(brief_without_gate, **changes)
         brief = replace(
             brief_without_gate,
             quality_gate=evaluate_recovery_brief_quality(brief_without_gate),

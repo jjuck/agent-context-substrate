@@ -130,13 +130,34 @@ def _listed(values: Sequence[str], *, safety: LLMInputSafetyOptions, max_chars: 
     return kept
 
 
+def _fold_key(previous: str, piece: list[Item]) -> str:
+    return hashlib.sha256((previous + json.dumps(piece, ensure_ascii=False, sort_keys=True)).encode("utf-8")).hexdigest()
+
+
+def cached_notes(evidence: MicroEvidenceBundle, path: Path, safety: LLMInputSafetyOptions) -> list[Item]:
+    """Only reuse notes whose entire prefix still matches the source. Never call the LLM."""
+    saved = _load(path)
+    if not saved:
+        return []
+    limit = safety.max_input_chars
+    pieces = _pieces(_messages(evidence, safety=safety, max_chars=limit // 4), max_chars=limit // 2)
+    key = f"v{NOTES_VERSION}:{limit // 4}"
+    notes = []
+    for piece in pieces[:-1]:
+        key = _fold_key(key, piece)
+        if key not in saved:
+            break
+        notes = saved[key]
+    return _checked({"notes": notes}, known=set(evidence.message_ids))
+
+
 def _fold(pieces: Sequence[list[Item]], *, max_chars: int, llm: StructuredLLM, path: Path) -> list[Item]:
     saved = _load(path)
     done: dict[str, list[Item]] = {}
     notes: list[Item] = []
     key = f"v{NOTES_VERSION}:{max_chars}"
     for piece in pieces:
-        key = hashlib.sha256((key + json.dumps(piece, ensure_ascii=False, sort_keys=True)).encode("utf-8")).hexdigest()
+        key = _fold_key(key, piece)
         if key not in saved:
             known = {int(str(item["id"])) for item in piece} | {number for note in notes for number in _ids(note)}
             payload = llm(_folding_prompt(notes, piece, max_chars=max_chars), _notes_schema(), "conversation-notes")
