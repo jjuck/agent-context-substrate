@@ -880,6 +880,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     search_parser = subparsers.add_parser("search-knowledge", help="Search wiki, packets, recovery, graph, and optional raw messages")
     search_parser.add_argument("--query", required=True, help="Search query")
+    search_parser.add_argument("--memory-project", help="Opt in to project-scoped task and evidence retrieval")
+    search_parser.add_argument("--memory-stage", choices=["tree", "relations", "episodes"])
+    search_parser.add_argument("--context-chars", type=int, help="Shared title and snippet budget for scoped search")
+    search_parser.add_argument("--context-tokens", type=int, help="Conservative UTF-8 byte bound on scoped JSON output")
     search_parser.add_argument("--mode", choices=["knowledge", "recovery", "graph", "conversation"], default="knowledge")
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")

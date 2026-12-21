@@ -60,3 +60,54 @@ python -m pytest -q tests/test_memory_pointers.py
 ```
 
 합성 훅 사례는 수정 기록과 임시 큐 성공을 한 구간에, 실제 앱 검증 대기를 별도 세션에 둔다. 두 작업에서 같은 구간을 열고 조회 전후 파일 크기·수정 시각이 같은지 검사한다. 운영 큐나 위키는 변경하지 않는다.
+
+## 4. 프로젝트 범위 검색 실험 (#33)
+
+기본 검색과 SessionStart는 기존 동작을 유지한다. 프로젝트를 명시해야 새 검색이 실행된다. 먼저 위 명세를 가져온다. 아래 예시는 기존 명세의 최상위 필드에 추가할 수 있는 관계 목록이다. 실제 연결에는 근거가 필요하다.
+
+```json
+{
+  "relations": [
+    {"source":"hook","type":"depends_on","target":"queue","evidence":"test"},
+    {"source":"hook","type":"resolved_by","target":"test","basis":"inferred","status":"proposed"}
+  ]
+}
+```
+
+- `continues`는 현재 작업에서 이전 작업으로, `depends_on`은 선행 작업으로 향한다. `resolved_by`는 작업에서 해결 근거인 Episode로 향하고 별도 evidence가 없으면 대상 자체를 근거로 쓴다.
+- 같은 경로나 제목만으로 연결하지 않는다. `basis: inferred`는 기본 proposed다. 사람이 검토한 뒤 명세에 `approved: true`와 `status: active`를 함께 지정한다. 예시의 격리 큐 검증은 실제 앱 해결 근거로 승인하지 않는다. 명세에서 관계를 삭제할 때는 새 base_revision을 적용한다.
+- 과거 판은 `--as-of`로 지정한다. 현재 시점에서 historical·proposed 관계, 근거가 철회되거나 손상된 연결은 확장하지 않는다. 역참조 키는 `incoming:task:<id>` 또는 `incoming:episode:<id>`다.
+
+```powershell
+agent-context-substrate search-knowledge --project-root . --memory-project acs --query "Stop 오류" --memory-stage tree --json
+agent-context-substrate search-knowledge --project-root . --memory-project acs --query "Stop 오류" --memory-stage relations --edge-type depends_on --direction out --graph-budget 5 --json
+agent-context-substrate search-knowledge --project-root . --memory-project acs --query "Stop 오류" --memory-stage episodes --context-chars 12000 --context-tokens 4000 --json
+```
+
+`tree`는 작업 제목·주제 및 해당 프로젝트에 연결된 Atom을 검색한다. 공개 범위가 확인된 Atom의 FTS5 순위를 RRF로 합치고, 세션 재개·심볼·결정 이유·시간 표현을 구분한다. `relations`는 상위 5개 후보에서 근거가 있는 관계를 한 단계만 따라간다. 방향, 관계 종류, 허브 한도와 검색 예산을 적용한다. `episodes`는 여기에 원문 구간 재정렬을 추가한다. Atom이 없는 구간의 원문 직접 탐색은 처음 50개로 제한한다. 대규모 프로젝트의 전수 원문 검색은 별도로 recall을 사용한다.
+
+기본 후보 상한은 50개다. 결과의 provenance에 route, path, 세션과 근거 ID가 포함된다. 반환한 hit_id를 같은 프로젝트의 expand-hit에 전달하면 원문을 연다. 과거 조회는 같은 --as-of를 전달한다. 프로젝트에 연결되지 않은 Wiki·전역 원문을 그대로 노출하지 않는다. 이 경로는 knowledge 모드 전용이며 질의 확장, 이력 포함, include-raw와 조합하지 않는다.
+
+문자 한도는 제목과 본문 발췌 합계다. 선택적인 토큰 한도는 반환할 JSON 목록을 UTF-8로 인코딩한 바이트 수를 상한으로 쓰는 보수적 추정이다. 모델 자체의 토큰 계측과 다르다. 진단은 Python의 `search_knowledge(..., diagnostics={})`에 빈 사전을 전달해 경로·그래프 로딩 시간·제외된 구간별 사유를 확인할 수 있다.
+
+## 5. 비교 측정
+
+```powershell
+python scripts/benchmark_memory.py --split development --repeats 3
+python scripts/benchmark_memory.py --split holdout --repeats 3
+python -m pytest -q tests/test_memory_search.py tests/test_memory_pointers.py
+```
+
+기존 0B 합성 자료를 시점에 따라 필터링한 뒤 임시 폴더에서 원문 구간을 만든다. 자료 본문의 한영 주제 표제를 작업 제목으로 쓰고, 별도 시험용 작업공간은 연결하지 않는다. 앞뒤 세션이 명시된 기록만 continues로 연결한다. 이 작업은 질의 및 정답 라벨을 읽지 않는다. 프로젝트 범위와 제목이라는 추가 정보가 있으므로 기존 검색 대비 차이 전체를 관계 그래프 효과로 해석할 수 없다.
+
+Windows Python 3.13, Hybrid, 12,000자, 질의별 3회 중앙값을 사용한 합성 검증 결과다. 지연은 장비와 실행 시점에 따라 달라진다.
+
+| 방식 | Recall@5 | 전체 근거@5 | MRR | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|
+| 기존 | 19/25 | 18/25 | 0.5782 | 24.87 | 49.44 |
+| 최근 3개 세션 | 0/25 | 0/25 | 0 | 13.60 | 16.48 |
+| 트리 | 25/25 | 25/25 | 0.98 | 30.32 | 36.40 |
+| 관계 확장 | 25/25 | 25/25 | 0.98 | 30.50 | 35.61 |
+| 구간 재정렬 | 25/25 | 25/25 | 0.96 | 30.24 | 36.28 |
+
+개발셋의 Recall@5는 기존 21/25, 세 실험 경로 모두 25/25였다. 검증셋의 금지 근거 반환은 기존 16/25에서 실험 경로 0/25로 줄었다. 그래프 로딩 p95와 전체 검색 p95의 비율은 약 6%여서 SQLite 간선 색인은 보류한다. 답 없는 5문항 모두 결과가 반환됐고 실제 답변 생성과 허위 확정 여부는 미측정이다. 관계 확장의 독립적인 적중률 증가나 실제 작업 복구 개선은 확인되지 않았다. 실제 연결 명세에서 다중 세션 질의·답 없음·정정 이력을 별도 평가하고 자동 분할 도입 후 다시 측정한다.

@@ -61,6 +61,11 @@ def search_knowledge(
     as_of: str | None = None,
     backend: str = DEFAULT_BACKEND,
     graph_filter: GraphFilter | None = None,
+    memory_project: str | None = None,
+    memory_stage: str = "episodes",
+    context_chars: int = 12000,
+    context_tokens: int | None = None,
+    diagnostics: dict | None = None,
 ) -> list[RetrievalHit]:
     """Search durable wiki, packet artifacts, summaries, topic map, and optionally raw messages.
 
@@ -85,6 +90,16 @@ def search_knowledge(
         return []
 
     normalized_mode = mode.strip().lower() if mode else "knowledge"
+    if memory_project is not None:
+        from .memory_search import search_memory
+
+        if normalized_mode != "knowledge" or include_raw or include_history:
+            raise ValueError("scoped search requires knowledge mode without --include-raw or --include-history")
+        filters = graph_filter or GraphFilter()
+        return search_memory(query, root=project_root, wiki=wiki_root, project=memory_project,
+                             stage=memory_stage, limit=limit, backend=backend, filters=filters,
+                             as_of=as_of or filters.as_of, context_chars=context_chars, context_tokens=context_tokens,
+                             diagnostics=diagnostics)
     if normalized_mode not in {"knowledge", "graph", "recovery", "conversation"}:
         raise ValueError(f"Unsupported retrieval mode: {mode!r}")
     if normalized_mode == "conversation":

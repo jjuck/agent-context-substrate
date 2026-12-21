@@ -284,7 +284,7 @@ def _run_query(
     hits: list[RetrievalHit] = []
     cutoff = _parse_before(query.before)
     # Hits from later sessions are dropped after the search, so ask for more of them.
-    fetch = limit * 3 if cutoff is not None else limit
+    fetch = limit * 3 if cutoff is not None and session_starts else limit
     kwargs = dict(
         project_root=project_root,
         wiki_root=wiki_root,

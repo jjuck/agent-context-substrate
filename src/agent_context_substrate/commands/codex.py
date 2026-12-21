@@ -322,6 +322,16 @@ def _heartbeat_age_seconds(value: object) -> str:
 def handle_search_knowledge_command(*, args: Any) -> int:
     from ..query_expansion import expander_from_args, search_with_expansions
 
+    project = getattr(args, "memory_project", None)
+    stage = getattr(args, "memory_stage", None)
+    chars = getattr(args, "context_chars", None)
+    tokens = getattr(args, "context_tokens", None)
+    if (stage or chars is not None or tokens is not None) and not project:
+        raise SystemExit("scoped search options require --memory-project")
+    if project and (args.mode != "knowledge" or args.include_raw or args.include_history
+                    or args.expand != "off" or (chars is not None and chars < 1)
+                    or (tokens is not None and tokens < 1)):
+        raise SystemExit("scoped search requires knowledge mode, no expansion/history/raw and a positive budget")
     expander = expander_from_args(args, project_root=Path(args.project_root).expanduser())
     expansions = expander(args.query) if expander is not None else []
     hits = search_with_expansions(
@@ -333,6 +343,10 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         limit=args.limit,
         include_raw=args.include_raw,
         mode=args.mode,
+        memory_project=project,
+        memory_stage=stage or "episodes",
+        context_chars=chars if chars is not None else 12000,
+        context_tokens=tokens,
         graph_depth=args.graph_depth,
         include_history=getattr(args, "include_history", False),
         as_of=getattr(args, "as_of", None),

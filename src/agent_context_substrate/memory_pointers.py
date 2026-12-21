@@ -110,9 +110,9 @@ def _fingerprint(episode: Json, rows: list[Json]) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _atom_key(root: Path, ref: str, episode: Json, rows: list[Json]) -> str:
+def _atom_key(root: Path, ref: str, episode: Json, rows: list[Json], *, catalog=None) -> str:
     kind, atom_id = ref.split(":", 1)
-    matches = find_atom_rows(root, kind, [atom_id])
+    matches = find_atom_rows(root, kind, [atom_id]) if catalog is None else catalog.get(ref, [])
     if len(matches) != 1:
         raise ValueError("missing or ambiguous atom")
     atom = matches[0]
@@ -201,7 +201,47 @@ def _seal(root: Path, spec: Json, history: list[Json]) -> Json:
                 raise ValueError("replaces must name an earlier, retired episode")
             episode["replaces"] = replaces
         episodes[key] = episode
-    return {"aliases": sorted(set(aliases)), "tasks": tasks, "episodes": episodes}
+    sealed = {"aliases": sorted(set(aliases)), "tasks": tasks, "episodes": episodes}
+    sealed["relations"] = _relations(spec.get("relations", []), tasks, episodes)
+    return sealed
+
+
+def _relations(items, tasks, episodes):
+    """Only explicit, locally bound evidence may enable traversal."""
+    edges = {}
+    for item in items:
+        kind, source, target = item["type"], item["source"], item["target"]
+        if kind not in {"continues", "depends_on", "resolved_by"}:
+            raise ValueError("unsupported task relation")
+        targets = episodes if kind == "resolved_by" else tasks
+        if source not in tasks or target not in targets or (targets is tasks and source == target):
+            raise ValueError("invalid or non-local relation endpoint")
+        basis = item.get("basis", "evidence")
+        status = item.get("status", "active" if basis == "evidence" else "proposed")
+        if basis not in {"evidence", "inferred"} or status not in {"active", "proposed", "historical"}:
+            raise ValueError("invalid relation basis or status")
+        evidence = item.get("evidence", target if kind == "resolved_by" else None)
+        if evidence is not None and evidence not in episodes:
+            raise ValueError("unknown relation evidence")
+        approved = item.get("approved") is True
+        if status == "active" and (not evidence or (basis == "inferred" and not approved)):
+            raise ValueError("active relation needs evidence and inferred links need explicit approval")
+        src = "task:" + source
+        dst = ("episode:" if kind == "resolved_by" else "task:") + target
+        if (src, dst, kind) in edges:
+            raise ValueError("duplicate task relation")
+        edges[src, dst, kind] = TopicMapEdge(
+            src,
+            dst,
+            kind,
+            {
+                "basis": basis,
+                "status": status,
+                "approved": approved,
+                "evidence": evidence,
+            },
+        ).to_dict()
+    return [edges[k] for k in sorted(edges)]
 
 
 def _write(path: Path, data: Json) -> None:
@@ -214,7 +254,7 @@ def import_memory(root: Path, spec: Json, *, now: datetime | None = None) -> Jso
     with InterProcessFileLock(file.parent / ".registry.lock"):
         history = _history(root, project)
         sealed = _seal(root, spec, history)
-        if not history or any(history[-1][k] != v for k, v in sealed.items()):
+        if not history or any(history[-1].get(k, []) != v for k, v in sealed.items()):
             if spec.get("base_revision", 0) != len(history):
                 raise ValueError("stale base_revision")
             stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -248,6 +288,8 @@ def _reverse(version: Json) -> dict[str, list[str]]:
             reverse[ref].append(key)
         if episode.get("replaces"):
             reverse["replaces:" + episode["replaces"]].append(key)
+    for relation in version.get("relations", []):
+        reverse["incoming:" + relation["target"]].append(relation["source"])
     return {key: sorted(values) for key, values in reverse.items()}
 
 
@@ -296,6 +338,12 @@ def _build_index(root: Path, project: str, *, rebuild: bool, as_of: str | None =
         for ref in episode["atoms"]:
             node(ref, ref)
             edge(ref, "episode:" + key, "supported_by", "historical" if ref in inactive else "active")
+    for relation in version.get("relations", []):
+        meta = dict(relation["metadata"])
+        proof = version["episodes"].get(meta["evidence"])
+        if proof and inactive.intersection(proof["atoms"]):
+            meta["status"] = "historical"
+        edges.append(TopicMapEdge(relation["source"], relation["target"], relation["type"], meta))
     graph = TopicMap(TOPIC_MAP_SCHEMA_VERSION, list(nodes.values()), edges)
     result = {
         "project_id": project,
