@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .evidence import build_micro_evidence_bundle, export_micro_evidence_bundle
-from .models import MicroSummaryV2, UnitSummaryV2
+from .models import MicroSummaryV2, RawSessionReference, UnitSummaryV2
 from .paths import HarnessPaths
 from .recovery import RecoveryQualityReport
 from .safe_paths import safe_artifact_stem, safe_child_path
@@ -85,7 +85,9 @@ def build_v2_summary_artifacts(
 
     if options.summary_cache and cache_path.exists():
         micro_summary, unit_summary = _load_summary_cache(cache_path)
-        micro_summary = _close_micro_summary_evidence_ids(micro_summary)
+        micro_summary = _bind_source(_close_micro_summary_evidence_ids(micro_summary), session_bundle)
+        if session_bundle.source in {"codex", "claude-code"}:
+            unit_summary = replace(unit_summary, provenance=micro_summary.provenance)
         _validate_micro_summary(
             session_bundle=session_bundle,
             micro_summary=micro_summary,
@@ -122,7 +124,7 @@ def build_v2_summary_artifacts(
 
     backend = _build_backend(options=options, backend_factory=backend_factory)
     micro_summary = backend.summarize_micro(evidence, schema_version="micro_summary_v2")
-    micro_summary = _close_micro_summary_evidence_ids(micro_summary)
+    micro_summary = _bind_source(_close_micro_summary_evidence_ids(micro_summary), session_bundle)
     _validate_micro_summary(
         session_bundle=session_bundle,
         micro_summary=micro_summary,
@@ -137,6 +139,8 @@ def build_v2_summary_artifacts(
         schema_version="unit_summary_v2",
         related_pages=list(options.related_pages),
     )
+    if session_bundle.source in {"codex", "claude-code"}:
+        unit_summary = replace(unit_summary, provenance=micro_summary.provenance)
     _validate_unit_micro_references(unit_summary=unit_summary, micro_summaries=[micro_summary])
     _validate_unit_summary(
         unit_summary=unit_summary,
@@ -180,6 +184,16 @@ def _raise_for_lint_issues(*, artifact: str, report: SummaryLintReport) -> None:
         return
     codes = ",".join(issue.code for issue in report.issues)
     raise SummaryPipelineInvariantError(f"{artifact} failed summary lint: {codes}")
+
+
+def _bind_source(summary: MicroSummaryV2, bundle: SessionBundle) -> MicroSummaryV2:
+    """The adapter, not generated metadata, identifies the raw session namespace."""
+    if bundle.source not in {"codex", "claude-code"}:
+        return summary
+    return replace(summary, provenance=RawSessionReference(
+        session_id=bundle.session_id, message_ids=list(summary.message_ids), source=bundle.source,
+        started_at=bundle.started_at, ended_at=bundle.ended_at, title=bundle.title,
+    ))
 
 
 def _close_micro_summary_evidence_ids(summary: MicroSummaryV2) -> MicroSummaryV2:

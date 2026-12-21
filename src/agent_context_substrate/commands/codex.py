@@ -383,13 +383,19 @@ def handle_rebuild_search_index_command(*, args: Any) -> int:
 
 
 def handle_expand_hit_command(*, args: Any) -> int:
-    detail = expand_hit(
-        args.hit_id,
-        project_root=Path(args.project_root).expanduser(),
-        wiki_root=Path(args.wiki_root).expanduser(),
-    )
+    try:
+        detail = expand_hit(
+            args.hit_id,
+            project_root=Path(args.project_root).expanduser(),
+            wiki_root=Path(args.wiki_root).expanduser(),
+            memory_project=getattr(args, "memory_project", None),
+            as_of=getattr(args, "as_of", None),
+            revision=getattr(args, "revision", None),
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if args.json:
         print(json.dumps(detail.to_dict(), ensure_ascii=False, indent=2))
     else:
-        print(detail.content)
+        print(detail.content or detail.metadata.get("status", ""))
     return 0

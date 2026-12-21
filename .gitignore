@@ -50,6 +50,8 @@ data/index/claude_worker_status.json
 data/index/wiki_writer.lock
 data/index/wiki_compile.lock
 data/logs/
+data/memory/
+data/index/memory/
 
 # Local Hermes session plans/cache
 .hermes/

@@ -181,8 +181,19 @@ def expand_hit(
     *,
     project_root: Path,
     wiki_root: Path,
+    memory_project: str | None = None,
+    as_of: str | None = None,
+    revision: int | None = None,
 ) -> RetrievalHitDetail:
+    if memory_project is not None:
+        from .memory_pointers import expand_memory
+
+        return expand_memory(Path(project_root), memory_project, hit_id, as_of=as_of, revision=revision)
+    if as_of is not None or revision is not None:
+        raise ValueError("please specify --memory-project for scoped history")
     payload = decode_hit_id(hit_id)
+    if payload.get("source_type") == "episode":
+        raise ValueError("episode expansion requires --memory-project")
     source_type = str(payload["source_type"])
     source_path = str(payload.get("source_path", ""))
     project_root = Path(project_root)

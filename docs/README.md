@@ -14,6 +14,8 @@ Agent Context Substrate documentation is organized by audience. When documents d
 
 ## Maintainer References
 
+See [Project-scoped memory pointers (Korean)](./MEMORY_POINTERS.ko.md) for task links, historical lookup and original message ranges.
+
 See [Stop tracing, quality benchmarks and token usage (Korean)](./MEASUREMENTS.ko.md) for reproducible measurements and private review sheets.
 
 The [ACS redesign proposal (Korean)](./plans/ACS_REDESIGN.ko.md) describes proposed work and evaluation criteria. The runtime references below describe shipped behavior.

@@ -1,0 +1,412 @@
+"""Project-scoped, manually linked episodes. Only the raw export owns the message text."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+from .artifact_archive import ARCHIVE_READ_ERRORS, archive_path_for, artifact_exists, read_artifact_text
+from .atom_lifecycle import inactive_atom_refs
+from .atoms import atom_content_key
+from .derived_indexes import _atomic_write
+from .paths import HarnessPaths
+from .process_lock import InterProcessFileLock
+from .retrieval_atoms import find_atom_rows
+from .retrieval_ids import decode_hit_id, encode_hit_id
+from .retrieval_types import RetrievalHit, RetrievalHitDetail
+from .safe_paths import is_safe_project_artifact_path, safe_artifact_stem, safe_child_path
+from .session_start import _normalized_parts, _is_same_or_inside
+from .topic_map import TOPIC_MAP_SCHEMA_VERSION, TopicMap, TopicMapEdge, TopicMapNode
+
+SOURCES = {"codex": "raw/codex", "claude-code": "raw/claude", "hermes": ""}
+REF_PREFIX = {"codex": "codex-thread", "claude-code": "claude-session", "hermes": "hermes-session"}
+Json = dict[str, Any]
+
+
+def _id(value: str) -> str:
+    if not isinstance(value, str) or value != value.strip():
+        raise ValueError("expected an explicit, stable identifier")
+    return safe_artifact_stem(value)
+
+
+def _instant(value: str) -> datetime:
+    when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError("include timezone in --as-of")
+    return when.astimezone(timezone.utc)
+
+
+def _parts(value: str) -> tuple[str, ...]:
+    if not isinstance(value, str) or not (Path(value).is_absolute() or PureWindowsPath(value).is_absolute()):
+        raise ValueError("workspace paths must be absolute")
+    parts = _normalized_parts(value)
+    if ".." in parts or len(parts) < 2:
+        raise ValueError("unsafe workspace alias")
+    return parts
+
+
+def _file(root: Path, directory: str, project: str) -> Path:
+    path = safe_child_path(root / "data" / directory, _id(project), ".json")
+    if not is_safe_project_artifact_path(path, root, "data", directory) or path.is_symlink():
+        raise PermissionError("unsafe memory path")
+    return path
+
+
+def _history(root: Path, project: str) -> list[Json]:
+    path = _file(root, "memory", project)
+    if not path.exists():
+        return []
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document["project_id"] != project or document["schema_version"] != 1:
+        raise ValueError("wrong project or unsupported memory schema")
+    return document["versions"]
+
+
+def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
+    source = episode["source"]
+    if source not in SOURCES:
+        raise ValueError("unsupported source")
+    directory = root / "data/exports" / SOURCES[source]
+    path = safe_child_path(directory, _id(episode["session_id"]), ".json")
+    actual = path if path.is_file() else archive_path_for(path)
+    if (
+        not is_safe_project_artifact_path(actual, root, "data", "exports")
+        or actual.resolve().parent != directory.resolve()
+    ):
+        raise PermissionError("unsafe export")
+    if not actual.is_file():
+        return "missing", []
+    raw = json.loads(read_artifact_text(path))
+    header = raw["session"]
+    # Hermes stores the channel (e.g. telegram) as the session source.
+    adapter = header["source"] if header["source"] in {"codex", "claude-code"} else "hermes"
+    if header["id"] != episode["session_id"] or adapter != source:
+        return "restricted", []
+    if not header.get("cwd") and source != "hermes":
+        return "restricted", []
+    if header.get("cwd"):
+        cwd = _parts(header.get("cwd"))
+        if not any(_is_same_or_inside(cwd, _parts(alias)) for alias in aliases):
+            return "restricted", []
+    messages = raw["messages"]
+    ids = [m["id"] for m in messages]
+    if len(ids) != len(set(ids)):
+        return "ambiguous", []
+    if episode["start"] not in ids or episode["end"] not in ids:
+        return "missing", []
+    rows = messages[ids.index(episode["start"]) : ids.index(episode["end"]) + 1]
+    if not rows:
+        return "missing", []
+    selected = [{k: row.get(k) for k in ("id", "role", "content", "timestamp")} for row in rows]
+    return ("archived" if actual != path else "ok"), selected
+
+
+def _fingerprint(episode: Json, rows: list[Json]) -> str:
+    data = [episode["source"], episode["session_id"], rows]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _atom_key(root: Path, ref: str, episode: Json, rows: list[Json]) -> str:
+    kind, atom_id = ref.split(":", 1)
+    matches = find_atom_rows(root, kind, [atom_id])
+    if len(matches) != 1:
+        raise ValueError("missing or ambiguous atom")
+    atom = matches[0]
+    session = episode["session_id"]
+    expected = f"{REF_PREFIX[episode['source']]}:{session}"
+    raw_refs = [value for value in atom.get("source_refs", []) if value.partition(":")[0] in REF_PREFIX.values()]
+    for value in raw_refs:
+        origin = value.partition("#")[0]
+        if origin == expected:
+            continue
+        # Historical summaries used the Hermes prefix whenever provenance was unknown.
+        # Only a manually selected, uniquely backed export can disambiguate that prefix.
+        exports = root / "data/exports"
+        if origin != f"hermes-session:{session}" or any(
+            artifact_exists(exports / directory / f"{session}.json")
+            for adapter, directory in SOURCES.items()
+            if adapter != episode["source"]
+        ):
+            raise ValueError("atom belongs to a different session or adapter")
+    evidence = set(atom.get("evidence_message_ids") or [])
+    if not evidence and raw_refs:
+        # Older exports cite a whole micro. Require the full cited range, never guess a narrower span.
+        evidence = {int(mid) for value in raw_refs for mid in value.partition("#messages=")[2].split(",") if mid}
+    if (
+        (atom.get("session_id") or (session if raw_refs else None)) != session
+        or not evidence
+        or not evidence.issubset({m["id"] for m in rows})
+    ):
+        raise ValueError("atom must have matching session and message evidence")
+    return atom.get("content_key") or atom_content_key(kind, atom.get("text") or atom["name"])
+
+
+def _entries(items: list[Json]) -> dict[str, Json]:
+    entries = {_id(item["id"]): item for item in items}
+    if not entries or len(items) != len(entries):
+        raise ValueError("provide nonempty lists with unique IDs")
+    return entries
+
+
+def _seal(root: Path, spec: Json, history: list[Json]) -> Json:
+    aliases = spec["aliases"]
+    if not isinstance(aliases, list) or not aliases:
+        raise ValueError("provide at least one workspace alias")
+    roots = [_parts(alias) for alias in aliases]
+    episodes = _entries(spec["episodes"])
+    tasks = _entries(spec["tasks"])
+    linked = set()
+    for task_id, task in tasks.items():
+        refs = task["episodes"]
+        if not isinstance(refs, list) or not refs or not set(refs) <= episodes.keys():
+            raise ValueError("unknown or empty episode link")
+        linked.update(refs)
+        tasks[task_id] = {
+            "title": str(task["title"]),
+            "topic": _id(task["topic"]) if task.get("topic") else None,
+            "episodes": sorted(set(refs)),
+        }
+    if linked != episodes.keys():
+        raise ValueError("every episode must have a task")
+
+    sessions = {(e["source"], e["session_id"]) for e in episodes.values()}
+    for path in (root / "data/memory").glob("*.json"):
+        if path.stem == spec["project_id"]:
+            continue
+        for version in _history(root, path.stem):
+            for alias in version["aliases"]:
+                other = _parts(alias)
+                if any(_is_same_or_inside(r, other) or _is_same_or_inside(other, r) for r in roots):
+                    raise ValueError("workspace alias already owned by another project")
+            if any((e["source"], e["session_id"]) in sessions for e in version["episodes"].values()):
+                raise ValueError("session already owned by another project")
+
+    previous = {key: e for v in history for key, e in v["episodes"].items()}
+    for key, item in episodes.items():
+        episode = {field: item[field] for field in ("source", "session_id", "start", "end")}
+        status, rows = _range(root, episode, aliases)
+        if not rows:
+            raise ValueError(f"{key}: cannot bind source ({status})")
+        episode["fingerprint"] = _fingerprint(episode, rows)
+        episode["atoms"] = {ref: _atom_key(root, ref, episode, rows) for ref in item.get("atoms", [])}
+        if key in previous and previous[key]["fingerprint"] != episode["fingerprint"]:
+            raise ValueError("episode identity changed; assign a new ID with replaces")
+        replaces = item.get("replaces")
+        if replaces:
+            if replaces not in previous or replaces in episodes:
+                raise ValueError("replaces must name an earlier, retired episode")
+            episode["replaces"] = replaces
+        episodes[key] = episode
+    return {"aliases": sorted(set(aliases)), "tasks": tasks, "episodes": episodes}
+
+
+def _write(path: Path, data: Json) -> None:
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def import_memory(root: Path, spec: Json, *, now: datetime | None = None) -> Json:
+    project = _id(spec["project_id"])
+    file = _file(root, "memory", project)
+    with InterProcessFileLock(file.parent / ".registry.lock"):
+        history = _history(root, project)
+        sealed = _seal(root, spec, history)
+        if not history or any(history[-1][k] != v for k, v in sealed.items()):
+            if spec.get("base_revision", 0) != len(history):
+                raise ValueError("stale base_revision")
+            stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            if history and stamp <= _instant(history[-1]["recorded_at"]):
+                raise ValueError("non-monotonic revision time")
+            history.append(dict(sealed, revision=len(history) + 1, recorded_at=stamp.isoformat()))
+            _write(file, {"schema_version": 1, "project_id": project, "versions": history})
+        return _build_index(root, project, rebuild=True)
+
+
+def _version(root: Path, project: str, revision: int | None, as_of: str | None) -> Json | None:
+    cutoff = _instant(as_of) if as_of else None
+    return next(
+        (
+            v
+            for v in reversed(_history(root, project))
+            if (revision is None or v["revision"] == revision) and (not cutoff or _instant(v["recorded_at"]) <= cutoff)
+        ),
+        None,
+    )
+
+
+def _reverse(version: Json) -> dict[str, list[str]]:
+    reverse = defaultdict(list)
+    for task, data in version["tasks"].items():
+        for key in data["episodes"]:
+            reverse["episode:" + key].append(task)
+    for key, episode in version["episodes"].items():
+        reverse[f"session:{episode['source']}:{episode['session_id']}"].append(key)
+        for ref in episode["atoms"]:
+            reverse[ref].append(key)
+        if episode.get("replaces"):
+            reverse["replaces:" + episode["replaces"]].append(key)
+    return {key: sorted(values) for key, values in reverse.items()}
+
+
+def _hit(project: str, key: str, revision: int | None = None) -> str:
+    return encode_hit_id({"source_type": "episode", "project_id": project, "episode_id": key, "revision": revision})
+
+
+def memory_index(root: Path, project: str, *, rebuild: bool = False, as_of: str | None = None) -> Json:
+    """Build a scoped TopicMap view, kept separate from the unscoped search graph."""
+    if rebuild:
+        with InterProcessFileLock(_file(root, "memory", project).parent / ".registry.lock"):
+            return _build_index(root, project, rebuild=True, as_of=as_of)
+    return _build_index(root, project, rebuild=False, as_of=as_of)
+
+
+def _build_index(root: Path, project: str, *, rebuild: bool, as_of: str | None = None) -> Json:
+    version = _version(root, project, None, as_of)
+    if version is None:
+        raise ValueError("no project revision at this time")
+    reverse = _reverse(version)
+    inactive = inactive_atom_refs(HarnessPaths(project_root=root), as_of=as_of)
+    nodes, edges = {}, []
+
+    def node(key, title, **metadata):
+        nodes[key] = TopicMapNode(key, key.split(":")[0], title, "", metadata)
+
+    def edge(a, b, relation, status="active"):
+        edges.append(TopicMapEdge(a, b, relation, {"basis": "evidence", "status": status}))
+
+    parent = "project:" + project
+    node(parent, project)
+    for task, data in version["tasks"].items():
+        topic = data["topic"]
+        if topic and "topic:" + topic not in nodes:
+            node("topic:" + topic, topic)
+            edge(parent, "topic:" + topic, "contains_topic")
+        node("task:" + task, data["title"])
+        edge("topic:" + topic if topic else parent, "task:" + task, "contains_task")
+        for key in data["episodes"]:
+            edge("task:" + task, "episode:" + key, "references")
+    for key, episode in version["episodes"].items():
+        session = f"session:{episode['source']}:{episode['session_id']}"
+        node(session, episode["session_id"])
+        node("episode:" + key, key, hit_id=_hit(project, key, version["revision"]), **episode)
+        edge(session, "episode:" + key, "contains_episode")
+        for ref in episode["atoms"]:
+            node(ref, ref)
+            edge(ref, "episode:" + key, "supported_by", "historical" if ref in inactive else "active")
+    graph = TopicMap(TOPIC_MAP_SCHEMA_VERSION, list(nodes.values()), edges)
+    result = {
+        "project_id": project,
+        "revision": version["revision"],
+        "recorded_at": version["recorded_at"],
+        "reverse": reverse,
+        "graph": graph.to_dict(),
+    }
+    if rebuild:
+        if as_of:
+            raise ValueError("cannot overwrite the current index with a historical view")
+        _write(_file(root, "index/memory", project), result)
+    return result
+
+
+def expand_memory(
+    root: Path, project: str, hit_id: str, *, as_of: str | None = None, revision: int | None = None
+) -> RetrievalHitDetail:
+    """Resolve exclusively through this project's sealed records. Never trust paths in a hit."""
+    version = _version(root, project, revision, as_of)
+    metadata = {"project_id": project, "revision": version["revision"] if version else None, "as_of": as_of}
+
+    def result(status, rows=None, **extra):
+        content = json.dumps(rows, ensure_ascii=False, indent=2) if rows else ""
+        hit = RetrievalHit(
+            hit_id,
+            "episode",
+            "",
+            extra.get("episode_id", project),
+            "",
+            1.0 if rows else 0.0,
+            extra.get("provenance", []),
+        )
+        return RetrievalHitDetail(hit, content, dict(metadata, status=status, **extra))
+
+    if version is None:
+        return result("missing")
+    episodes = version["episodes"]
+    reverse = _reverse(version)
+    key = None
+    refs = []
+    expected_key = None
+    if hit_id.startswith("episode:"):
+        key = hit_id.removeprefix("episode:")
+    elif hit_id in reverse and hit_id.partition(":")[0] in {"claim", "decision", "question", "entity", "concept"}:
+        refs = [hit_id]
+    else:
+        try:
+            payload = decode_hit_id(hit_id)
+        except ValueError:
+            payload = {}
+        if payload.get("source_type") == "episode":
+            if payload.get("project_id") != project:
+                return result("restricted")
+            key = _id(payload.get("episode_id"))
+            if payload.get("revision") is not None and type(payload["revision"]) is not int:
+                raise ValueError("invalid project revision")
+            if payload.get("revision") and payload["revision"] > version["revision"]:
+                return result("missing")
+        elif payload.get("source_type") == "atom":
+            if not isinstance(payload.get("atom_ids"), list):
+                raise ValueError("invalid atom hit")
+            refs = [f"{payload.get('atom_kind')}:{atom_id}" for atom_id in payload["atom_ids"]]
+            expected_key = payload.get("content_key")
+        elif payload.get("source_type") == "topic_map_node":
+            refs = [str(payload.get("node_id", ""))]
+        else:
+            refs = [ref for e in episodes.values() for ref in e["atoms"] if ref.partition(":")[2] == hit_id]
+    if key is None:
+        matches = sorted(
+            {
+                k
+                for ref in refs
+                for k in reverse.get(ref, [])
+                if k in episodes
+                and ref in episodes[k]["atoms"]
+                and (not expected_key or episodes[k]["atoms"][ref] == expected_key)
+            }
+        )
+        if len(matches) != 1:
+            return result("ambiguous" if matches else "missing", candidates=matches)
+        key = matches[0]
+    if key not in episodes:
+        replacements = reverse.get("replaces:" + key, [])
+        if replacements:
+            return result("ambiguous" if len(replacements) > 1 else "replaced", candidates=replacements)
+        return result("missing")
+    episode = episodes[key]
+    details = {
+        "episode_id": key,
+        "tasks": reverse["episode:" + key],
+        "source": episode["source"],
+        "session_id": episode["session_id"],
+        "message_range": [episode["start"], episode["end"]],
+        "fingerprint": episode["fingerprint"],
+        "provenance": sorted(episode["atoms"]),
+    }
+    try:
+        inactive = inactive_atom_refs(HarnessPaths(project_root=root), as_of=as_of)
+        if inactive.intersection(episode["atoms"]):
+            return result("withdrawn", **details)
+        status, rows = _range(root, episode, version["aliases"])
+        if not rows:
+            return result(status, **details)
+        if _fingerprint(episode, rows) != episode["fingerprint"]:
+            return result("changed", **details)
+        for ref, stored in episode["atoms"].items():
+            if _atom_key(root, ref, episode, rows) != stored:
+                return result("changed", **details)
+        return result(status, rows, **details)
+    except PermissionError:
+        return result("restricted", **details)
+    except (ValueError, KeyError, TypeError, *ARCHIVE_READ_ERRORS):
+        return result("unavailable", **details)

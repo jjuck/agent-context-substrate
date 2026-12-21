@@ -4,6 +4,8 @@ All notable changes to Agent Context Substrate are summarized here.
 
 ## Unreleased
 
+- Link tasks to original message ranges across sessions with `memory-index`. Resolve scoped evidence and approved correction history via `expand-hit --memory-project`. See [memory pointers](docs/MEMORY_POINTERS.ko.md).
+
 - Correlate Codex and Claude Stop receipts, retries, replacement jobs and recovery artifacts. Inspect pre-registration failures with `doctor-codex`, `health` and `hook-traces`.
 - Add time-filtered retrieval benchmarks, recent-session comparison, private `quality-review` sheets and opt-in `token-usage` reports. See [measurement procedures](docs/MEASUREMENTS.ko.md).
 

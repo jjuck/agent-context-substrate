@@ -917,7 +917,18 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument("--status", action="store_true", help="Only report missing/incompatible/stale/fresh")
     _add_project_root_argument(index_parser)
 
+    memory = subparsers.add_parser("memory-index", help="Import a scoped task graph or inspect its reverse references")
+    _add_project_root_argument(memory)
+    memory.add_argument("--project-id", required=True)
+    action = memory.add_mutually_exclusive_group()
+    action.add_argument("--spec", type=Path, help="Import a complete project revision from JSON")
+    action.add_argument("--rebuild", action="store_true", help="Rebuild the derived graph and reverse index")
+    action.add_argument("--as-of", help="Read a historical project graph at this ISO time")
+
     expand_parser = subparsers.add_parser("expand-hit", help="Expand a retrieval hit id into full content")
+    expand_parser.add_argument("--memory-project", help="Resolve scoped episode pointers or linked legacy atom IDs")
+    expand_parser.add_argument("--as-of", help="ISO time for project and Atom history")
+    expand_parser.add_argument("--revision", type=int, help="Project mapping revision")
     expand_parser.add_argument("--hit-id", required=True, help="Retrieval hit id from search-knowledge")
     expand_parser.add_argument("--json", action="store_true", help="Print JSON detail instead of content")
     _add_installed_path_arguments(expand_parser)
@@ -1035,6 +1046,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "search-knowledge":
         return handle_search_knowledge_command(args=args)
+
+    if args.command == "memory-index":
+        from .commands.memory import handle_memory_index
+
+        return handle_memory_index(args)
 
     if args.command == "expand-hit":
         return handle_expand_hit_command(args=args)
