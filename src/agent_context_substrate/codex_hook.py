@@ -145,6 +145,8 @@ def run_codex_stop_finalize_hook(
         return {"continue": True}
 
     trigger_strategy = str(config.get("trigger_strategy") or "hook-primary").strip().lower()
+    if trigger_strategy == "hook-primary" and os.environ.get("ACS_TOKEN_BUDGET_CONFIG"):
+        trigger_strategy = "hook-enqueue"
     if trigger_strategy == "hook-enqueue":
         try:
             job = _enqueue_codex_stop_job(config=config, payload=payload, decision=decision)

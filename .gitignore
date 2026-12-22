@@ -22,6 +22,8 @@ data/promotions/
 data/wiki_decisions/
 data/wiki_patches/
 data/wiki_compile/
+data/wiki_review/
+*.budget.sqlite3*
 data/lint/
 data/cache/
 data/index/session_ledger.json

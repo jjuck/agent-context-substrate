@@ -22,7 +22,7 @@ from .wiki_evidence import page_id, write_json
 from .wiki_page_body import page_summary
 from .wiki_pages import collect_durable_wiki_pages, frontmatter_fields
 from .wiki_registration import append_log_entry
-from .wiki_topics import WikiTopic, load_topics, page_key, topic_page_for
+from .wiki_topics import WikiTopic, load_topics, page_key, topic_page_for, validate_topic_ownership
 
 
 COMPILED_STATUS = "compiled"
@@ -64,6 +64,17 @@ def compiled_page_covering(wiki_root: Path | str, name: str) -> str | None:
 
 def plan_publish(paths: HarnessPaths, topic: WikiTopic, draft: Draft, *, overwrite_edits: bool = False) -> PublishPlan:
     wiki_root = Path(paths.wiki_root)
+    from .wiki_review import draft_correction_conflicts
+
+    conflicts = draft_correction_conflicts(paths, draft)
+    if conflicts:
+        raise PublishRefused("stale evidence: approved corrections require rebuilding: " + ", ".join(conflicts))
+    try:
+        validate_topic_ownership(wiki_root, topic)
+    except ValueError as exc:
+        raise PublishRefused(str(exc)) from exc
+    if any(item.get("verdict") == "conflict" for item in draft.removed):
+        raise PublishRefused("conflicting evidence: review both sources before publishing")
     if draft.dropped_share > MAX_DROPPED_SHARE:
         raise PublishRefused(
             f"{draft.counts.get('removed', 0)} of {draft.counts.get('claims', 0)} claims failed the check; build again"
@@ -111,17 +122,52 @@ def publish(
     moment = now or datetime.now(timezone.utc)
     with InterProcessFileLock(paths.index_dir / "wiki_writer.lock", timeout_seconds=30.0):
         with InterProcessFileLock(shared_wiki_writer_lock_path(wiki_root), timeout_seconds=30.0):
+            recover_compile_publications(paths)
             plan = plan_publish(paths, topic, draft, overwrite_edits=overwrite_edits)
             if not plan.removes and all(path.is_file() and _read(path) == text for path, text in plan.writes.items()):
                 return plan, None
             log = wiki_root / "log.md"
             backup = paths.data_dir / "wiki_patches" / "compile-backups" / moment.strftime("%Y%m%dT%H%M%S%fZ")
-            touched = {path: path.read_bytes() if path.is_file() else None for path in [*plan.writes, *plan.removes, log]}
+            published_path = _published_path(paths)
+            lineage_path = compile_dir_for(paths.project_root) / "published-sources" / f"{page_id(topic.page)}.json"
+            touched = {path: path.read_bytes() if path.is_file() else None
+                       for path in [*plan.writes, *plan.removes, log, published_path, lineage_path]}
+            snapshots: dict[Path, Path] = {}
             for path, content in touched.items():
                 if content is not None:
-                    saved = backup / path.relative_to(wiki_root)
+                    try:
+                        relative = path.relative_to(wiki_root)
+                    except ValueError:
+                        relative = Path("_acs_state") / path.relative_to(paths.project_root)
+                    saved = backup / relative
                     saved.parent.mkdir(parents=True, exist_ok=True)
                     saved.write_bytes(content)
+                    snapshots[path] = saved
+            published = _published(paths)
+            for path in plan.relinked:
+                key = page_id(path.stem)
+                before = (touched[path] or b"").decode("utf-8").replace("\r\n", "\n")
+                if published.get(key) == _digest(before):
+                    published[key] = _digest(plan.writes[path])
+            published[page_id(topic.page)] = _digest(plan.writes[plan.target])
+            lineage = {"page": topic.page, "published_at": moment.isoformat(),
+                       "revision_events": draft.revision_events, "claim_sources": draft.claim_sources}
+            expected = {path: text.replace("\n", "\r\n" if b"\r\n" in (touched[path] or b"") else "\n").encode("utf-8")
+                        for path, text in plan.writes.items()}
+            expected.update({path: None for path in plan.removes})
+            expected[published_path] = json.dumps(published, ensure_ascii=False, indent=1).encode("utf-8")
+            expected[lineage_path] = json.dumps(lineage, ensure_ascii=False, indent=1).encode("utf-8")
+            log_before = _read(log) if log.is_file() else "# Wiki Log\n"
+            if log_before and not log_before.endswith("\n"):
+                log_before += "\n"
+            log_entry = "\n".join([f"## [{moment.date().isoformat()}] wiki-compile | {topic.page}", *_log_lines(plan, draft)]) + "\n"
+            expected[log] = (log_before + ("\n" if log_before.strip() else "") + log_entry).replace("\n", os.linesep).encode("utf-8")
+            manifest_path = backup / "transaction.json"
+            manifest = {"status": "prepared", "entries": [
+                {"path": str(path.resolve()), "backup": str(snapshots[path].resolve()) if path in snapshots else None,
+                 "before": _bytes_digest(content), "after": _bytes_digest(expected[path])}
+                for path, content in touched.items()]}
+            write_json(manifest_path, manifest)
             try:
                 for path, text in plan.writes.items():
                     newline = "\r\n" if b"\r\n" in (touched[path] or b"") else "\n"
@@ -129,21 +175,17 @@ def publish(
                 for path in plan.removes:
                     path.unlink()
                 append_log_entry(log, f"## [{moment.date().isoformat()}] wiki-compile | {topic.page}", _log_lines(plan, draft))
-            except OSError:
+                write_json(published_path, published)
+                write_json(lineage_path, lineage)
+                write_json(manifest_path, {**manifest, "status": "completed"})
+            except Exception:
                 for path, content in touched.items():
                     if content is None:
                         path.unlink(missing_ok=True)
                     else:
                         _write_atomic(path, content)
+                write_json(manifest_path, {**manifest, "status": "rolled_back"})
                 raise
-            published = _published(paths)
-            for path in plan.relinked:  # our own link update is not a hand edit
-                key = page_id(path.stem)
-                before = (touched[path] or b"").decode("utf-8").replace("\r\n", "\n")
-                if published.get(key) == _digest(before):
-                    published[key] = _digest(plan.writes[path])
-            published[page_id(topic.page)] = _digest(plan.writes[plan.target])
-            write_json(_published_path(paths), published)
     return plan, backup
 
 
@@ -241,3 +283,50 @@ def _write_atomic(path: Path, content: bytes) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _bytes_digest(content: bytes | None) -> str | None:
+    return hashlib.sha256(content).hexdigest() if content is not None else None
+
+
+def recover_compile_publications(paths: HarnessPaths) -> int:
+    """Rollback interrupted publishes; refuse recovery over later human changes.
+
+    The caller must hold both wiki writer locks, as ``publish`` does.
+    """
+    recovered = 0
+    directory = paths.data_dir / "wiki_patches" / "compile-backups"
+    for manifest_path in sorted(directory.glob("*/transaction.json")):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("status") != "prepared":
+            continue
+        restores: dict[Path, bytes | None] = {}
+        for entry in manifest["entries"]:
+            target = Path(entry["path"]).resolve()
+            compile_root = compile_dir_for(paths.project_root).resolve()
+            valid_page = target.is_relative_to(Path(paths.wiki_root).resolve()) and target.suffix == ".md"
+            valid_meta = target == _published_path(paths).resolve() or (
+                target.parent == compile_root / "published-sources" and re.fullmatch(r"[a-f0-9]{16}\.json",target.name)
+            )
+            if not (valid_page or valid_meta):
+                raise PublishRefused("unsafe publication recovery path")
+            current = target.read_bytes() if target.is_file() else None
+            if _bytes_digest(current) not in {entry["before"], entry["after"]}:
+                raise PublishRefused(f"recovery conflict: {target.name} changed after interrupted publication")
+            content = None
+            if entry["backup"]:
+                snapshot = Path(entry["backup"]).resolve()
+                if not snapshot.is_relative_to(manifest_path.parent.resolve()):
+                    raise PublishRefused("unsafe publication snapshot path")
+                content = snapshot.read_bytes()
+                if _bytes_digest(content) != entry["before"]:
+                    raise PublishRefused("publication recovery snapshot checksum differs")
+            restores[target] = content
+        for target, content in restores.items():
+            if content is None:
+                target.unlink(missing_ok=True)
+            else:
+                _write_atomic(target, content)
+        write_json(manifest_path, {**manifest, "status": "recovered"})
+        recovered += 1
+    return recovered

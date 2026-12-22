@@ -4,6 +4,9 @@ All notable changes to Agent Context Substrate are summarized here.
 
 ## Unreleased
 
+- Reserve compiled wiki topics, trace corrections to quoted sections, block stale or conflicting drafts, and recover interrupted publication. Use `wiki-review` for local review history and paired human scoring.
+- Add optional input reservations, context profiles, resumable wiki checks and section rewrites. [Configuration and measurement](docs/WIKI_COST_REVIEW.ko.md).
+
 - Add opt-in incremental Micro summaries, evidence-backed episode recovery and automatic ranges for project task links. Preview changes with `rebuild-recovery-briefs --episodes --dry-run`. See [episode recovery](docs/EPISODE_RECOVERY.ko.md).
 
 - Add optional project-scoped task search and evidence-backed one-hop relations. Compare tree, relation and passage rankings with `scripts/benchmark_memory.py`. Existing search defaults are unchanged.

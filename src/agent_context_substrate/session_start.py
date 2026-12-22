@@ -133,6 +133,9 @@ def build_session_start_output(
     if not parts:
         return {}, f"nothing to add for source {source!r}"
     text = "\n\n".join(parts)
+    if environ.get("ACS_CONTEXT_PROFILE") in {"standard", "deep"}:
+        from .context_budget import clip
+        text = clip(text[:min(settings.max_chars, DEFAULT_MAX_CHARS)], 600)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",

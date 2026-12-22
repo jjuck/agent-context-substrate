@@ -41,10 +41,11 @@ class Message:
     date: str
     role: str
     text: str
+    evidence_ref: str = ""
 
     @property
     def key(self) -> str:
-        return hashlib.sha256(_squash(self.text).encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(json.dumps([self.session, self.role, self.date, _squash(self.text)]).encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -57,6 +58,8 @@ class Note:
     role: str
     session: str
     state: str
+    refs: list[str] = field(default_factory=list)
+    message_key: str = ""
 
 
 @dataclass
@@ -64,12 +67,17 @@ class TopicEvidence:
     page: str
     notes: list[Note] = field(default_factory=list)
     read: list[str] = field(default_factory=list)
+    revision_events: list[str] = field(default_factory=list)
+    reader_key: str = ""
 
     @property
     def digest(self) -> str:
         """Changes when there is something new to write about."""
 
-        return hashlib.sha256("\n".join(f"{n.number}:{n.fact}" for n in self.notes).encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(json.dumps(
+            {"notes": [asdict(n) for n in self.notes], "revision_events": self.revision_events, "reader_key":self.reader_key},
+            sort_keys=True, ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -95,21 +103,24 @@ def load_evidence(compile_dir: Path, page: str) -> TopicEvidence:
         return TopicEvidence(page=page)
     payload = json.loads(path.read_text(encoding="utf-8"))
     return TopicEvidence(
-        page=page, notes=[Note(**item) for item in payload["notes"]], read=[str(item) for item in payload["read"]]
+        page=page, notes=[Note(**item) for item in payload["notes"]], read=[str(item) for item in payload["read"]],
+        revision_events=list(payload.get("revision_events", [])),
+        reader_key=str(payload.get("reader_key", "")),
     )
 
 
 def save_evidence(compile_dir: Path, evidence: TopicEvidence) -> None:
     write_json(
         evidence_path(compile_dir, evidence.page),
-        {"page": evidence.page, "read": evidence.read, "notes": [asdict(note) for note in evidence.notes]},
+        {"page": evidence.page, "read": evidence.read, "notes": [asdict(note) for note in evidence.notes],
+         "revision_events": evidence.revision_events, "reader_key":evidence.reader_key},
     )
 
 
 def write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     temporary.replace(path)
 
 
@@ -124,12 +135,29 @@ def plan_reading(
 
     jobs: list[ReadingJob] = []
     seen: dict[str, set[str]] = {topic.page: set(evidence[topic.page].read) for topic in topics}
-    for session, raw_path, fallback_date in finalized_sessions(project_root):
+    sessions = list(finalized_sessions(project_root))
+    available = {session for session, _path, _date in sessions}
+    for store in evidence.values():
+        removed_keys = {note.message_key for note in store.notes if note.session not in available and note.message_key}
+        store.read = [key for key in store.read if key not in removed_keys]
+        seen[store.page].difference_update(removed_keys)
+        store.notes = [note for note in store.notes
+                       if note.session.startswith("revision:") or note.session in available]
+    for session, raw_path, fallback_date in sessions:
         in_acs = _same_folder(read_session_cwd(str(raw_path)), project_root)
         wanted = [topic for topic in topics if topic.include_acs_sessions or not in_acs]
         if not wanted:
             continue
         messages = read_talk(raw_path, session=session, fallback_date=fallback_date)
+        keys = {message.key for message in messages}
+        text = "\n".join(_squash(message.text) for message in messages)
+        for store in evidence.values():
+            invalid = [note for note in store.notes if note.session == session and
+                       ((note.message_key and note.message_key not in keys) or _squash(note.quote) not in text)]
+            invalid_keys = {note.message_key for note in invalid if note.message_key}
+            store.notes = [note for note in store.notes if note not in invalid]
+            store.read = [key for key in store.read if key not in invalid_keys]
+            seen[store.page].difference_update(invalid_keys)
         picked: dict[int, set[str]] = {}
         for topic in wanted:
             hits = [index for index, message in enumerate(messages) if topic.mentions(message.text)]
@@ -165,9 +193,12 @@ def read_talk(raw_path: Path, *, session: str, fallback_date: str = "") -> list[
             date=str(item.get("timestamp") or "")[:10] or fallback_date,
             role=str(item["role"]),
             text=text,
+            evidence_ref=f"session:{session}#message={item['id']}" if type(item.get("id")) is int else "",
         )
-        if message.key not in seen:  # Codex records each prompt twice
-            seen.add(message.key)
+        # Duplicate Codex renderings can differ in timestamp or source position.
+        duplicate_key = message.role + ":" + _squash(message.text)
+        if duplicate_key not in seen:
+            seen.add(duplicate_key)
             talk.append(message)
     return talk
 
@@ -253,6 +284,8 @@ def _read_job(
             role=message.role,
             session=job.session,
             state=state if state in STATES else "unverified",
+            message_key=message.key,
+            refs=[message.evidence_ref] if message.evidence_ref else [],
         )
         found.append((topic.page, message.key, note))
     return found, dropped

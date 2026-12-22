@@ -135,3 +135,23 @@ def test_claude_command_survives_an_app_update(tmp_path, monkeypatch):
         (root / folder).mkdir(parents=True)
         (root / folder / "claude.exe").write_text("", encoding="utf-8")
     assert resolve_claude_command(root / "2.1.352" / "gone" / "claude.exe") == str(root / "2.1.353" / "bbb" / "claude.exe")
+
+
+def test_model_escalation_is_only_after_failed_validation(tmp_path, monkeypatch):
+    command = tmp_path / "claude.exe"
+    command.write_text("")
+    monkeypatch.setattr("agent_context_substrate.query_expansion._installed_claude_settings", dict)
+    seen = []
+
+    def invoke(command, **kwargs):
+        model = _option(command, "--model")
+        seen.append(model)
+        quote = "A grounded excerpt" if model == "sonnet" or "first passes" in kwargs["input"] else "invented quote"
+        output = {"notes": [{"fact": "supported", "quote": quote, "state": "durable"}]}
+        return subprocess.CompletedProcess(command, 0, json.dumps({"structured_output": output}), "")
+
+    monkeypatch.setattr(claude_exec.subprocess, "run", invoke)
+    model = build_structured_llm(mode="claude-cli", project_root=tmp_path, claude_command=command, escalate_read=True)
+    model("CONVERSATION\nA grounded excerpt", {}, "wiki evidence")
+    model("CONVERSATION\nA grounded excerpt first passes", {}, "wiki evidence")
+    assert seen == ["haiku", "sonnet", "haiku"]

@@ -88,6 +88,7 @@ def save_topic(wiki_root: Path | str, topic: WikiTopic) -> Path:
     topics = [item for item in load_topics(wiki_root) if page_key(item.page) != page_key(topic.page)]
     topics.append(WikiTopic.from_dict(topic.to_dict()))
     _validate_set(topics)
+    validate_topic_ownership(wiki_root, topic)
     path = Path(wiki_root) / TOPICS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
@@ -118,9 +119,45 @@ def _names(value: object) -> tuple[str, ...]:
 
 
 def _validate_set(topics: list[WikiTopic]) -> None:
+    scopes: dict[str, str] = {}
+    for topic in topics:
+        scope = " ".join(topic.scope.casefold().split())
+        if scope in scopes:
+            raise ValueError(f"duplicate topic scope: {scopes[scope]!r} and {topic.page!r}")
+        scopes[scope] = topic.page
     owners: dict[str, str] = {}
     for topic in topics:
         for key in {page_key(topic.page), *(page_key(item) for item in topic.replaces)}:
             if key in owners:
                 raise ValueError(f"{key!r} belongs to two topics: {owners[key]!r} and {topic.page!r}")
             owners[key] = topic.page
+
+
+def validate_topic_ownership(wiki_root: Path | str, topic: WikiTopic) -> None:
+    """Reject names/aliases shared by unrelated pages before claiming a write route."""
+    from .wiki_pages import collect_durable_wiki_pages, frontmatter_fields
+
+    owned = {page_key(topic.page), *(page_key(name) for name in topic.replaces)}
+    by_key: dict[str, list[Path]] = {}
+    for path in collect_durable_wiki_pages(wiki_root):
+        aliases_text = frontmatter_fields(path).get("aliases", "")
+        text = path.read_text(encoding="utf-8-sig",errors="replace")
+        if text.startswith("---\n"):
+            front = text.split("\n---",1)[0]
+            block = re.search(r"(?m)^aliases:[ \t]*\n((?:[ \t]*-[ \t]+[^\n]+(?:\n|$))+)",front)
+            if block:
+                aliases_text = json.dumps([line.strip().removeprefix("-").strip(" \"'") for line in block[1].splitlines()])
+        try:
+            aliases = json.loads(aliases_text) if aliases_text else []
+        except ValueError:
+            aliases = [name.strip(" \"'") for name in aliases_text.strip("[]").split(",") if name.strip()]
+        if not isinstance(aliases, list):
+            aliases = [str(aliases)]
+        names = {page_key(path.stem), *(page_key(str(alias)) for alias in aliases)}
+        for key in names & owned:
+            by_key.setdefault(key, []).append(path)
+        if names & owned and page_key(path.stem) not in owned:
+            raise ValueError(f"topic alias belongs to unrelated page {path.name!r}; list it under replaces")
+    for key, pages in by_key.items():
+        if len(pages) > 1:
+            raise ValueError(f"duplicate wiki page or alias {key!r}: {', '.join(path.name for path in pages)}")

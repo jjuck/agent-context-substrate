@@ -25,6 +25,13 @@ def register_measurements(
     trace.add_argument("--trace-id", help="Show a single trace by ID")
     usage = subparsers.add_parser("token-usage", help="Report observed model calls and missing measurements as JSON")
     usage.add_argument("--path", default=os.getenv(TELEMETRY_ENV), help=f"Telemetry JSONL (default: {TELEMETRY_ENV})")
+    usage.add_argument("--baseline", type=Path, help="Compare with another telemetry JSONL from the same reviewed tasks")
+    usage.add_argument("--rates",type=Path,help="Confirmed per-million input, cached and output rates by provider/model")
+    quality = subparsers.add_parser("token-quality", help="Record one reviewed task in the active telemetry log")
+    quality.add_argument("--task-id", required=True)
+    quality.add_argument("--quality-version", required=True)
+    quality.add_argument("--cohort", default="default")
+    quality.add_argument("--verdict", required=True, choices=("pass", "fail"))
 
     review = subparsers.add_parser("quality-review", help="Prepare or score private summary and wiki review sheets")
     actions = review.add_subparsers(dest="action", required=True)
@@ -62,7 +69,17 @@ def handle_measurement(args: argparse.Namespace) -> int:
         elif args.command == "token-usage":
             if not args.path or not Path(args.path).expanduser().is_file():
                 raise ValueError(f"specify an existing --path or set {TELEMETRY_ENV} to a telemetry file")
-            report = read_usage_report(args.path)
+            if args.baseline and not args.baseline.is_file():
+                raise ValueError("missing baseline telemetry file")
+            rates = json.loads(args.rates.read_text(encoding="utf-8-sig")) if args.rates else None
+            report = read_usage_report(args.path, baseline_path=args.baseline, rates=rates)
+        elif args.command == "token-quality":
+            from ..token_telemetry import record_quality_result
+            if not os.getenv(TELEMETRY_ENV):
+                raise ValueError(f"set {TELEMETRY_ENV} before recording a verdict")
+            record_quality_result(task_id=args.task_id, quality_version=args.quality_version,
+                                  passed=args.verdict=="pass", cohort=args.cohort)
+            report = {"verdict":args.verdict,"quality_version":args.quality_version}
         elif args.action == "prepare":
             report = prepare_review(
                 Path(args.project_root),

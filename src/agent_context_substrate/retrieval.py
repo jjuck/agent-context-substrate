@@ -117,7 +117,7 @@ def search_knowledge(
         hits = _drop_inactive_atom_hits(
             hits, project_root, include_history=graph_filter.include_history, as_of=graph_filter.as_of
         )
-        return rank_hits(hits)[: max(0, limit)]
+        return _current_pages(rank_hits(hits), project_root, wiki_root, include_history=graph_filter.include_history)[: max(0, limit)]
     if normalized_mode == "recovery":
         hits.extend(_search_recovery_briefs(terms, project_root))
         hits.extend(_search_recovery_packets(terms, project_root))
@@ -147,7 +147,22 @@ def search_knowledge(
             for ranking in query_search_index(project_root, terms)
         ]
         ranked = fuse_rankings([ranked, *index_hits])
-    return ranked[: max(0, limit)]
+    return _current_pages(ranked, project_root, wiki_root, include_history=include_history)[: max(0, limit)]
+
+
+def _current_pages(hits, project_root, wiki_root, *, include_history):
+    """Apply the same withdrawal policy after FTS fusion and graph traversal."""
+    if include_history or not hits or not (project_root / "data/atoms/lifecycle.jsonl").exists():
+        return hits
+    from .wiki_review import stale_wiki_pages
+
+    stale = stale_wiki_pages(HarnessPaths(project_root=project_root, wiki_root=wiki_root))
+    if not stale:
+        return hits
+    refs = {"wiki_page:" + p.relative_to(wiki_root.resolve()).as_posix() for p in stale}
+    return [h for h in hits
+            if not (h.source_type == "wiki" and (wiki_root / h.source_path).resolve() in stale)
+            and not any(ref in value for value in h.provenance for ref in refs)]
 
 
 def _without_atom_duplicates(graph_hits: list[RetrievalHit], atom_hits: list[RetrievalHit]) -> list[RetrievalHit]:
@@ -216,6 +231,10 @@ def expand_hit(
 
     if source_type == "wiki":
         path = _resolve_wiki_path(wiki_root, source_path)
+        if (project_root / "data/atoms/lifecycle.jsonl").exists():
+            from .wiki_review import stale_wiki_pages
+            if path.resolve() in stale_wiki_pages(HarnessPaths(project_root=project_root, wiki_root=wiki_root)):
+                raise ValueError("Wiki evidence was corrected or withdrawn; review the current sources")
         content = path.read_text(encoding="utf-8")
         hit = _hit_from_payload(payload, content=_make_snippet(content, _tokenize(content)[:1]))
         return RetrievalHitDetail(

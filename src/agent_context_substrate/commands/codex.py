@@ -320,7 +320,8 @@ def _heartbeat_age_seconds(value: object) -> str:
 
 
 def handle_search_knowledge_command(*, args: Any) -> int:
-    from ..query_expansion import expander_from_args, search_with_expansions
+    from ..query_expansion import exact_match, expander_from_args, search_with_expansions
+    from ..context_budget import fit_hits, PROFILES
 
     project = getattr(args, "memory_project", None)
     stage = getattr(args, "memory_stage", None)
@@ -332,12 +333,7 @@ def handle_search_knowledge_command(*, args: Any) -> int:
                     or args.expand != "off" or (chars is not None and chars < 1)
                     or (tokens is not None and tokens < 1)):
         raise SystemExit("scoped search requires knowledge mode, no expansion/history/raw and a positive budget")
-    expander = expander_from_args(args, project_root=Path(args.project_root).expanduser())
-    expansions = expander(args.query) if expander is not None else []
-    hits = search_with_expansions(
-        args.query,
-        expansions=expansions,
-        search=search_knowledge,
+    options = dict(
         project_root=Path(args.project_root).expanduser(),
         wiki_root=Path(args.wiki_root).expanduser(),
         limit=args.limit,
@@ -359,6 +355,21 @@ def handle_search_knowledge_command(*, args: Any) -> int:
             budget=getattr(args, "graph_budget", 200),
         ),
     )
+    expansions = []
+    if getattr(args, "expand", "off") != "off" and not getattr(args, "expansions_file", None):
+        hits = search_knowledge(args.query, **options)
+        if hits and not exact_match(args.query, hits):
+            expander = expander_from_args(args, project_root=options["project_root"])
+            expansions = expander(args.query) if expander else []
+            if expansions:
+                hits = search_with_expansions(args.query, expansions=expansions, search=search_knowledge, **options)
+    else:
+        expander = expander_from_args(args, project_root=options["project_root"])
+        expansions = expander(args.query) if expander else []
+        hits = search_with_expansions(args.query, expansions=expansions, search=search_knowledge, **options)
+    profile = getattr(args,"context_profile",None) or os.getenv("ACS_CONTEXT_PROFILE")
+    if profile in PROFILES:
+        hits = fit_hits(hits, profile)
     if args.json:
         print(json.dumps([hit.to_dict() for hit in hits], ensure_ascii=False, indent=2))
         return 0

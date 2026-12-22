@@ -499,11 +499,16 @@ class CodexCliSummarizerBackend:
             }
             is_long = not llm_request_fits(request, safety=self.llm_safety)
             if is_long:
+                from .episode_recovery import ledger_stamp
+                from .paths import HarnessPaths
                 request["evidence"] = long_conversation_evidence(
                     evidence,
                     safety=self.llm_safety,
                     llm=self._run_structured,
                     cache_dir=self.project_root / "data" / "cache" / "conversation_notes",
+                    cache_identity=input_hash([str(self.project_root.resolve()),self.name,self.routing_hints,
+                                               DEFAULT_CODEX_MODEL,DEFAULT_CLAUDE_MODEL,
+                                               ledger_stamp(HarnessPaths(project_root=self.project_root),evidence.session_id)]),
                 )
             payload = self._run_codex_exec(kind="micro", request=request, schema=_micro_summary_json_schema())
             if is_long:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from collections import defaultdict, deque
 from itertools import cycle
 from pathlib import Path
@@ -222,4 +223,97 @@ def score_review(directory: Path) -> dict[str, Any]:
             "reviewed": _ratio(len(answers), len(samples["answers"])),
             "wrong_confirmation": _ratio(sum(a["wrong_confirmation"] for a in answers), len(answers)),
         }
+    return result
+
+
+def prepare_wiki_comparison(
+    before_wiki: Path, after_wiki: Path, output: Path, *, seed: str, topics: int = 10,
+) -> dict:
+    """Freeze matching pages for a paired human review; blank scores stay unknown."""
+    before_wiki, after_wiki, output = before_wiki.resolve(), after_wiki.resolve(), output.resolve()
+    if output.is_relative_to(before_wiki) or output.is_relative_to(after_wiki):
+        raise ValueError("choose a private directory outside both wikis")
+    before = {p.relative_to(before_wiki).as_posix(): p for p in collect_durable_wiki_pages(before_wiki)}
+    after = {p.relative_to(after_wiki).as_posix(): p for p in collect_durable_wiki_pages(after_wiki)}
+    selected = _sample({"wiki": [{"artifact": name} for name in before.keys() & after.keys()]}, topics, seed)
+    manifest = {"schema_version": "wiki_comparison_v1", "seed": seed, "samples": [],
+                "conditions": {"matching": "same relative durable page path", "topics": topics},
+                "procedure": "Read both frozen pages, verify each evidence-dependent claim against the named sources, "
+                "fill both rows with source references, then run wiki-review --score DIRECTORY.",
+                "unverified": "Source truth and human ratings require a human reviewer; blank rows are unreviewed.",
+                "instructions": "Human review required. Inspect source evidence for each claim; enter evidence references and notes. "
+                "Scores: faithfulness/coverage/currency/readability/nonduplication 1-5. Other fields are counts."}
+    output.mkdir(parents=True, exist_ok=False)
+    for number, item in enumerate(selected, 1):
+        entry = {"id": f"wiki-{number:03}", "topic": item["artifact"]}
+        for stage, pages in (("before", before), ("after", after)):
+            source = pages[item["artifact"]]
+            snapshot = f"{entry['id']}-{stage}.md"
+            text = source.read_text(encoding="utf-8")
+            (output / snapshot).write_text(text, encoding="utf-8")
+            entry[stage] = {"snapshot": snapshot, "sha256": _digest(output / snapshot),
+                            "source_sha256": _digest(source),
+                            "evidence_refs": sorted({a or b for a, b in
+                                re.findall(r"\]\(([^)]+)\)|\[\[([^\]]+)\]\]", text)})}
+        manifest["samples"].append(entry)
+    (output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (output / "wiki-paired.csv").open("x", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["id", "stage", *WIKI_FIELDS, "evidence_refs", "notes"])
+        for entry in manifest["samples"]:
+            for stage in ("before", "after"):
+                writer.writerow([entry["id"], stage, *([""] * (len(WIKI_FIELDS) + 2))])
+    return {"topics": topics, "paired_rows": topics * 2, "seed": seed, "human_verified": False}
+
+
+def score_wiki_comparison(directory: Path) -> dict:
+    directory = directory.resolve()
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("schema_version") != "wiki_comparison_v1":
+        raise ValueError("not a paired wiki comparison")
+    expected = {(item["id"], stage) for item in manifest["samples"] for stage in ("before", "after")}
+    for item in manifest["samples"]:
+        for stage in ("before", "after"):
+            snapshot = (directory / item[stage]["snapshot"]).resolve()
+            if not snapshot.is_relative_to(directory) or _digest(snapshot) != item[stage]["sha256"]:
+                raise ValueError("review snapshot changed")
+    scores = {"before": {}, "after": {}}
+    with (directory / "wiki-paired.csv").open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            key = row["id"], row["stage"]
+            if key not in expected:
+                raise ValueError("unknown or duplicate paired review row")
+            expected.remove(key)
+            if not any(row[f] for f in WIKI_FIELDS):
+                continue
+            if not all(row[f] for f in WIKI_FIELDS) or not row["evidence_refs"].strip():
+                raise ValueError("complete scores and human evidence references required")
+            values = {f: int(row[f]) for f in WIKI_FIELDS}
+            if min(values.values()) < 0 or values["supported"] > values["claims"]:
+                raise ValueError("invalid claim counts")
+            if any(not 1 <= values[f] <= 5 for f in WIKI_FIELDS[2:7]):
+                raise ValueError("wiki ratings must be 1-5")
+            scores[key[1]][key[0]] = values
+    if expected:
+        raise ValueError("paired review rows missing")
+    paired = scores["before"].keys() & scores["after"].keys()
+    result = {"seed": manifest["seed"], "manifest_sha256": _digest(directory / "manifest.json"),
+              "topics": len(manifest["samples"]), "paired_reviewed": len(paired), "stages": {}}
+    for stage in ("before", "after"):
+        rows = [scores[stage][label] for label in paired]
+        result["stages"][stage] = {
+            "claim_support": _ratio(sum(r["supported"] for r in rows), sum(r["claims"] for r in rows)),
+            **{f: _ratio(sum(r[f] for r in rows), len(rows)) for f in WIKI_FIELDS[2:7]},
+            **{f: sum(r[f] for r in rows) for f in WIKI_FIELDS[7:]},
+        }
+    result["delta"] = {
+        f: (result["stages"]["after"][f]["value"] - result["stages"]["before"][f]["value"])
+        if result["stages"]["after"][f]["value"] is not None and result["stages"]["before"][f]["value"] is not None else None
+        for f in ("claim_support", *WIKI_FIELDS[2:7])
+    }
+    after = result["stages"]["after"]
+    complete = len(paired) == len(manifest["samples"]) and len(paired) >= 10
+    result["acceptance_passed"] = bool(complete and after["claim_support"]["value"] is not None
+        and after["claim_support"]["value"] >= .95 and all(after[f]["value"] >= 4 for f in WIKI_FIELDS[2:7])
+        and after["critical_errors"] == 0 and after["lost_edits"] == 0)
     return result

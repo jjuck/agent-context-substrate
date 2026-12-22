@@ -40,13 +40,15 @@ def long_conversation_evidence(
     safety: LLMInputSafetyOptions,
     llm: StructuredLLM,
     cache_dir: Path,
+    cache_identity: str = "",
 ) -> dict[str, object]:
     """Evidence for the micro summary that covers the whole conversation within the input limit."""
 
     limit = safety.max_input_chars
     messages = _messages(evidence, safety=safety, max_chars=limit // 4)
     *older, newest = _pieces(messages, max_chars=limit // 2) or [[]]
-    notes = _fold(older, max_chars=limit // 4, llm=llm, path=safe_child_path(cache_dir, evidence.session_id, ".json"))
+    notes = _fold(older, max_chars=limit // 4, llm=llm, path=safe_child_path(cache_dir, evidence.session_id, ".json"),
+                  cache_identity=cache_identity)
     return {
         "session_id": evidence.session_id,
         "micro_id": evidence.micro_id,
@@ -141,7 +143,7 @@ def cached_notes(evidence: MicroEvidenceBundle, path: Path, safety: LLMInputSafe
         return []
     limit = safety.max_input_chars
     pieces = _pieces(_messages(evidence, safety=safety, max_chars=limit // 4), max_chars=limit // 2)
-    key = f"v{NOTES_VERSION}:{limit // 4}"
+    key = _seed(limit // 4, str(saved.get("identity", "")))
     notes = []
     for piece in pieces[:-1]:
         key = _fold_key(key, piece)
@@ -151,11 +153,17 @@ def cached_notes(evidence: MicroEvidenceBundle, path: Path, safety: LLMInputSafe
     return _checked({"notes": notes}, known=set(evidence.message_ids))
 
 
-def _fold(pieces: Sequence[list[Item]], *, max_chars: int, llm: StructuredLLM, path: Path) -> list[Item]:
+def _seed(max_chars: int, identity: str) -> str:
+    template = [_notes_schema(), _folding_prompt([], [], max_chars=max_chars), identity, NOTES_VERSION]
+    return hashlib.sha256(json.dumps(template,sort_keys=True).encode()).hexdigest()
+
+
+def _fold(pieces: Sequence[list[Item]], *, max_chars: int, llm: StructuredLLM, path: Path,
+          cache_identity: str = "") -> list[Item]:
     saved = _load(path)
     done: dict[str, list[Item]] = {}
     notes: list[Item] = []
-    key = f"v{NOTES_VERSION}:{max_chars}"
+    key = _seed(max_chars, cache_identity)
     for piece in pieces:
         key = _fold_key(key, piece)
         if key not in saved:
@@ -164,17 +172,18 @@ def _fold(pieces: Sequence[list[Item]], *, max_chars: int, llm: StructuredLLM, p
             saved[key] = _fit(_checked(payload, known=known), max_chars=max_chars)
             if not saved[key]:
                 raise ValueError("conversation notes are empty")
-            write_json(path, {"notes": {**done, key: saved[key]}})
+            write_json(path, {"identity":cache_identity,"notes": {**done, key: saved[key]}})
         done[key] = notes = saved[key]
     return notes
 
 
 def _load(path: Path) -> dict[str, list[Item]]:
     try:
-        saved = json.loads(path.read_text(encoding="utf-8"))["notes"]
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        saved = payload["notes"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}
-    return saved if isinstance(saved, dict) else {}
+    return {**saved, "identity":payload.get("identity","")} if isinstance(saved, dict) else {}
 
 
 def _checked(payload: dict[str, object], *, known: set[int]) -> list[Item]:

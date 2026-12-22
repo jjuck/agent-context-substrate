@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 
 from .token_telemetry import telemetry_context
+from .token_budget import BudgetExceeded
 
 
 LLM_MODES = ("auto", "codex-cli", "claude-cli")
@@ -94,6 +95,7 @@ def build_structured_llm(
     timeout_seconds: int = 900,
     models: dict[tuple[str, str], StageModel] | None = None,
     usage: LLMUsage | None = None,
+    escalate_read: bool = False,
 ) -> StructuredCall | None:
     """``llm(prompt, schema, label)``, or None when the wanted CLI is not installed.
 
@@ -150,11 +152,38 @@ def build_structured_llm(
         for index, cli in enumerate(order):
             try:
                 with telemetry_context(fallback=index > 0, attempt=index + 1):
-                    return runtime(cli, stages[label]).run_structured(
+                    result = runtime(cli, stages[label]).run_structured(
                         prompt=prompt, schema=schema, schema_filename="wiki-compile-schema.json", error_label=label
                     )
+                if escalate_read and stages[label] == "read" and not _valid_extraction(result, prompt):
+                    if chosen["read",cli] != chosen["check",cli]:
+                        with telemetry_context(fallback=True, retry=True, attempt=index+2):
+                            result = runtime(cli, "check").run_structured(
+                                prompt=prompt, schema=schema, schema_filename="wiki-compile-schema.json", error_label=label
+                            )
+                    if not _valid_extraction(result, prompt):
+                        raise ValueError("unverified wiki extraction")
+                return result
+            except BudgetExceeded:
+                raise
             except Exception as exc:  # noqa: BLE001 - not logged in, usage limit, timeout: try the other CLI
                 errors.append(f"{cli}: {str(exc)[:300]}")
+                if escalate_read and stages[label] == "read":
+                    break
         raise RuntimeError("; ".join(errors))
 
     return call
+
+
+def _valid_extraction(result: dict, prompt: str) -> bool:
+    notes = result.get("notes")
+    text = " ".join(prompt.partition("CONVERSATION\n")[2].split())
+    if not isinstance(notes, list):
+        return False
+    for note in notes:
+        if not isinstance(note,dict) or not note.get("fact") or note.get("state") == "conflict":
+            return False
+        quote = " ".join(str(note.get("quote") or "").split())
+        if not quote or quote not in text:
+            return False
+    return True

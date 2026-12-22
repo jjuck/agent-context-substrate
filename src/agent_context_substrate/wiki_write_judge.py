@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from .token_telemetry import record_fallback, telemetry_context
+from .token_telemetry import record_fallback, telemetry_context, router_attempt
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 import difflib
@@ -14,12 +14,12 @@ from .codex_exec import DEFAULT_CODEX_MODEL, CodexExecRuntime
 from .llm_runtime import (
     AgentLLMRouter,
     LLMInputSafetyOptions,
-    call_router_with_json_repair,
     prepare_llm_request,
 )
 from .promotions import PromotionCandidate
 from .safe_paths import safe_artifact_stem, safe_child_path
 from .wiki_patches import WikiPatchProposal
+from .wiki_review_metrics import is_transient_judge_error, record_patch_judge_review
 
 
 WIKI_WRITE_JUDGE_SCHEMA_VERSION = "wiki_write_judge_v1"
@@ -227,6 +227,13 @@ class FallbackJudgeRouter:
                 with telemetry_context(fallback=index > 0, attempt=index + 1):
                     return router(request)
             except Exception as exc:  # noqa: BLE001 - next CLI gets its turn
+                # Provider unavailability permits a different CLI. It is not a
+                # transient error warranting another call to the same provider.
+                unavailable = isinstance(exc, RuntimeError) and any(token in str(exc).lower() for token in (
+                    "not logged in", "authentication", "unauthorized", "command was not found", "worker unavailable",
+                ))
+                if not is_transient_judge_error(exc) and not unavailable:
+                    raise
                 error = exc
         raise error or RuntimeError("no wiki write judge router available")
 
@@ -326,25 +333,43 @@ def evaluate_wiki_write_with_judge(
         min_score=min_score,
         max_input_chars=(llm_safety or LLMInputSafetyOptions()).max_input_chars,
     )
+    retry_count = 0
     try:
-        payload = call_router_with_json_repair(
-            router=router,
-            request=request,
-            safety=llm_safety or LLMInputSafetyOptions(),
-            error_label="Wiki write judge router",
-        )
+        max_retries = min(2, max(0, int((routing_hints or {}).get("judge_max_retries", 1))))
+    except (TypeError, ValueError):
+        max_retries = 1
+    try:
+        prepared = prepare_llm_request(request, safety=llm_safety or LLMInputSafetyOptions())
+        while True:
+            try:
+                with telemetry_context(attempt=retry_count + 1):
+                    with router_attempt(prepared, retry=retry_count > 0) as attempt:
+                        payload = router(prepared)
+                        attempt.response(payload)
+                payload = json.loads(payload) if isinstance(payload, str) else payload
+                if not isinstance(payload, dict):
+                    raise ValueError("Wiki write judge must return an object")
+                break
+            except Exception as exc:
+                if not is_transient_judge_error(exc) or retry_count >= max_retries:
+                    raise
+                retry_count += 1
         decision = _enforce_min_score(
             decision=WikiWriteDecision.from_dict(payload),
             min_score=min_score,
             mode=normalized_mode,
         )
-        return _validate_candidate_selection(decision=decision, candidates=candidates)
+        decision = _validate_candidate_selection(decision=decision, candidates=candidates)
+        return replace(decision, metadata={**decision.metadata, "retry_count": retry_count,
+                       "retry_outcome": "succeeded" if retry_count else "not_attempted"})
     except Exception as exc:
         record_fallback(stage="wiki_judge", source="llm", target="mechanical")
         return _review_required_decision(
             code="judge_unavailable",
             message=f"Wiki write judge router failed; keeping proposal for review: {type(exc).__name__}",
-            metadata={"judge_mode": "degraded", "schema_version": WIKI_WRITE_JUDGE_SCHEMA_VERSION},
+            metadata={"judge_mode": "degraded", "schema_version": WIKI_WRITE_JUDGE_SCHEMA_VERSION,
+                      "retry_count": retry_count,
+                      "retry_outcome": "exhausted" if is_transient_judge_error(exc) else "not_retryable"},
         )
 
 
@@ -354,6 +379,7 @@ def export_wiki_write_decision(*, packet_id: str, decision: WikiWriteDecision, p
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = safe_child_path(output_dir, safe_packet_id, ".json", label="wiki write decision id")
     output_path.write_text(json.dumps(decision.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    record_patch_judge_review(project_root, packet_id=safe_packet_id, decision=decision)
     return output_path
 
 

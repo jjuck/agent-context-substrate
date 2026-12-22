@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import hashlib
 import json
@@ -18,6 +18,8 @@ import os
 import threading
 import time
 from typing import Iterator
+
+from .token_budget import BudgetExceeded, estimate_input_tokens, reserve_input
 
 TELEMETRY_ENV = "ACS_TOKEN_TELEMETRY_PATH"
 _context: ContextVar[dict[str, object]] = ContextVar("acs_token_context", default={})
@@ -87,6 +89,8 @@ class TokenAttempt:
     def __init__(self, *, provider: str, model: str | None, prompt: object, label: str, schema: object = None):
         self.context = dict(_context.get())
         self.children = 0
+        self.prompt, self.schema = prompt, schema
+        self.reservation = None
         self.event: dict[str, object] = {
             "kind": "llm_attempt",
             "provider": _safe_label(provider),
@@ -101,10 +105,24 @@ class TokenAttempt:
             "cached_input_tokens": None,
             "output_tokens": None,
             "status": "ok",
+            "estimated_input_tokens": estimate_input_tokens(prompt, schema),
         }
+        task_id = self.context.get("task_id") or os.environ.get("ACS_TELEMETRY_TASK_ID")
+        if task_id:
+            self.event["task_hash"] = input_hash(task_id)
 
     def __enter__(self) -> TokenAttempt:
         self.start = time.perf_counter()
+        # A wrapper reservation is replaced by the actual provider request before dispatch.
+        for parent in self.context.get("parents", ()):
+            parent.children += 1
+            if parent.reservation is not None:
+                parent.reservation.cancel()
+        try:
+            self.reservation = reserve_input(stage=str(self.event["stage"]), prompt=self.prompt, schema=self.schema)
+        except BudgetExceeded:
+            emit({"kind": "budget_exhausted", "stage": self.event["stage"]})
+            raise
         return self
 
     def response(self, response: object) -> None:
@@ -129,9 +147,9 @@ class TokenAttempt:
             self.event["status"] = "error"
         self.event["latency_ms"] = round((time.perf_counter() - self.start) * 1000, 3)
         # A router around an instrumented CLI must not double-count the same call.
-        for parent in self.context.get("parents", ()):
-            parent.children += 1
         if not getattr(self, "children", 0):
+            if self.reservation is not None:
+                self.reservation.settle(self.event["input_tokens"])
             emit(self.event)
 
 
@@ -198,10 +216,15 @@ def _percentile(values: list[float], q: float) -> float | None:
     return ordered[max(0, math.ceil(len(ordered) * q) - 1)]
 
 
-def read_usage_report(path: Path | str) -> dict[str, object]:
+def read_usage_report(
+    path: Path | str, *, baseline_path: Path | str | None = None, rates: dict | None = None, now: datetime | None = None
+) -> dict[str, object]:
     groups: dict[tuple[str, str, str], list[dict[str, object]]] = {}
     injected: list[dict[str, object]] = []
     fallbacks: dict[str, int] = {}
+    attempts: list[dict[str, object]] = []
+    quality: list[dict[str, object]] = []
+    exhausted: dict[str, int] = {}
     invalid = 0
     try:
         stream = Path(path).expanduser().open(encoding="utf-8")
@@ -223,8 +246,14 @@ def read_usage_report(path: Path | str) -> dict[str, object]:
                 stage = str(event.get("stage") or "unknown")
                 fallbacks[stage] = fallbacks.get(stage, 0) + 1
             elif event.get("kind") == "llm_attempt":
+                attempts.append(event)
                 key = tuple(str(event.get(k) or "unknown") for k in ("stage", "provider", "model"))
                 groups.setdefault(key, []).append(event)
+            elif event.get("kind") == "quality_result":
+                quality.append(event)
+            elif event.get("kind") == "budget_exhausted":
+                stage = str(event.get("stage") or "unknown")
+                exhausted[stage] = exhausted.get(stage, 0) + 1
             else:
                 invalid += 1
     finally:
@@ -261,12 +290,16 @@ def read_usage_report(path: Path | str) -> dict[str, object]:
         row["latency_p50_ms"] = _percentile(latencies, 0.5)
         row["latency_p95_ms"] = _percentile(latencies, 0.95)
         rows.append(row)
-    return {
+    report = {
         "schema_version": 1,
         "calls": sum(r["calls"] for r in rows),
         "groups": rows,
         "invalid_records": invalid,
         "fallback_events": fallbacks,
+        "budget_exhausted_events": exhausted,
+        "totals": _usage_totals(attempts),
+        "quality": _quality_summary(quality),
+        "budget_recommendations": _budget_recommendations(attempts, now=now),
         "injected_context": {
             "events": len(injected),
             "estimated_tokens": sum(_count(e.get("estimated_tokens")) or 0 for e in injected),
@@ -275,3 +308,199 @@ def read_usage_report(path: Path | str) -> dict[str, object]:
             "included_in_llm_usage": False,
         },
     }
+    if rates is not None:
+        report["cost"] = _confirmed_cost(report, rates)
+    if baseline_path is not None:
+        report["comparison"] = compare_usage_reports(read_usage_report(baseline_path, now=now, rates=rates), report)
+    return report
+
+
+def _confirmed_cost(report, rates):
+    if not isinstance(rates, dict) or not rates.get("currency") or not isinstance(rates.get("models"), dict):
+        raise ValueError("provide currency and models for the rate schedule")
+    result = {"currency": rates["currency"], "total": None}
+    if not report["calls"] or report["invalid_records"]:
+        return result
+    total = 0
+    for group in report["groups"]:
+        price = rates["models"].get(f"{group['provider']}/{group['model']}")
+        if (
+            not price
+            or group["model"] == "unknown"
+            or group["unmetered_calls"]
+            or group["uncached_input_tokens_measured_calls"] != group["calls"]
+        ):
+            return result
+        for name, field in (
+            ("input", "uncached_input_tokens"),
+            ("cached", "cached_input_tokens"),
+            ("output", "output_tokens"),
+        ):
+            value = price.get(name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError("invalid or incomplete model rate")
+            total += group[field] * value
+    result["total"] = total / 1_000_000
+    return result
+
+
+def record_quality_result(*, task_id: str, passed: bool, quality_version: str, cohort: str = "default") -> None:
+    """Record an externally evaluated task result; runtime success is not a quality verdict.
+
+    Use telemetry_context(task_id=...) around every LLM call in that task so the
+    comparison can verify that all charged attempts belong to the evaluated batch.
+    """
+    emit(
+        {
+            "kind": "quality_result",
+            "task_hash": input_hash(task_id),
+            "passed": passed,
+            "quality_version": _safe_label(quality_version),
+            "cohort": _safe_label(cohort),
+        }
+    )
+
+
+def _usage_totals(events: list[dict[str, object]]) -> dict[str, object]:
+    totals: dict[str, object] = {"calls": len(events)}
+    for key in ("input_tokens", "cached_input_tokens", "output_tokens"):
+        values = [_count(e.get(key)) for e in events]
+        totals[key] = sum(v for v in values if v is not None) if any(v is not None for v in values) else None
+        totals[f"{key}_measured_calls"] = sum(v is not None for v in values)
+    uncached = [
+        e["input_tokens"] - e["cached_input_tokens"]
+        for e in events
+        if _count(e.get("input_tokens")) is not None
+        and _count(e.get("cached_input_tokens")) is not None
+        and e["input_tokens"] >= e["cached_input_tokens"]
+    ]
+    totals["uncached_input_tokens"] = sum(uncached) if uncached else None
+    totals["uncached_input_tokens_measured_calls"] = len(uncached)
+    missing = sum(
+        any(_count(e.get(k)) is None for k in ("input_tokens", "cached_input_tokens", "output_tokens")) for e in events
+    )
+    totals.update(
+        unmetered_calls=missing,
+        unmetered_rate=missing / len(events) if events else None,
+        retry_calls=sum(bool(e.get("retry")) for e in events),
+        fallback_calls=sum(bool(e.get("fallback")) for e in events),
+        failures=sum(e.get("status") == "error" for e in events),
+        latency_p95_ms=_percentile(
+            [
+                float(e["latency_ms"])
+                for e in events
+                if type(e.get("latency_ms")) in (int, float) and math.isfinite(e["latency_ms"]) and e["latency_ms"] >= 0
+            ],
+            0.95,
+        ),
+        task_hashes=sorted({str(e["task_hash"]) for e in events if e.get("task_hash")}),
+        unattributed_calls=sum(not e.get("task_hash") for e in events),
+    )
+    return totals
+
+
+def _quality_summary(events: list[dict[str, object]]) -> dict[str, object]:
+    # Last verdict wins on resume; a failed re-evaluation must not retain an old pass.
+    verdicts = {
+        (str(e.get("cohort")), str(e.get("quality_version")), str(e.get("task_hash"))): e.get("passed") is True
+        for e in events
+        if e.get("task_hash") and e.get("quality_version")
+    }
+    return {
+        "evaluated": len(verdicts),
+        "passed": sum(verdicts.values()),
+        "verdicts": [
+            {"cohort": k[0], "quality_version": k[1], "task_hash": k[2], "passed": v}
+            for k, v in sorted(verdicts.items())
+        ],
+    }
+
+
+def compare_usage_reports(baseline: dict[str, object], candidate: dict[str, object]) -> dict[str, object]:
+    before, after = baseline["totals"], candidate["totals"]
+    verdicts = baseline["quality"]["verdicts"]
+    same_quality = (
+        bool(verdicts) and verdicts == candidate["quality"]["verdicts"] and all(v["passed"] for v in verdicts)
+    )
+    task_hashes = sorted({v["task_hash"] for v in verdicts})
+    attributed = all(t["unattributed_calls"] == 0 and t["task_hashes"] == task_hashes for t in (before, after))
+    metered = all(t["calls"] > 0 and t["uncached_input_tokens_measured_calls"] == t["calls"] for t in (before, after))
+    eligible = (
+        same_quality
+        and attributed
+        and metered
+        and not any(report.get("invalid_records", 0) for report in (baseline, candidate))
+    )
+    costs = [report.get("cost", {}).get("total") for report in (baseline, candidate)]
+    priced = eligible and None not in costs and baseline["cost"]["currency"] == candidate["cost"]["currency"]
+    successes = len(task_hashes) if same_quality else 0
+    reduction = (
+        1 - after["uncached_input_tokens"] / before["uncached_input_tokens"]
+        if eligible and before["uncached_input_tokens"]
+        else None
+    )
+    return {
+        "quality_equivalent": same_quality,
+        "attempts_attributed": attributed,
+        "fully_metered_input": metered,
+        "successful_tasks": successes,
+        "uncached_input_reduction": reduction,
+        "baseline_uncached_input_per_success": before["uncached_input_tokens"] / successes if eligible else None,
+        "candidate_uncached_input_per_success": after["uncached_input_tokens"] / successes if eligible else None,
+        "meets_25_percent_input_reduction": reduction >= 0.25 if reduction is not None else None,
+        "total_cost_nonincrease": costs[1] <= costs[0] if priced else None,
+        "cost_status": "compared" if priced else "unverified-no-confirmed-rates",
+        "baseline_cost": baseline.get("cost"),
+        "candidate_cost": candidate.get("cost"),
+        "baseline": before,
+        "candidate": after,
+        "baseline_injected_context": baseline["injected_context"],
+        "candidate_injected_context": candidate["injected_context"],
+    }
+
+
+def _budget_recommendations(events: list[dict[str, object]], *, now: datetime | None = None) -> dict[str, object]:
+    today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    days = {(today - timedelta(days=i)).isoformat() for i in range(1, 8)}
+    measured = []
+    invalid_timestamps = 0
+    for event in events:
+        try:
+            stamp = datetime.fromisoformat(str(event.get("timestamp")))
+            if stamp.tzinfo is None:
+                raise ValueError("timezone required")
+            day = stamp.astimezone(timezone.utc).date().isoformat()
+        except ValueError:
+            invalid_timestamps += 1
+            continue
+        if day in days:
+            measured.append((day, event))
+    observed = {day for day, _ in measured}
+    missing = sum(_count(e.get("input_tokens")) is None for _, e in measured)
+    ready = observed == days and missing == 0
+    result: dict[str, object] = {
+        "status": "ready" if ready else "insufficient-measured-seven-day-window",
+        "window_start": min(days),
+        "window_end": max(days),
+        "observed_days": len(observed),
+        "calls": len(measured),
+        "missing_input_calls": missing,
+        "invalid_timestamps": invalid_timestamps,
+        "headroom": 1.2,
+        "auto_applied": False,
+        "estimator": "measured-p95-times-1.2",
+        "daily_input_tokens": None,
+        "stage_input_tokens": {},
+        "daily_stage_input_tokens": {},
+    }
+    if ready:
+        daily = [sum(e["input_tokens"] for d, e in measured if d == day) for day in sorted(days)]
+        result["daily_input_tokens"] = math.ceil(_percentile(daily, 0.95) * 1.2)
+        for stage in sorted({str(e.get("stage") or "unknown") for _, e in measured}):
+            stage_events = [(d, e) for d, e in measured if str(e.get("stage") or "unknown") == stage]
+            result["stage_input_tokens"][stage] = math.ceil(
+                _percentile([e["input_tokens"] for _, e in stage_events], 0.95) * 1.2
+            )
+            stage_days = [sum(e["input_tokens"] for d, e in stage_events if d == day) for day in sorted(days)]
+            result["daily_stage_input_tokens"][stage] = math.ceil(_percentile(stage_days, 0.95) * 1.2)
+    return result

@@ -153,6 +153,8 @@ def run_claude_stop_finalize_hook(
         return _ok()
 
     trigger_strategy = str(config.get("trigger_strategy") or "hook-enqueue").strip().lower()
+    if trigger_strategy == "hook-primary" and os.environ.get("ACS_TOKEN_BUDGET_CONFIG"):
+        trigger_strategy = "hook-enqueue"
     if trigger_strategy == "hook-enqueue":
         try:
             job = enqueue_claude_stop_job(config=config, payload=payload, decision=decision)

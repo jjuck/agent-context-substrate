@@ -89,6 +89,7 @@ from .commands.legacy_promotions import (
 )
 from .commands.lint_wiki import handle_lint_wiki_command
 from .commands.wiki_compile import handle_wiki_compile_command, register_wiki_compile_command
+from .commands.wiki_review import handle_wiki_review_command, register_wiki_review_command
 from .commands.wiki_tidy import handle_wiki_tidy_command, register_wiki_tidy_command
 from .commands.wiki_patches import (
     handle_apply_wiki_patch_command,
@@ -244,6 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_retrieval_eval_command(subparsers)
     register_prune_exports_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_wiki_compile_command(subparsers, add_project_root_argument=_add_project_root_argument)
+    register_wiki_review_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_wiki_tidy_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_build_retrieval_eval_command(subparsers, add_project_root_argument=_add_project_root_argument)
     register_health_commands(subparsers, add_project_root_argument=_add_project_root_argument)
@@ -880,6 +882,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     search_parser = subparsers.add_parser("search-knowledge", help="Search wiki, packets, recovery, graph, and optional raw messages")
     search_parser.add_argument("--query", required=True, help="Search query")
+    search_parser.add_argument("--context-profile", choices=("standard", "deep"), help="Estimate 1500 or 4000 tokens for local search results")
     search_parser.add_argument("--memory-project", help="Opt in to project-scoped task and evidence retrieval")
     search_parser.add_argument("--memory-stage", choices=["tree", "relations", "episodes"])
     search_parser.add_argument("--context-chars", type=int, help="Shared title and snippet budget for scoped search")
@@ -1010,6 +1013,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "wiki-compile":
         return handle_wiki_compile_command(args=args)
+    if args.command == "wiki-review":
+        return handle_wiki_review_command(args=args)
     if args.command == "wiki-tidy":
         return handle_wiki_tidy_command(args=args)
 
@@ -1022,7 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "health":
         return handle_health_command(args=args)
 
-    if args.command in {"quality-review", "token-usage", "hook-traces"}:
+    if args.command in {"quality-review", "token-usage", "token-quality", "hook-traces"}:
         return handle_measurement(args)
 
     if args.command == "rebuild-recovery-briefs":

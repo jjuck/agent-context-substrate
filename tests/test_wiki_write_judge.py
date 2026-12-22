@@ -4,6 +4,7 @@ import json
 import subprocess
 
 from pathlib import Path
+import pytest
 
 from agent_context_substrate.summarizer_backends import LLMInputSafetyOptions, _prepare_llm_request
 from agent_context_substrate.promotions import PromotionCandidate
@@ -31,6 +32,85 @@ def _candidate() -> PromotionCandidate:
         confidence=0.91,
         status="pending",
     )
+
+
+@pytest.mark.parametrize("failure,expected_calls,outcome", [
+    (TimeoutError("temporary"), 2, "succeeded"),
+    (ValueError("schema invalid"), 1, "not_retryable"),
+    (RuntimeError("authentication required"), 1, "not_retryable"),
+])
+def test_only_transient_judge_failures_retry(tmp_path, failure, expected_calls, outcome):
+    candidate = _candidate()
+    proposal = plan_wiki_patch_proposal(packet_id="packet-1", candidates=[candidate], wiki_root=tmp_path / "wiki",
+                                        write_mode="flexible")
+    calls = []
+
+    def router(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise failure
+        return {"ok": False, "score": 0, "decision": "review_required", "candidate_ids": [candidate.candidate_id],
+                "issues": [], "rationale": "Human review needed", "metadata": {}}
+
+    result = evaluate_wiki_write_with_judge(packet_id="packet-1", candidates=[candidate], proposal=proposal,
+                                           router=router, mode="hybrid")
+    assert len(calls) == expected_calls
+    assert result.metadata["retry_outcome"] == outcome
+    assert result.decision == "review_required"
+
+
+def test_judge_retry_bound_and_invalid_json_is_not_repaired(tmp_path):
+    candidate = _candidate()
+    proposal = plan_wiki_patch_proposal(packet_id="packet-1", candidates=[candidate], wiki_root=tmp_path / "wiki",
+                                        write_mode="flexible")
+    calls = []
+
+    def router(request):
+        calls.append(request)
+        raise TimeoutError("temporary")
+
+    result = evaluate_wiki_write_with_judge(packet_id="packet-1", candidates=[candidate], proposal=proposal,
+                                           router=router, mode="hybrid", routing_hints={"judge_max_retries": 100})
+    assert len(calls) == 3
+    assert result.metadata["retry_outcome"] == "exhausted"
+    calls.clear()
+
+    def malformed(request):
+        calls.append(request)
+        return "{invalid json"
+
+    result = evaluate_wiki_write_with_judge(packet_id="packet-1", candidates=[candidate], proposal=proposal,
+                                           router=malformed, mode="hybrid")
+    assert len(calls) == 1
+    assert result.metadata["retry_outcome"] == "not_retryable"
+
+
+def test_export_tracks_judge_review_resolution_and_tolerates_metrics_failure(tmp_path, monkeypatch):
+    from agent_context_substrate.wiki_review_metrics import review_report
+    review = WikiWriteDecision(False, 0, "review_required", [], [], "Review needed")
+    export_wiki_write_decision(packet_id="packet-1", decision=review, project_root=tmp_path)
+    assert review_report(tmp_path)["paths"]["patch"]["waiting"] == 1
+    passed = WikiWriteDecision(True, 1, "apply_flexible", [], [], "Reviewed")
+    export_wiki_write_decision(packet_id="packet-1", decision=passed, project_root=tmp_path)
+    assert review_report(tmp_path)["paths"]["patch"]["waiting"] == 0
+
+    def fail(*args, **kwargs):
+        raise OSError("read only metrics")
+
+    monkeypatch.setattr("agent_context_substrate.wiki_review_metrics.record_review_event", fail)
+    assert export_wiki_write_decision(packet_id="packet-2", decision=review, project_root=tmp_path).is_file()
+
+
+def test_validation_error_does_not_switch_provider():
+    from agent_context_substrate.wiki_write_judge import FallbackJudgeRouter
+    calls = []
+
+    def invalid(request):
+        raise ValueError("schema rejected")
+
+    with pytest.raises(ValueError, match="schema rejected"):
+        FallbackJudgeRouter([invalid, lambda request: calls.append(request)])({})
+    assert calls == []
 
 
 def test_wiki_write_judge_approves_flexible_apply_when_llm_verdict_is_strong(tmp_path) -> None:

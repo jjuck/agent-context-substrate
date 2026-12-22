@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 import json
+import hashlib
 import os
 
 from .paths import HarnessPaths
@@ -33,11 +34,11 @@ class WikiApplyTransaction:
         try:
             result = apply_pages()
             commit_artifacts(result)
+            self._write_manifest({**manifest, "status": "completed", "completed_at": _utc_now(), "error": ""})
         except Exception as exc:
             self._restore(manifest)
             self._write_manifest({**manifest, "status": "rolled_back", "error": f"{type(exc).__name__}: {exc}"})
             raise
-        self._write_manifest({**manifest, "status": "completed", "completed_at": _utc_now(), "error": ""})
         return result
 
     def recover_incomplete(self) -> bool:
@@ -62,6 +63,7 @@ class WikiApplyTransaction:
                     "relative_path": relative_path,
                     "existed": existed,
                     "backup_name": backup_name if existed else "",
+                    "backup_sha256": hashlib.sha256((self.snapshot_dir / backup_name).read_bytes()).hexdigest() if existed else "",
                 }
             )
         manifest: dict[str, Any] = {
@@ -112,22 +114,33 @@ class WikiApplyTransaction:
         entries = manifest.get("entries")
         if not isinstance(entries, list):
             raise ValueError("wiki apply transaction manifest entries must be a list")
+        restores: list[tuple[Path, bytes | None]] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ValueError("wiki apply transaction entry must be an object")
             target = self._entry_path(entry)
+            content = None
             if bool(entry.get("existed")):
                 backup_name = str(entry.get("backup_name") or "")
-                backup_path = self.snapshot_dir / backup_name
+                backup_path = (self.snapshot_dir / backup_name).resolve()
+                if not backup_path.is_relative_to(self.snapshot_dir.resolve()):
+                    raise ValueError("unsafe wiki apply transaction snapshot path")
                 if not backup_name or not backup_path.is_file():
                     raise FileNotFoundError(f"wiki apply transaction snapshot is missing: {backup_path}")
-                _atomic_write_bytes(target, backup_path.read_bytes())
-                continue
-            if target.exists():
+                content = backup_path.read_bytes()
+                if entry.get("backup_sha256") and hashlib.sha256(content).hexdigest() != entry["backup_sha256"]:
+                    raise ValueError("wiki apply transaction snapshot checksum differs")
+            restores.append((target, content))
+        for target, content in restores:
+            if content is not None:
+                _atomic_write_bytes(target, content)
+            elif target.exists():
                 target.unlink()
 
     def _entry_path(self, entry: dict[str, object]) -> Path:
         scope = str(entry.get("scope") or "")
+        if scope not in {"wiki", "project"}:
+            raise ValueError("unknown wiki apply transaction scope")
         relative_path = str(entry.get("relative_path") or "")
         root = self.wiki_root if scope == "wiki" else self.paths.project_root.resolve(strict=False)
         candidate = (root / relative_path).resolve(strict=False)

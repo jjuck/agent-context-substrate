@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Any
 import hashlib
 import json
+import re
 
 from .token_telemetry import telemetry_context
+from .token_budget import BudgetExceeded
 from .llm_runtime import LLMInputSafetyOptions, prepare_llm_request
 from .retrieval import search_knowledge
 from .retrieval_types import RetrievalHit
@@ -31,6 +33,20 @@ EXPANSION_WEIGHT = 0.8
 MAX_EXPANSIONS = 3
 EXPANSION_MODES = ("off", "auto", "codex-cli", "claude-cli")
 _CACHE_VERSION = "query-expansion-v1"
+
+
+def exact_match(query: str, hits: Sequence[RetrievalHit]) -> bool:
+    """Do not spend a rewrite on a resolved title or an exact code identifier."""
+    needle = " ".join(query.split())
+    if not needle:
+        return False
+    identifier = re.fullmatch(r"[\w.-]+", needle) and re.search(r"[_.0-9-]|[a-z][A-Z]", needle)
+    for hit in hits:
+        if needle.casefold() == " ".join(hit.title.split()).casefold():
+            return True
+        if identifier and re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", hit.title + " " + hit.snippet):
+            return True
+    return False
 
 
 def reciprocal_rank_fusion(
@@ -216,6 +232,8 @@ def build_cli_query_expander(
             try:
                 with telemetry_context(fallback=index > 0, attempt=index + 1):
                     return expander(query)
+            except BudgetExceeded:
+                raise
             except Exception as exc:  # try the next CLI
                 error = exc
         raise error or RuntimeError("no query expander available")
@@ -301,7 +319,18 @@ def expander_from_args(args: Any, *, project_root: Path | str) -> CachedQueryExp
     )
     if expander is None:
         return None
-    return CachedQueryExpander(expander, cache_path=default_expansion_cache_path(project_root), label=mode)
+    from .search_index import source_fingerprint
+    from .codex_exec import DEFAULT_CODEX_MODEL
+    from .claude_exec import DEFAULT_CLAUDE_MODEL
+    ledger = Path(project_root) / "data/atoms/lifecycle.jsonl"
+    namespace = [
+        mode, str(Path(project_root).resolve()), installed.get("claude_model") or DEFAULT_CLAUDE_MODEL,
+        DEFAULT_CODEX_MODEL, getattr(args,"llm_cli",None) or installed.get("llm_cli"),
+        _expansion_prompt(""), _expansion_schema(), hashlib.sha256(ledger.read_bytes()).hexdigest() if ledger.exists() else "",
+        source_fingerprint(Path(project_root), Path(getattr(args,"wiki_root",None) or Path(project_root)/"wiki")),
+    ]
+    return CachedQueryExpander(expander, cache_path=default_expansion_cache_path(project_root),
+                               label=hashlib.sha256(json.dumps(namespace,sort_keys=True).encode()).hexdigest())
 
 
 def _installed_claude_settings() -> dict[str, str]:

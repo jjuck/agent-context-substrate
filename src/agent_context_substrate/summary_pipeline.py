@@ -87,14 +87,17 @@ def build_v2_summary_artifacts(
     evidence = build_micro_evidence_bundle(session_bundle=session_bundle, micro_id=artifact_ids.micro_id)
     _validate_evidence_artifact_ids(session_id=evidence.session_id, micro_id=evidence.micro_id)
     cache_input = _summary_cache_input(options=options, evidence_dict=evidence.to_dict())
+    from .episode_recovery import VERSION, ledger_stamp
+    from .codex_exec import DEFAULT_CODEX_MODEL
+    from .claude_exec import DEFAULT_CLAUDE_MODEL
+
+    cache_input.update(project_hash=hashlib.sha256(str(paths.project_root.resolve()).encode()).hexdigest(),
+                       source=session_bundle.source, ledger=ledger_stamp(paths, session_bundle.session_id),
+                       default_models=[DEFAULT_CODEX_MODEL, DEFAULT_CLAUDE_MODEL])
     segmented = os.environ.get("ACS_EPISODE_MICROS") == "1"
     if segmented:
-        from .episode_recovery import VERSION, ledger_stamp
-
         cache_input.update(
             episode_version=VERSION,
-            source=session_bundle.source,
-            ledger=ledger_stamp(paths, session_bundle.session_id),
             messages=[m.to_dict() for m in session_bundle.messages],
         )
     cache_key = _summary_cache_key(cache_input)
@@ -174,7 +177,9 @@ def build_v2_summary_artifacts(
         micro_summary=micro_summary,
         unit_summary=unit_summary,
     )
-    if options.summary_cache or segmented:
+    if (options.summary_cache or segmented) and not any(
+        obj.metadata and obj.metadata.fallback_reason == "BudgetExceeded" for obj in (micro_summary, unit_summary)
+    ):
         _write_summary_cache(
             cache_path=cache_path,
             cache_key=cache_key,
@@ -217,7 +222,7 @@ def _episode_micro(bundle, paths, backend, evidence, cache_input):
     settings = {
         k: v
         for k, v in cache_input.items()
-        if k not in {"evidence", "messages", "unit_title", "related_pages", "goal", "ledger"}
+        if k not in {"evidence", "messages", "unit_title", "related_pages", "goal"}
     }
     for item in projection["episodes"]:
         if item["superseded"] or item["withdrawn"]:
@@ -235,7 +240,7 @@ def _episode_micro(bundle, paths, backend, evidence, cache_input):
         if part.micro_id != item["id"] or not set(part.message_ids).issubset(ids):
             raise SummaryPipelineInvariantError("episode cache points outside its source range")
         _validate_micro_summary(session_bundle=subset, micro_summary=part, expected_session_id=bundle.session_id)
-        if not path.exists():
+        if not path.exists() and not (part.metadata and part.metadata.fallback_reason == "BudgetExceeded"):
             _atomic_write(path, json.dumps(part.to_dict(), ensure_ascii=False))
         parts.append(part)
     if not parts:

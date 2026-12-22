@@ -341,3 +341,108 @@ def test_draft_survives_saving(paths):
     _run(paths, "--build", llm=FakeLLM())
     draft = load_draft(compile_dir_for(paths.project_root), TOPIC.page)
     assert draft is not None and draft.sources == ["packet:s1"] and draft.counts["removed"] == 0
+
+def test_incremental_stop_resume_at_check_without_duplicate_publish(paths, monkeypatch, capsys):
+    from agent_context_substrate.token_telemetry import TokenAttempt
+    from agent_context_substrate.wiki_review_metrics import review_report
+
+    config = paths.wiki_root.parent / "limits.json"
+    config.write_text(json.dumps({"stage_input_tokens": {"wiki_check": 0}}), encoding="utf-8")
+    monkeypatch.setenv("ACS_TOKEN_BUDGET_CONFIG", str(config))
+    save_topic(paths.wiki_root, TOPIC)
+    model = FakeLLM()
+
+    def metered(prompt, schema, label):
+        with TokenAttempt(provider="fake", model="test", prompt=prompt, label=label, schema=schema):
+            return model(prompt, schema, label)
+
+    assert _run(paths, "--build", "--incremental", llm=metered) == 1
+    assert model.calls == ["wiki evidence", "wiki page"]
+    assert _run(paths, "--publish", "--yes") == 1
+    assert (paths.wiki_root / "Old Mic.md").exists()
+    assert len(list((paths.data_dir / "wiki_compile/incremental").glob("*/pending.json"))) == 1
+    config.write_text(json.dumps({"daily_input_tokens": 1000000}), encoding="utf-8")
+    assert _run(paths, "--build", "--incremental", llm=metered) == 0
+    assert model.calls == ["wiki evidence", "wiki page", "wiki check"]
+    assert "writing_mode=resume" in capsys.readouterr().out
+    assert _run(paths, "--publish") == 0
+    assert "@@" in capsys.readouterr().out
+    assert _run(paths, "--publish", "--yes") == 0
+    log = (paths.wiki_root / "log.md").read_bytes()
+    assert _run(paths, "--publish", "--yes") == 0
+    assert log == (paths.wiki_root / "log.md").read_bytes()
+    assert review_report(paths.project_root)["paths"]["compile"]["waiting"] == 0
+
+
+def test_stale_draft_is_not_published_when_source_changes(paths):
+    save_topic(paths.wiki_root, TOPIC)
+    assert _run(paths, "--build", llm=FakeLLM()) == 0
+    _session(paths.project_root, "s1", [("user", "마이크 마이크 새 원문")])
+    assert _run(paths, "--publish", "--yes") == 1
+    assert (paths.wiki_root / "Old Mic.md").exists()
+
+
+def test_compile_check_retries_only_transient_error(paths):
+    from agent_context_substrate.wiki_review_metrics import review_report
+
+    save_topic(paths.wiki_root, TOPIC)
+    model = FakeLLM()
+    failures = []
+
+    def transient(prompt, schema, label):
+        if label == "wiki check" and not failures:
+            failures.append(label)
+            raise TimeoutError()
+        return model(prompt, schema, label)
+
+    assert _run(paths, "--build", llm=transient) == 0
+    assert len(failures) == 1
+    assert review_report(paths.project_root)["paths"]["compile"]["retry_count"] == 1
+
+
+def test_incremental_changed_section_revalidates_and_preserves_siblings(paths):
+    from agent_context_substrate.wiki_incremental import IncrementalWriter
+    from copy import deepcopy
+
+    ev = TopicEvidence(
+        "Example",
+        [Note(i, f"Fact {i}", f"Fact {i}", f"Fact {i}", "2026-01-01", "user", f"s{i}", "durable") for i in range(1, 4)],
+    )
+
+    def section(i, value):
+        return {
+            "heading": f"Part {i}",
+            "blocks": [{"kind": "paragraph", "rows": [], "header": [], "sentences": [{"text": value, "notes": [i]}]}],
+        }
+
+    calls = []
+
+    def call(prompt, schema, label):
+        calls.append(prompt)
+        if label == "wiki check":
+            return {"results": [{"id": int(i), "verdict": "supported"} for i in re.findall(r"### (\d+)", prompt)]}
+        if prompt.startswith("Rewrite only"):
+            assert "Changed value" in prompt and "Fact 3" not in prompt
+            return {"sections": [section(2, "Changed value")]}
+        return {
+            "definition": {"text": "Fact 1", "notes": [1]},
+            "summary": [],
+            "terms": [],
+            "sections": [section(2, ev.notes[1].fact), section(3, "Fact 3")],
+        }
+
+    def build(previous=None, identity="modelA"):
+        writer = IncrementalWriter(call, paths.data_dir, TOPIC, ev, identity=identity, language="en", other_pages=[])
+        draft = build_draft(TOPIC, ev, other_pages=[], llm=writer, language="en", previous=previous)
+        writer.finish(draft)
+        return draft, writer.mode
+
+    first, _ = build()
+    ev = deepcopy(ev)
+    ev.notes[1].fact = ev.notes[1].context = ev.notes[1].quote = "Changed value"
+    second, mode = build(first)
+    assert mode == "sections" and "Changed value" in second.body and "Fact 3" in second.body
+    assert "Changed value" in calls[-1]
+    assert build(second, "modelB")[1] == "full"
+    ev.revision_events.append("withdrawal")
+    assert build(second, "modelB")[1] == "full"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import inspect
 import re
 from collections.abc import Callable
 from typing import Any
@@ -144,13 +145,21 @@ def _find_router_method(host: object) -> RouterMethod | None:
 
 
 def _invoke_router_method(method: RouterMethod, host_request: dict[str, object]) -> object:
+    # Resolve the calling convention before dispatch. A TypeError raised inside a
+    # provider must not silently send a second physical request without admission.
     try:
+        signature = inspect.signature(method)
+    except (TypeError, ValueError):
         return method(host_request)
-    except TypeError as first_error:
+    try:
+        signature.bind(host_request)
+    except TypeError:
         try:
-            return method(**host_request)
-        except TypeError:
-            raise first_error
+            signature.bind(**host_request)
+        except TypeError as exc:
+            raise AgentLLMRouterUnavailable("host router has an incompatible signature") from exc
+        return method(**host_request)
+    return method(host_request)
 
 
 def _extract_json_object(response: object) -> dict[str, object]:

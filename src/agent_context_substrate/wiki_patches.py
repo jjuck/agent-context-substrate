@@ -13,6 +13,7 @@ from .safe_paths import safe_wiki_target_path
 from .wiki_config import load_wiki_config
 from .wiki_placement import WikiPlacement, safe_resolved_wiki_placement
 from .wiki_publish import compiled_page_covering
+from .wiki_topics import load_topics, topic_page_for
 from .wiki_page_body import WikiPageBody, mentioned_pages, merge_revision, rewrite_page_body
 from .wiki_pages import collect_durable_wiki_pages
 
@@ -179,6 +180,8 @@ def plan_wiki_patch_proposal(
             target_path = _safe_target_path(wiki_root=wiki_root, target=target)
         if target_path is None:
             continue
+        if _compile_route_owner(wiki_root, target_path.stem):
+            continue
         existing_text = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
         claim_block = _claim_block_for_candidate(candidate)
         before = _existing_claim_block(existing_text)
@@ -230,7 +233,7 @@ def _plan_flexible_wiki_patch_operations(
         if resolved is None:
             continue
         placement, target_path = resolved
-        if compiled_page_covering(wiki_root, target_path.stem):
+        if _compile_route_owner(wiki_root, target_path.stem):
             continue  # wiki-compile reads the conversations itself
         group_key = str(target_path.resolve()).lower()
         if group_key not in grouped:
@@ -351,7 +354,7 @@ def apply_wiki_patch_proposal(
             skipped_patch_ids.append(operation.patch_id)
             skipped_reasons[operation.patch_id] = f"unsupported operation: {operation.operation}"
             continue
-        compiled = compiled_page_covering(wiki_root, target_path.stem)
+        compiled = _compile_route_owner(wiki_root, target_path.stem)
         if compiled is not None:
             skipped_patch_ids.append(operation.patch_id)
             skipped_reasons[operation.patch_id] = f"covered by the compiled page {compiled}"
@@ -720,3 +723,10 @@ def _replace_or_append_claim_block(*, markdown: str, claim_block: str) -> str:
     if not base:
         return claim_block + "\n"
     return base + "\n\n" + claim_block + "\n"
+
+
+def _compile_route_owner(wiki_root: Path, name: str) -> str | None:
+    try:
+        return topic_page_for(name, load_topics(wiki_root)) or compiled_page_covering(wiki_root, name)
+    except (OSError, ValueError):
+        return "(invalid topics configuration; repair before writing)"
