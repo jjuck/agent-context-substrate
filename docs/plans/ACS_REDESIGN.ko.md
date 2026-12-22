@@ -1,5 +1,7 @@
 # ACS 개편 제안서 | 다음 세션에서 작업을 정확하게 이어가기
 
+> [현재 구현 현황과 남은 작업](../REDESIGN_STATUS.ko.md)에서 단계별 커밋, 검증 결과와 미완료 항목을 확인할 수 있다.
+
 2026-12-21 · main `9b894cf` 기준 · 설계 제안 · 현재 동작은 [PIPELINE](../PIPELINE.md)과 [OPERATIONS](../OPERATIONS.md) 참조
 
 ## 1. 결정 요약

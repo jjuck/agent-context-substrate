@@ -14,6 +14,8 @@ Agent Context Substrate documentation is organized by audience. When documents d
 
 ## Maintainer References
 
+Start with the [redesign status and remaining work (Korean)](./REDESIGN_STATUS.ko.md) for implementation evidence, open acceptance checks, and the next two milestones.
+
 See [Wiki review and usage budgets (Korean)](./WIKI_COST_REVIEW.ko.md) for selective rewriting, recovery, review sheets and cost comparisons.
 
 See [Episode recovery (Korean)](./EPISODE_RECOVERY.ko.md) for incremental summaries, private previews, selective replacement and verification limits.
