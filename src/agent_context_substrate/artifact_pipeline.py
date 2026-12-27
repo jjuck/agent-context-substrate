@@ -421,6 +421,8 @@ def append_applied_wiki_patch_log(
                         "candidate_ids": _candidate_ids_for_operation(operation),
                         "target": operation.target,
                         "operation": operation.operation,
+                        "evidence": list(operation.evidence),
+                        **({"evidence_atom_keys": operation.evidence_atom_keys} if operation.evidence_atom_keys else {}),
                     },
                     ensure_ascii=False,
                 )

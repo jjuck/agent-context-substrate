@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from pathlib import Path
@@ -32,7 +33,7 @@ def _write_state(
     archived: int = 0,
 ) -> Path:
     state_path = codex_home / "state_5.sqlite"
-    with sqlite3.connect(state_path) as connection:
+    with closing(sqlite3.connect(state_path)) as connection, connection:
         connection.execute(
             """
             CREATE TABLE threads (
@@ -62,6 +63,30 @@ def _write_state(
             ),
         )
     return state_path
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_single_session_lookup_never_opens_unrelated_prompt_prefixes(tmp_path, monkeypatch, indexed):
+    import agent_context_substrate.codex_source as source
+
+    target = tmp_path / "sessions/rollout-requested.jsonl"
+    other = tmp_path / "sessions/rollout-different.jsonl"
+    for path in (target, other):
+        _write_rollout(path, [{"type": "user_message", "message": "Check deployment"}])
+    if indexed:
+        _write_state(tmp_path, thread_id="requested", rollout_path=target)
+    else:
+        _write_state(tmp_path, thread_id="different", rollout_path=other)
+    open_rollout = source._open_rollout_text
+
+    def only_selected(path):
+        assert path == target
+        return open_rollout(path)
+
+    monkeypatch.setattr(source, "_open_rollout_text", only_selected)
+    bundle = build_codex_session_bundle(thread_id="requested", codex_home=tmp_path)
+    assert bundle.messages[0].content == "Check deployment"
+    assert not discover_codex_threads(thread_id="absent", codex_home=tmp_path)
 
 
 def test_discover_codex_threads_reads_state_db_rollout_paths(tmp_path: Path) -> None:
@@ -119,6 +144,35 @@ def test_build_codex_session_bundle_resolves_timestamp_rollout_suffix_without_st
     assert bundle.metadata["rollout_path"] == str(rollout_path)
     assert [message.role for message in bundle.messages] == ["user", "assistant"]
     assert "latest Codex thread" in bundle.messages[0].content
+
+
+def test_build_codex_session_bundle_preserves_assistant_message_phase(tmp_path: Path) -> None:
+    rollout_path = tmp_path / "rollout-thread-1.jsonl"
+    _write_rollout(
+        rollout_path,
+        [
+            {"type": "message", "role": "user", "content": [{"text": "Check the project."}]},
+            {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [{"text": "I will check the project."}],
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"text": "The check passed."}],
+            },
+            {"type": "message", "role": "assistant", "content": [{"text": "Earlier untagged answer."}]},
+        ],
+    )
+
+    bundle = build_codex_session_bundle(thread_id="thread-1", rollout_path=rollout_path)
+
+    assert [message.metadata.get("phase") for message in bundle.messages] == [
+        None, "commentary", "final_answer", None,
+    ]
 
 
 def test_discover_codex_threads_does_not_reintroduce_archived_state_threads_from_rollout_glob(
@@ -331,6 +385,35 @@ def test_codex_preserves_envelope_text_with_image_attachment(tmp_path: Path) -> 
     assert bundle.messages[0].content == _INSTRUCTIONS
 
 
+@pytest.mark.parametrize(("line_break", "trailing"), [("\n", ""), ("\n", "\n"), ("\r\n", " \r\n")])
+def test_codex_marks_question_reply_only_with_matching_user_event(
+    tmp_path: Path, line_break: str, trailing: str,
+) -> None:
+    path = tmp_path / "rollout.jsonl"
+    reply = line_break.join([
+        "<send_user_message_question_reply>",
+        '[{"question":"Continue?","answer":"Yes"}]',
+        "</send_user_message_question_reply>",
+    ]) + trailing
+    unpaired_reply = reply + "\t"
+    quoted_reply = f"For example:\n{reply}"
+    _write_rollout(path, [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": reply}]},
+        {"type": "user_message", "message": reply},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": unpaired_reply}],
+         "authenticated_user_reply": True},
+        {"type": "user_message", "message": unpaired_reply, "encrypted": True},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": quoted_reply}]},
+        {"type": "user_message", "message": quoted_reply},
+    ])
+
+    bundle = build_codex_session_bundle(thread_id="test", rollout_path=path)
+    messages = bundle.to_raw_bundle()["messages"]
+
+    assert [message["content"] for message in messages] == [reply, reply, unpaired_reply, quoted_reply, quoted_reply]
+    assert [message["id"] for message in messages if message.get("authenticated_user_reply") is True] == [1]
+
+
 _ZSTD_THREAD_ID = "019f9221-420e-7653-b43a-0252f5c85277"
 _ZSTD_EVENTS = [
     {"type": "user_message", "message": "Summarize the 압축 rollout"},
@@ -448,3 +531,44 @@ def test_real_zstd_rollout_round_trip(tmp_path: Path) -> None:
     bundle = build_codex_session_bundle(thread_id=_ZSTD_THREAD_ID, codex_home=codex_home)
 
     assert "압축 rollout" in bundle.messages[0].content
+
+@pytest.mark.parametrize("archived", [0, 1])
+def test_rotated_compressed_state_owns_identity_and_workspace(tmp_path, archived):
+    zstd = pytest.importorskip("zstandard")
+    other = "00000000-0000-4000-8000-000000000042"
+    plain = tmp_path / "sessions" / f"rollout-2026-01-01T00-00-00-{_ZSTD_THREAD_ID}-{other}.jsonl"
+    plain.parent.mkdir()
+    header = {"type": "session_meta", "payload": {"id": _ZSTD_THREAD_ID}}
+    compressed = plain.with_name(plain.name + ".zst")
+    compressed.write_bytes(zstd.ZstdCompressor().compress(
+        (json.dumps(header) + "\n").encode() + _rollout_bytes(_ZSTD_EVENTS)))
+    _write_state(tmp_path, thread_id=_ZSTD_THREAD_ID, rollout_path=plain, archived=archived)
+    rows = discover_codex_threads(codex_home=tmp_path, include_archived=True)
+    assert len(rows) == 1 and rows[0].thread_id == _ZSTD_THREAD_ID
+    assert rows[0].cwd == str(tmp_path / "project") and rows[0].rollout_path == compressed
+    assert rows[0].created_at and rows[0].updated_at
+    assert len(discover_codex_threads(codex_home=tmp_path)) == 1 - archived
+    with pytest.raises(KeyError):
+        build_codex_session_bundle(thread_id=other, codex_home=tmp_path)
+    (tmp_path / "state_5.sqlite").unlink()
+    assert [r.thread_id for r in discover_codex_threads(codex_home=tmp_path)] == [_ZSTD_THREAD_ID]
+
+
+def test_custom_process_outputs_use_only_redacted_text_and_keep_original_line_ids(tmp_path):
+    path = tmp_path / "rollout-example.jsonl"
+    def command(code, text):
+        return {"type": "input_text", "text": json.dumps({"exit_code": code, "output": text})}
+    def result(*blocks):
+        return {"type": "custom_tool_call_output", "call_id": "c", "output": list(blocks)}
+    _write_rollout(path, [
+        result({"type": "input_image", "image_url": "private"}, command(0, "token=hidden\n3 passed in 2s")),
+        result({"type": "input_text", "text": "123 passed in 1s"}),
+        result(command(1, "no matches")),
+        result({**command(0, "hidden"), "encrypted": True}),
+        {"type": "agent_message", "message": "end"},
+    ])
+    bundle = build_codex_session_bundle(thread_id="example", rollout_path=path)
+    assert [m.id for m in bundle.messages] == [1, 3, 5]
+    assert bundle.messages[0].content == "token=[REDACTED]\n3 passed in 2s"
+    assert bundle.messages[0].metadata["tool_name"] == "custom_process"
+    assert bundle.messages[1].metadata["tool_name"] == "unsuccessful_process"

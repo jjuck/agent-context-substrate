@@ -1,0 +1,189 @@
+{
+  "split": "development",
+  "cases": [
+    {
+      "id": "d01-tide-gauge", "language": "ko", "features": ["explicit choice", "completed by user"],
+      "messages": [
+        ["user", "조수 관측기 CSV는 관측소 기준 시간으로 읽겠습니다. 기준 시간은 UTC로 정합니다."],
+        ["assistant", "표본 두 줄에 00:00 경계가 있어서 날짜 열을 같이 대조해 볼게요.", "commentary"],
+        ["user", "제가 주고받은 CSV를 직접 열었습니다. UTC 기준으로 두 관측일이 갈리는 것도 확인했으니 이 작업은 완료로 처리해 주세요."]
+      ],
+      "state": "completed", "state_ids": [[3]],
+      "decisions": [["기준 시간은 UTC", [1]]]
+    },
+    {
+      "id": "d02-seed-catalog", "language": "en", "features": ["assistant decision", "pending import", "scope of test"],
+      "messages": [
+        ["user", "Can you get the seed catalog imported? It has repeated labels across two suppliers."],
+        ["assistant", "We chose the accession number as the key because each supplier can reuse the label."],
+        ["tool", "4 passed in 0.13s", 0],
+        ["assistant", "The tests covered catalog parsing. The import itself hasn't run. I'll run the autumn catalog import against the sandbox next."]
+      ],
+      "state": "active", "state_ids": [[4]],
+      "decisions": [["accession number as the key", [2]]],
+      "actions": [["run the autumn catalog import against the sandbox", [4]]]
+    },
+    {
+      "id": "d03-loan-label", "language": "ko", "features": ["confirmation withheld", "approval"],
+      "messages": [
+        ["user", "도서관 대출표에 학생 이름을 넣는 문제를 정리해 주세요. 출력은 제 승인이 있을 때만 합니다."],
+        ["assistant", "이름 대신 대출번호만 넣는 안을 준비했습니다."],
+        ["user", "대출번호만 넣기로 결정했습니다. 인쇄 승인은 아직 안 했습니다. 승인 전에는 멈춰 주세요."],
+        ["assistant", "다음 단계: 담당 사서의 인쇄 승인 확인"]
+      ],
+      "state": "blocked", "state_ids": [[3]],
+      "decisions": [["대출번호만 넣기로", [3]]],
+      "actions": [["담당 사서의 인쇄 승인 확인", [4]]]
+    },
+    {
+      "id": "d04-placard-size", "language": "en", "features": ["correction", "pending action replacement"],
+      "messages": [
+        ["user", "Use A4 sheets for the courtyard placards."],
+        ["assistant", "Next: order a carton of A4 sheets."],
+        ["user", "Correction: use A5 card stock. Skip the earlier paper order."],
+        ["assistant", "Remaining work\n- Measure the A5 placard holder"]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["use A5 card stock", [3]]],
+      "actions": [["measure the A5 placard holder", [4]]],
+      "stale_decisions": ["use A4 sheets"],
+      "stale_actions": ["order a carton of A4 sheets"]
+    },
+    {
+      "id": "d05-mosaic-tags", "language": "ko", "features": ["multiple decisions", "in-place correction", "unaffected decision"],
+      "messages": [
+        ["user", "모자이크 보관표를 만듭시다. 상태 코드는 T1으로 정합니다. 촬영 칸은 뒷면 사진으로 정합니다."],
+        ["assistant", "시트에 상태 코드와 사진 칸을 배치했습니다."],
+        ["user", "정정할게요. 상태 코드만 T2로 바꿉니다. 사진 칸은 앞서 정한 그대로 둡니다."],
+        ["assistant", "남은 작업\n1. 견본 세 장으로 보관표 인쇄 확인"]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["상태 코드만 T2", [3]], ["촬영 칸은 뒷면 사진", [1]]],
+      "actions": [["견본 세 장으로 보관표 인쇄 확인", [4]]],
+      "stale_decisions": ["상태 코드는 T1"]
+    },
+    {
+      "id": "d06-orchard-graph", "language": "en", "features": ["new goal", "unrelated prior action"],
+      "messages": [
+        ["user", "Help with the harvest chart layout."],
+        ["assistant", "Next: resize the harvest legend."],
+        ["user", "Switching gears: verify the plot numbering in the orchard map. The plot IDs should start with N."],
+        ["assistant", "The orchard survey is still open.\nNext: compare the north-row markers with the survey sheet."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "task": "verify the plot numbering",
+      "decisions": [["plot IDs should start with N", [3]]],
+      "actions": [["compare the north-row markers with the survey sheet", [4]]],
+      "stale_actions": ["resize the harvest legend"]
+    },
+    {
+      "id": "d07-workshop-invoice", "language": "ko", "features": ["Korean negation", "test versus deployment"],
+      "messages": [
+        ["user", "공방 영수증 서버에도 수정본을 반영해 주세요. 세액 열은 계속 숨기기로 했습니다."],
+        ["assistant", "세액 열은 숨기는 설정을 넣었습니다. 표본 영수증을 먼저 돌려볼게요.", "commentary"],
+        ["tool", "8 passed in 0.41s", 0],
+        ["assistant", "수정했습니다. 영수증 서버에는 올라가지 않았어요. 다음에는 검증 서버에서 발급을 한 건씩 확인하겠습니다."]
+      ],
+      "state": "active", "state_ids": [[4]],
+      "decisions": [["세액 열은 계속 숨기기로", [1]]],
+      "actions": [["검증 서버에서 발급을 한 건씩 확인", [4]]]
+    },
+    {
+      "id": "d08-reader-kiosk", "language": "en", "features": ["test and delivery in scope", "explicit no next action"],
+      "messages": [
+        ["user", "Change the kiosk's large-text timeout. Set it to 45 seconds and confirm with the emulator. That is all for this ticket."],
+        ["assistant", "The emulator fixture now uses the accessibility screen.", "commentary"],
+        ["tool", "3 passed in 0.44s", 0],
+        ["assistant", "Implemented the 45-second timeout and verified it in the emulator. There is no further work on this ticket."]
+      ],
+      "state": "completed", "state_ids": [[3, 4]],
+      "decisions": [["set it to 45 seconds", [1]]]
+    },
+    {
+      "id": "d09-audio-caption", "language": "ko", "features": ["multiple actions", "troubleshooting do not mark blocked"],
+      "messages": [
+        ["user", "전시 해설 영상 자막을 손봅시다. 화자 이름은 줄 바깥에 두기로 했어요."],
+        ["assistant", "긴 문장 두 줄에서 쉼표 뒤가 잘렸습니다. 짧은 구간은 정상이라 계속 고칠 수 있습니다."],
+        ["assistant", "**남은 작업**\n\n- 17초 구간의 줄바꿈 수정\n- 화자 전환 표지 대조"]
+      ],
+      "state": "active", "state_ids": [[1], [2], [3]],
+      "decisions": [["화자 이름은 줄 바깥", [1]]],
+      "actions": [["17초 구간의 줄바꿈 수정", [3]], ["화자 전환 표지 대조", [3]]]
+    },
+    {
+      "id": "d10-tea-inventory", "language": "en", "features": ["question only", "assistant recommendation"],
+      "messages": [
+        ["user", "Would a second shelf help with the tea caddies? I haven't asked anyone to change the shelves."],
+        ["assistant", "One possibility is a wire shelf, depending on how tall the largest caddy is. No work has been requested or agreed."]
+      ],
+      "state": "unknown", "state_ids": [[], [2]],
+      "stale_decisions": ["wire shelf"]
+    },
+    {
+      "id": "d11-spooler-notes", "language": "ko", "features": ["reference only", "no observation"],
+      "messages": [
+        ["user", "프린터 대기열 문서에서 '보류'와 '일시정지'는 무슨 차이인가요? 작업을 요청하는 건 아닙니다."],
+        ["assistant", "보류는 접수될 때부터 인쇄가 대기하는 상태이고 일시정지는 인쇄기가 처리를 멈춘 상태입니다. 이 질문에서는 실제 장비 상태를 다루지 않았습니다."]
+      ],
+      "state": "unknown", "state_ids": [[], [2]]
+    },
+    {
+      "id": "d12-rental-lockbox", "language": "en", "features": ["unmet permission", "misleading passing check"],
+      "messages": [
+        ["user", "Set up the locker pickup workflow. Use a single pickup window per booking. Don't switch it on until the venue manager signs off."],
+        ["tool", "2 passed in 0.18s", 0],
+        ["assistant", "I prepared the change and the scheduling checks pass. We're waiting on the venue manager's approval before switching on locker pickup. Once we have that, the next step is to confirm the first pickup with the venue manager."]
+      ],
+      "state": "blocked", "state_ids": [[3]],
+      "decisions": [["single pickup window per booking", [1]]],
+      "actions": [["confirm the first pickup with the venue manager", [3]]]
+    },
+    {
+      "id": "d13-dock-board", "language": "ko", "features": ["confirmed failure", "dependency"],
+      "messages": [
+        ["user", "선착장 안내판 사진을 교체해 주세요. 북쪽 입구 사진으로 결정했습니다."],
+        ["tool", "1 failed, 4 passed in 0.36s", 1],
+        ["assistant", "사진 원본이 있는 월간 폴더를 열 수 없어 교체 작업이 막혔습니다."],
+        ["user", "다음 작업: 편집 담당에게 월간 폴더 권한 요청"]
+      ],
+      "state": "blocked", "state_ids": [[3], [3, 4]],
+      "decisions": [["북쪽 입구 사진으로 결정", [1]]],
+      "actions": [["편집 담당에게 월간 폴더 권한 요청", [4]]]
+    },
+    {
+      "id": "d14-glaze-form", "language": "en", "features": ["optional suggestion after completed", "user confirmation"],
+      "messages": [
+        ["user", "Make the pottery glaze intake form use a check box for food-safe status."],
+        ["assistant", "Decision: use a check box for food-safe status. I put it below the firing-temperature field."],
+        ["user", "I submitted a new form and saw the checked value in the saved record. Please close this ticket as completed."],
+        ["assistant", "A dropdown for the firing temperature might be nice someday if another ticket is opened."]
+      ],
+      "state": "completed", "state_ids": [[3]],
+      "decisions": [["use a check box for food-safe status", [2]]]
+    },
+    {
+      "id": "d15-ferry-register", "language": "ko", "features": ["confirmed completion", "conditional example"],
+      "messages": [
+        ["user", "여객선 예약 목록에서 승선 인원 열의 폭을 줄입시다. 폭은 52픽셀로 정합니다."],
+        ["assistant", "기존 도움말 문구는 이렇습니다.\n```\n다음 단계: 좌석 명단 동기화\n```\n이번 변경과 무관한 예시입니다."],
+        ["user", "화면에서 승선 인원 열과 나머지 열이 제대로 보이는 걸 확인했습니다. 요청한 변경은 끝났습니다."]
+      ],
+      "state": "completed", "state_ids": [[3]],
+      "decisions": [["폭은 52픽셀", [1]]],
+      "stale_actions": ["좌석 명단 동기화"]
+    },
+    {
+      "id": "d16-paper-archive", "language": "en", "features": ["continuation", "pending action resolved", "new pending action"],
+      "messages": [
+        ["user", "For the paper archive export, keep the original accession labels. The disk copy still needs a checksum."],
+        ["assistant", "Next: compute the archive checksum."],
+        ["user", "I have the checksum now and entered it in the manifest. The accession labels are unchanged."],
+        ["assistant", "The disk export is still open. Next step: copy the manifest to the deposit folder."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["keep the original accession labels", [1]]],
+      "actions": [["copy the manifest to the deposit folder", [4]]],
+      "stale_actions": ["compute the archive checksum"]
+    }
+  ]
+}

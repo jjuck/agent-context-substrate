@@ -1,0 +1,929 @@
+{
+  "sessions": [
+    {
+      "id": "parcel-01",
+      "workspace": "ssukparcel",
+      "at": "2026-08-03T09:35:00+09:00",
+      "title": "릴리스 zip에 들어갈 파일과 경로",
+      "turns": [
+        [
+          "현장에 zip 하나 줄 건데 별도 툴 설치 안 해도 압축 풀려야 해. CLI 잡아줄래?",
+          "ssukparcel에 `parcel pack SOURCE --out FILE`을 붙였습니다. Python 표준 `zipfile`로 쓰며 압축을 풀 때 최상위 폴더 `handoff/` 아래에 내용이 모입니다."
+        ],
+        [
+          "압축에서 제외할 것 좀 정리하자. 심볼릭 링크는 상대경로만 허용하면 안 되나?",
+          "초기 규격에 내부 상대 심볼릭 링크 보존을 허용하기로 했습니다. 절대 링크와 입력 루트 바깥을 향하는 링크만 차단하고, `manifest.json`에는 링크 대상을 기록합니다."
+        ],
+        [
+          "압축 대상에서 .parcelignore는 어디 기준으로 읽혀?",
+          "입력 폴더 최상단의 `.parcelignore` 한 개를 읽습니다. 패턴은 입력 루트 상대 경로에 매칭되고 매니페스트와 `.parcelignore` 자체는 패턴 대상에서 제외합니다."
+        ]
+      ]
+    },
+    {
+      "id": "parcel-02",
+      "workspace": "ssukparcel",
+      "at": "2026-08-04T13:10:00+09:00",
+      "title": "ssukparcel 빌드 파일 순서와 검증 명령",
+      "turns": [
+        [
+          "생성 파일 이름 유지하면서 매번 같은 sha 나오게 할 수 있어? 실행 순서 손대는 이유도 남겨줘.",
+          "zip 엔트리는 입력 루트 상대 경로를 UTF-8 바이트 순으로 정렬합니다. 파일 탐색 순서가 NTFS와 ext4에서 달라 같은 스냅샷도 아카이브 SHA가 달라졌습니다. 파일 시각은 별도로 `SOURCE_DATE_EPOCH`에서 읽습니다."
+        ],
+        [
+          "샘플 디렉터리는 되는데 현장받은 이름들이 checksum 확인 때 뻗네. `manifest entry mismatch` 뜸.",
+          "`manifest entry mismatch`를 `verify_manifest()`에서 재현했습니다. Windows에서 목록 키가 `Reports\\요약.csv`로 생성되는 부분이 원인이었습니다. 쓰기와 확인 모두 `PurePath.as_posix()`로 만든 경로 키를 사용하도록 고쳤습니다."
+        ],
+        [
+          "CI에서 내용 바꿔치기까지 잡으려면 커맨드를 뭐로 고정하지?",
+          "Linux CI는 `parcel verify build/handoff.zip --mode manifest`로 내용을 검증합니다. 명령이 성공하면 stdout에는 `verified` 한 줄을 쓰고, 파일 해시 불일치는 종료 코드 4입니다."
+        ]
+      ]
+    },
+    {
+      "id": "parcel-03",
+      "workspace": "ssukparcel",
+      "at": "2026-08-06T16:45:00+09:00",
+      "title": "현장 Windows 압축 풀기 호환 확인",
+      "turns": [
+        [
+          "반대로 현장 테스트 VM은 cmd에서 뭘 치는 게 맞아? Linux 명령 복붙하면 좀 이상해.",
+          "Windows 현장 스모크는 `Expand-Archive -LiteralPath .\\handoff.zip -DestinationPath .\\check -Force`를 PowerShell에서 실행하고 `check\\handoff\\manifest.json` 존재를 확인합니다. 배포 담당자 계정은 표준 사용자입니다."
+        ],
+        [
+          "월요일 얘기한 내부 링크, 현장 이미지에서 못 푼다고 하네. 배포 규격 다시 맞추자.",
+          "8월 3일의 내부 상대 링크 보존 결정을 철회했습니다. ssukparcel 0.8 현장 배포 규격은 모든 심볼릭 링크를 오류 `E_LINK_ENTRY`로 거부합니다. Windows 현장 이미지의 기본 압축 풀기로 확인한 결과입니다."
+        ],
+        [
+          "링크 만났을 때 zip 조각 남으면 다른 사람이 파일 받아갈 듯. 지금 어때?",
+          "pack은 작업 디렉터리의 임시 ZIP을 닫은 뒤 최종 이름으로 바꿉니다. 링크를 만나 종료하는 경로에서 임시 파일을 정리하도록 수정했고 기존 출력 파일은 유지하는 테스트를 추가했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "parcel-04",
+      "workspace": "ssukparcel",
+      "at": "2026-08-07T17:20:00+09:00",
+      "title": "현장 폴더의 긴 경로 및 배포 인계",
+      "turns": [
+        [
+          "주말 지나고 어느 거부터 하면 될까? 사양 관련 마무리됐는지 헷갈려.",
+          "ssukparcel 0.8은 링크 거부 테스트까지 통과했습니다. 다음 작업은 고객 인수 스냅샷에서 240자 이상 경로 3건을 추린 후 `ops-smoke.ps1`을 돌리는 일입니다. 결과는 `support/acceptance-notes.md`에 적으면 됩니다."
+        ],
+        [
+          "대형 인수 폴더로 pack 메모리 실측해 둔 거 있어?",
+          "대형 인수 폴더의 최대 RSS는 아직 측정하지 않았습니다. CI에 있는 `fixture-18m`은 18 MiB 예제라서 고객 인수 스냅샷의 메모리 수치로 사용할 수 없습니다."
+        ],
+        [
+          "앞에서 verify 돌린 CI 산출물은 어디로 갔어?",
+          "파일명은 `ssukparcel-handoff-ci.zip`이고 테스트 파이프라인의 `archive-smoke` 단계 아티팩트에 올렸습니다. 현장 배포 zip은 주말 인수 확인 뒤 같은 이름 규칙으로 새로 만들기로 했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "queue-01",
+      "workspace": "dalpum-queue",
+      "at": "2026-08-03T14:05:00+09:00",
+      "title": "작업자 종료 시 재개 흐름",
+      "turns": [
+        [
+          "dalpum 작업자가 배포 중 죽으면 다음 인스턴스는 어디부터 가져가?",
+          "작업자는 Postgres의 `job_claims`에서 만료된 lease를 다시 획득합니다. 작업 ID를 유지하며 `lease_owner`와 `attempt_no`만 새 값으로 바꿉니다."
+        ],
+        [
+          "재시작 직후 밀린 작업이 너무 오래 묵을까 봐. lease 45초면 괜찮지 않을까?",
+          "dalpum-queue 스테이징 배포에 `lease_ttl=45s`를 채택했습니다. 지난주 개발기에서 처리 시간이 짧았고 별도 사용자 요청이 없어서 운영 후보 값으로 적었습니다."
+        ],
+        [
+          "테스트용 worker 한 개만 띄워서 takeover 재현하는 방법 적어줘.",
+          "`dalpum worker --pool fixture --concurrency 1`로 시작하고 `fixture_jobs.sql`에서 한 건을 넣으면 됩니다. 종료 시그널을 받은 작업은 `draining=true`를 먼저 남깁니다."
+        ]
+      ]
+    },
+    {
+      "id": "queue-02",
+      "workspace": "dalpum-queue",
+      "at": "2026-08-05T10:50:00+09:00",
+      "title": "작업자 중복 처리와 lease 진단",
+      "turns": [
+        [
+          "중복 처리면 마지막 write가 이기게 하면 안 되나? 왜 attempt까지 넘겨?",
+          "`finish_job()`에는 `attempt_no` 일치 조건을 넣었습니다. 만료된 lease를 가진 이전 작업자가 뒤늦게 성공을 기록해 새 작업자의 결과를 덮어쓴 적이 있어, 현재 attempt에만 완료 권한을 줍니다."
+        ],
+        [
+          "스테이징에서 처리 실패랑 lease 뺏긴 걸 dashboard로 구분할 수 있을까?",
+          "재획득 이벤트는 `dalpum_lease_reclaimed_total{pool}`에 기록됩니다. 실제 작업 실패는 `dalpum_done_total{status=\"failed\"}`를 확인하세요. 재획득 횟수는 작업 실패 합계에 포함되지 않습니다."
+        ],
+        [
+          "로그 `claim returned zero rows`가 반복되는데 backlog에 일은 있어.",
+          "`claim returned zero rows`는 `claim_due_jobs()`의 `ready_at < now()` 조건에서 났습니다. 테스트 시간을 정확히 `ready_at`으로 맞추면 기한에 도달한 행이 빠졌습니다. 비교를 `ready_at <= now()`로 바꾸고 경계값 검증을 통과했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "queue-03",
+      "workspace": "dalpum-queue",
+      "at": "2026-08-06T15:30:00+09:00",
+      "title": "dalpum 스테이징 긴 작업 재측정",
+      "turns": [
+        [
+          "45초 안쪽일 줄 알았는데 지난 스테이징 건에 60초 넘어가는 게 있어. TTL 변경해서 다시 찍자.",
+          "8월 3일에 정한 스테이징 45초는 폐기했습니다. dalpum-queue 스테이징 v0.4.2 `lease_ttl=90s`를 적용했습니다. 67초짜리 PDF 합치기 작업이 기존 TTL에 재획득됐고 이번 재실행에서 한 번만 완료됐습니다."
+        ],
+        [
+          "재획득 테스트하려면 시간을 90초 기다리지 말고 DB에서 만료시켜도 돼?",
+          "스테이징 전용 fixture 행의 `lease_until`을 `now() - interval '1 second'`로 바꾼 뒤 worker 하나를 시작하세요. 결과에 새 `lease_owner`가 기록되면 재획득까지 확인한 것입니다."
+        ],
+        [
+          "워커 정상 종료 때 대기 시간도 TTL 올린 만큼 같이 늘렸어?",
+          "작업자 `shutdown_grace=20s`는 배포 시 SIGTERM 처리에 쓰이는 별도 설정입니다. 스테이징에서 20초를 넘기면 프로세스가 끝나고, lease 만료 뒤 다른 인스턴스가 가져갑니다."
+        ]
+      ]
+    },
+    {
+      "id": "queue-04",
+      "workspace": "dalpum-queue",
+      "at": "2026-08-10T11:05:00+09:00",
+      "title": "작업 종류별 지표와 다음 테스트 표",
+      "turns": [
+        [
+          "스테이징 재획득은 확인했고 월요일부터 그 다음 테스트 뭐로 잡았지?",
+          "이번에 이어서 할 일은 `batch-rebill` pool에 위임 작업 40건을 넣고 작업자 2개를 교차 재시작하는 일입니다. `ops/lease-restart.tsv`에 job ID별 완료 횟수를 남기는 것이 인수 조건입니다."
+        ],
+        [
+          "인수 표 헤더에는 어떤 값 넣어두기로 했지?",
+          "`job_id`, `attempt_no`, `pod`, `finished_at` 네 컬럼을 인수 표에 만듭니다. 시간은 UTC ISO 8601로 저장하고 테스트 실행 시작·종료는 별도 메모에 적습니다."
+        ],
+        [
+          "dashboard에서 정리한 집계 범위 5분, 1시간 중 어떤 거야?",
+          "교차 재시작 테스트를 보는 dashboard 기본 창은 최근 15분입니다. 스테이징 실험은 pool 값으로 `batch-rebill`만 선택합니다."
+        ]
+      ]
+    },
+    {
+      "id": "way-01",
+      "workspace": "boriway",
+      "at": "2026-08-04T09:05:00+09:00",
+      "title": "사내 개발 프록시 라우트 분리",
+      "turns": [
+        [
+          "boriway에서 로컬 mock하고 사내 staging 거치는 경로, prefix 어떻게 잡았어?",
+          "`/sandbox/`는 로컬 mock 포트 `15360`, `/stage/`는 팀 staging 주소로 넘깁니다. `/healthz`는 프록시 프로세스가 직접 200을 응답합니다."
+        ],
+        [
+          "프록시를 개발 VM보다 사내 장비 여러 대에서 잠깐 써야 해서 loopback 밖에서도 돼야 할 것 같아.",
+          "boriway 0.3 공유 dev VM 예시의 기본 리스닝 주소를 `0.0.0.0:15361`로 정했습니다. QA가 같은 테스트 네트워크에서 접근하는 시나리오입니다."
+        ],
+        [
+          "로컬 mock 하나만 돌릴 때도 인증 파일 읽니?",
+          "`boriway serve --profile mock`에서는 로컬 샘플 응답을 읽고 upstream 인증 파일은 열지 않습니다. stage 프로필이 인증 파일 경로를 확인합니다."
+        ]
+      ]
+    },
+    {
+      "id": "way-02",
+      "workspace": "boriway",
+      "at": "2026-08-05T13:25:00+09:00",
+      "title": "프록시 readiness와 캐시 장애 조사",
+      "turns": [
+        [
+          "health 확인을 지금 remote 서버까지 물으면 배포 화면이 흔들리는데 어떻게 정했어?",
+          "`/readyz`는 라우팅 설정 파싱과 로컬 listener 생성 여부만 판단합니다. upstream 유지보수 때 readiness가 실패하면 멀쩡한 프록시까지 재시작 대기열에 들어간 이력이 있어 upstream 체크는 `/debug/upstream`으로 분리했습니다."
+        ],
+        [
+          "reload 버튼 누른 뒤 `duplicate host token`에서 멈추네. 같은 파일로 첫 실행은 되는데.",
+          "`duplicate host token`을 `reload_routes()`에서 재현했습니다. YAML 검사 성공 후 기존 host map에 새 항목을 추가하던 것이 원인입니다. 새 맵을 채운 다음 `active_routes`를 교체하도록 수정했습니다."
+        ],
+        [
+          "보관 로그가 섞여서 remote 응답 실패를 따로 보고 싶어. 어떤 필드로 나누지?",
+          "요청 JSON 로그의 `phase: upstream`와 `route: stage`를 같이 필터링하세요. 내부 readiness가 실패한 레코드는 `phase: startup`이고 `route` 필드가 없습니다."
+        ]
+      ]
+    },
+    {
+      "id": "way-03",
+      "workspace": "boriway",
+      "at": "2026-08-07T14:40:00+09:00",
+      "title": "공유 VM 접속 예시와 로컬 우회 옵션",
+      "turns": [
+        [
+          "스테이징 요청에서 504 내보내는 시각 기준 어디 있어?",
+          "`config/stage.toml`의 `upstream_deadline_ms = 1800`을 사용합니다. 이 시간이 지나 stage upstream이 완료되지 않으면 기록에 `phase: upstream`을 남기고 504가 나갑니다."
+        ],
+        [
+          "공유 네트워크 QA 끝났고 옆팀 VM에서도 뜬다는데, 월요일 예시는 접속 범위 줄이자.",
+          "8월 4일 dev VM 예시의 전체 인터페이스 바인딩 결정을 취소했습니다. boriway 0.3.1 공유 개발 VM 기본값을 `127.0.0.1:15361`로 바꿨습니다. QA 접근은 이제 VM 콘솔의 브라우저로 합니다."
+        ],
+        [
+          "qa 프로필 health랑 ready 보내는 주소 둘 다 VM 안에서 되는지 확인해줘.",
+          "`http://127.0.0.1:15361/healthz`와 `/readyz`가 QA VM에서 각각 200이었습니다. stage upstream을 끄고도 200이 유지됐습니다."
+        ]
+      ]
+    },
+    {
+      "id": "way-04",
+      "workspace": "boriway",
+      "at": "2026-08-10T16:10:00+09:00",
+      "title": "boriway 배포 전 넘길 검증",
+      "turns": [
+        [
+          "다음 세션에서 proxy 쪽 어디까지 했는지만 보면 이어서 뭐 먼저 하지?",
+          "공유 VM 바인딩과 reload 수정은 확인했습니다. 다음 작업은 stage 인증 파일을 `fixture-auth-expired.json`으로 바꾼 상태에서 라우트 교체를 실행하는 것입니다. 무중단 기준을 `checklists/reload.md`에 기록하기로 했습니다."
+        ],
+        [
+          "QA VM 밖에서 요청 안 들어오는 거 말고 실제 staging 504 비율은 산출됐어?",
+          "boriway 실제 staging의 일주일 504 비율은 아직 산출하지 않았습니다. 남아 있는 것은 전날 fixture로 504 한 건을 강제로 낸 로그입니다."
+        ],
+        [
+          "그 reload 체크리스트 쓰면서 mock 프로필은 어떻게 실행하면 되더라?",
+          "Linux VM에서 `boriway serve --profile mock --config examples/dev-vm.toml`로 재현하고, 설정 교체 시점부터 10회 `/readyz`를 호출하기로 했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "sync-01",
+      "workspace": "jangdok-sync",
+      "at": "2026-08-03T11:50:00+09:00",
+      "title": "부품 CSV 묶음 미리보기 요청",
+      "turns": [
+        [
+          "수정행만 넘겨받고 기존 부품은 유지. preview에서 뭘 보여줄까?",
+          "`jangdok import --preview`는 `added`, `updated`, `kept`, `rejected`를 집계하고 DB를 쓰지 않습니다. 적용은 같은 폴더에 `--apply`를 지정한 다음 별도 확인을 받습니다."
+        ],
+        [
+          "협력사 CSV에서 빈 공급단가 셀이 오면 지금 단가 삭제하는 의미라고 하는데, 일단 맞춰볼래?",
+          "공급사 `hanbit-parts`의 8월 CSV 규격 초안에 빈 `unit_price` 셀은 기존 단가를 NULL 처리한다고 적었습니다. 헤더에서 `unit_price` 열 자체가 없으면 단가를 건너뜁니다."
+        ],
+        [
+          "주말 물류 CSV 만들 때 부품 키가 품번만 와도 되는지 물어봐.",
+          "테이블의 일치 키는 `supplier_code`와 `part_no`의 쌍입니다. 입력에 `supplier_code`가 없으면 옵션 `--supplier`를 받아 전체 행에 같은 코드를 적용합니다."
+        ]
+      ]
+    },
+    {
+      "id": "sync-02",
+      "workspace": "jangdok-sync",
+      "at": "2026-08-05T16:35:00+09:00",
+      "title": "CSV 대사 보고서와 행 수준 오류",
+      "turns": [
+        [
+          "단가 반올림 정할 때 왜 Python float parse를 열어두지 않았어?",
+          "`parse_price()`는 원문을 `Decimal`로 읽고 반올림은 DB 쓰기 직전에 한 번만 합니다. float로 읽었을 때 `18.005`가 협력사 월 정산 시트의 반올림 결과와 달랐습니다."
+        ],
+        [
+          "수출팀 CSV에서 `unknown column supplier_code` 뜨는데 헤더 파일 열면 분명히 있어.",
+          "`unknown column supplier_code`는 `read_header()`에서 첫 칼럼 맨 앞의 UTF-8 BOM을 컬럼명 일부로 읽은 것이 원인입니다. `utf-8-sig`로 열어 `supplier_code`를 정상 인식하는 것을 확인했습니다."
+        ],
+        [
+          "취소된 행이 왜 제외됐는지 지원 담당자가 파일로 보게 하려면?",
+          "jangdok 재고 CSV가 검증을 통과하지 못한 행은 `rejects.csv`에 `file_row`, `part_no`, `reason_code` 세 컬럼으로 내보냅니다. 헤더까지 한 줄로 세어 첫 데이터 행은 2입니다."
+        ]
+      ]
+    },
+    {
+      "id": "sync-03",
+      "workspace": "jangdok-sync",
+      "at": "2026-08-07T10:00:00+09:00",
+      "title": "8월 단가 셀 계약 수정과 공급사 fixture",
+      "turns": [
+        [
+          "hanbit 쪽 회신 보니까 공란이 '조사 중'도 있대. 삭제는 자체 값 주기로 했고. 8월 초안 수정해줘.",
+          "8월 3일 `hanbit-parts` CSV의 공란 단가 삭제 해석을 철회했습니다. 8월 개정 규격은 빈 `unit_price`를 기존값 유지로 보고, `#CLEAR`만 기존 단가를 NULL로 바꿉니다."
+        ],
+        [
+          "검증 실패 원인이 보고서에 코드만 나오니까 어떤 게 단가 네거티브인지 찾아줘.",
+          "음수 또는 숫자로 해석할 수 없는 단가는 `PRICE_INVALID`로 기록합니다. 빈 `part_no`는 별도 코드 `PART_KEY_EMPTY`입니다."
+        ],
+        [
+          "협력사 준 파일 대신 팀원이 같은 조건으로 재현할 예제는?",
+          "합성 샘플은 `samples/hanbit/aug-revision.csv`입니다. 동일 품번의 최초 값, 공란 갱신, `#CLEAR` 갱신을 순서대로 넣고 preview와 apply를 한 번씩 실행합니다."
+        ]
+      ]
+    },
+    {
+      "id": "sync-04",
+      "workspace": "jangdok-sync",
+      "at": "2026-08-11T13:05:00+09:00",
+      "title": "다음 가져오기 검증과 리포트 저장 위치",
+      "turns": [
+        [
+          "한빛은 수정 규칙 반영했으니 다음에는 어떤 파일부터 보면 될까?",
+          "다음 작업은 `samples/narae/aug-delta.csv`의 혼합 줄바꿈을 재현한 뒤 `jangdok import --preview --supplier narae-works`로 거절 행 번호를 대조하는 일입니다. 기존 재고 DB 대신 `inventory-fixture.db`를 사용합니다."
+        ],
+        [
+          "windows에서 `rejects.csv`는 어느 폴더에 떨어졌어? 팀원 홈의 다운로드에 없대.",
+          "`--report-dir .\\reports\\aug`를 쓰면 거절 목록이 `reports\\aug\\rejects.csv`로 저장됩니다. 디렉터리 옵션을 생략하면 현재 작업 폴더가 기본값입니다."
+        ],
+        [
+          "이름 비슷한 `supplier-delta.csv`는 이번 샘플이랑 같은 건가?",
+          "`supplier-delta.csv`는 교육 문서용 가상 파일이며 협력사별 열을 모두 포함합니다. 줄바꿈 회귀에 사용하는 샘플은 `aug-delta.csv`입니다."
+        ]
+      ]
+    },
+    {
+      "id": "lint-01",
+      "workspace": "nodul-lint",
+      "at": "2026-08-04T15:40:00+09:00",
+      "title": "배포 설정 변경 감시 도구 초안",
+      "turns": [
+        [
+          "release manifest 검사는 팀 설정하고 어디가 달라지는지만 보고 싶어. 경로는 어떻게 적었어?",
+          "`nodul check BASE OVERLAY`는 JSON Pointer(`/worker/pool_size` 같은 경로 표기)를 사용하고, 값은 stdout의 사람용 결과에 before/after 두 칸으로 표시합니다."
+        ],
+        [
+          "missing label이면 `check` 반환 코드는 다른 차이와 같아도 되지?",
+          "nodul-lint v1 체크 계약 초안은 필수 배포 라벨 누락을 일반 설정 차이로 보아서 종료 코드 1로 정의했습니다. CI가 먼저 diff를 아티팩트로 떨구고 검토하는 구조입니다."
+        ],
+        [
+          "비교 결과에 키 순서 변화만 찍히는 건 다른 팀에서도 불만 나왔어.",
+          "매핑 키는 정렬한 표준 표현으로 비교하고 리스트는 입력 순서를 의미로 유지합니다. `features.enabled`의 목록 순서는 manifest 소비자에게 전달됩니다."
+        ]
+      ]
+    },
+    {
+      "id": "lint-02",
+      "workspace": "nodul-lint",
+      "at": "2026-08-06T09:50:00+09:00",
+      "title": "설정 감사 출력과 detached CI",
+      "turns": [
+        [
+          "사람용 색깔 되는 출력 지금 좋긴 한데 GitLab 결과에서 JSON 따로 빼 놓은 이유도 적어줘.",
+          "`nodul check --format json`의 `changes` 배열은 PR 위젯에서 파싱합니다. 텍스트 줄바꿈과 색 처리 수정으로 위젯의 줄 단위 파서가 두 번 깨져, 자동화는 JSON으로 고정했습니다."
+        ],
+        [
+          "`expected string key in metadata.labels`가 가끔 뜨는데 실제로는 on이라는 라벨을 쓰거든.",
+          "`expected string key in metadata.labels`는 `load_overlay()`의 YAML 1.1 해석 과정에서 `on`을 불리언으로 바꿔 발생했습니다. 라벨 키 파싱을 YAML 1.2 규칙으로 전환해 `on`이 문자열인지 확인했습니다."
+        ],
+        [
+          "CI에 올릴 때 위젯이 읽는 JSON 파일명 경로나 아티팩트 종류는?",
+          "배포 감사 잡의 출력은 `reports/nodul-diff.json`에 저장됩니다. GitLab 잡에서 `artifacts.paths`로 이 경로를 보존하고 위젯은 잡 아티팩트에서 가져갑니다."
+        ]
+      ]
+    },
+    {
+      "id": "lint-03",
+      "workspace": "nodul-lint",
+      "at": "2026-08-10T10:20:00+09:00",
+      "title": "누락 라벨 반환 코드와 파이프라인",
+      "turns": [
+        [
+          "필수 라벨 누락이 일반 diff면 자동 배포 계속 돌더라. v1 계약에서 바꾸고 새 기준 한번 남겨줘.",
+          "8월 4일에 필수 라벨 누락을 일반 diff의 종료 코드 1로 처리하던 결정을 철회했습니다. nodul-lint v1.0.0은 필수 라벨 누락에 종료 코드 3을 사용합니다. 일반 설정 차이는 코드 1입니다."
+        ],
+        [
+          "job에서 reports 결과는 받아도 되는데 자동 배포 자체를 막는 건 어디서 걸어?",
+          "GitLab `check_overlay` 잡은 `allow_failure:exit_codes`에 1만 넣었습니다. 라벨 누락의 종료 코드 3이 오면 잡이 실패해 다음 `publish` 단계가 실행되지 않습니다."
+        ],
+        [
+          "개발기에서 exit 몇 번인지 출력 바뀌는 거 확인하려면 뭐 쓰지?",
+          "PowerShell에서는 `nodul check baseline.yml bad-overlay.yml` 바로 뒤에 `$LASTEXITCODE`를 읽으세요. 배포 잡은 Bash에서 `rc=$?`로 보관해 위젯 출력을 올리는 순서를 유지합니다."
+        ]
+      ]
+    },
+    {
+      "id": "lint-04",
+      "workspace": "nodul-lint",
+      "at": "2026-08-12T11:15:00+09:00",
+      "title": "설정 도구 인계와 릴리스 후보",
+      "turns": [
+        [
+          "수정 방향 맞았고 이제 다음 코덱스 세션 띄워서 뭐부터 하면 돼?",
+          "다음 작업은 GitLab 릴리스 후보의 `overlay-compat` 잡에 무료 템플릿과 유료 템플릿을 함께 넣고 비교하는 일입니다. 통과하면 `release/v1.0.0-rc2`용 체크 결과를 인계합니다."
+        ],
+        [
+          "큰 overlay 600개를 한 번에 검사한 숫자 기억나? 몇 초 걸렸다고 하는 거.",
+          "600개 overlay 일괄 실행 시간은 기록하지 않았습니다. 지금까지 있는 속도 메모는 단일 샘플의 설정 로딩 시간만 다룹니다."
+        ],
+        [
+          "샘플 하나에서 plain diff 정상으로 나오는 거 누구한테 보낼 수 있는 파일명 있어?",
+          "가상 예제 쌍 `examples/api-release/base.yml`과 `examples/api-release/change-pool.yml`을 쓰세요. `worker.pool_size`가 4에서 8로 바뀌는 한 건만 있고 현장 데이터는 없습니다."
+        ]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "eng-01",
+      "category": "resume",
+      "text": "주말에 ssukparcel 0.8 작업을 끊었는데 링크 체크 이후 첫 인수 작업이랑 결과 적을 곳이 어디였지?",
+      "requires": [
+        {
+          "session": "parcel-04",
+          "turn": 1,
+          "anchors": [
+            "240자 이상 경로 3건",
+            "ops-smoke.ps1",
+            "support/acceptance-notes.md"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-02",
+      "category": "decision",
+      "text": "dalpum에서 작업 결과를 쓸 때 job ID 확인만 하면 충분하지 않았나? 완료 쪽이 시도 번호까지 요구한 이유가 뭐였지?",
+      "requires": [
+        {
+          "session": "queue-02",
+          "turn": 1,
+          "anchors": [
+            "attempt_no",
+            "뒤늦게 성공을 기록해 새 작업자의 결과를 덮어쓴"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-03",
+      "category": "error_symbol",
+      "text": "boriway는 동일한 설정으로 잘 시작하는데 reload를 다시 누르면 duplicate host token이었어. 어느 함수에서 터졌고 뭘 바꿨더라?",
+      "requires": [
+        {
+          "session": "way-02",
+          "turn": 2,
+          "anchors": [
+            "reload_routes()",
+            "기존 host map에 새 항목을 추가",
+            "active_routes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-04",
+      "category": "cross_session",
+      "text": "jangdok 가격 검증에 걸린 줄은 거절 목록의 어느 컬럼에서 어떤 값으로 찾고, 원본 첫 데이터 행은 몇 번으로 세지?",
+      "requires": [
+        {
+          "session": "sync-02",
+          "turn": 3,
+          "anchors": [
+            "file_row",
+            "reason_code",
+            "첫 데이터 행은 2"
+          ]
+        },
+        {
+          "session": "sync-03",
+          "turn": 2,
+          "anchors": [
+            "PRICE_INVALID"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-05",
+      "category": "correction",
+      "text": "nodul v1.0.0부터 필수 배포 라벨 빠진 경우는 지금 종료 코드 몇 번이야? 일반 overlay 차이랑 헷갈려.",
+      "requires": [
+        {
+          "session": "lint-03",
+          "turn": 1,
+          "anchors": [
+            "v1.0.0은 필수 라벨 누락에 종료 코드 3"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "lint-01",
+          "turn": 2,
+          "anchors": [
+            "라벨 누락을 일반 설정 차이로 보아서 종료 코드 1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-06",
+      "category": "unavailable",
+      "text": "ssukparcel이 고객 인수용 큰 폴더를 zip으로 묶을 때 메모리 피크가 얼마였지? 고객 스냅샷 pack 한번 돌린 실측을 찾고 있어.",
+      "unavailable": "고객 인수 폴더의 최대 RSS 실측값이 기록되지 않았다.",
+      "acknowledges": [
+        {
+          "session": "parcel-04",
+          "turn": 2,
+          "anchors": [
+            "최대 RSS는 아직 측정하지 않았습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-07",
+      "category": "cross_session",
+      "text": "dalpum lease가 만료됐다고 처리한 건을 스테이징에서 바로 만들어야 해. DB 시간은 어떤 식으로 바꾸고 대시보드에서 어떤 지표로 확인하지?",
+      "requires": [
+        {
+          "session": "queue-03",
+          "turn": 2,
+          "anchors": [
+            "lease_until",
+            "now() - interval '1 second'"
+          ]
+        },
+        {
+          "session": "queue-02",
+          "turn": 2,
+          "anchors": [
+            "dalpum_lease_reclaimed_total{pool}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-08",
+      "category": "resume",
+      "text": "QA VM 공유 접속이랑 boriway reload 버그 끝낸 다음 차례 뭐로 적었어? 케이스에 쓸 설정 파일하고 기록 위치도 알려줘.",
+      "requires": [
+        {
+          "session": "way-04",
+          "turn": 1,
+          "anchors": [
+            "fixture-auth-expired.json",
+            "라우트 교체",
+            "checklists/reload.md"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-09",
+      "category": "decision",
+      "text": "jangdok에서 단가 읽을 때 왜 처음부터 float로 안 하고 끝에서만 반올림하기로 결정했지? 그때 실제 예가 있을 거야.",
+      "requires": [
+        {
+          "session": "sync-02",
+          "turn": 1,
+          "anchors": [
+            "Decimal",
+            "DB 쓰기 직전에 한 번",
+            "18.005"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-10",
+      "category": "error_symbol",
+      "text": "nodul에 `on` 라벨 키를 그대로 넣었는데 expected string key in metadata.labels가 떴었어. 실패 위치랑 수정한 해석 규칙 알려줘.",
+      "requires": [
+        {
+          "session": "lint-02",
+          "turn": 2,
+          "anchors": [
+            "load_overlay()",
+            "YAML 1.1",
+            "YAML 1.2"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-11",
+      "category": "correction",
+      "text": "ssukparcel 0.8 고객 전달용 압축 만들 때 입력 폴더 안쪽을 가리키는 상대 링크도 들어갈 수 있어? 목요일에 확인 끝난 규격 기준.",
+      "requires": [
+        {
+          "session": "parcel-03",
+          "turn": 2,
+          "anchors": [
+            "모든 심볼릭 링크를 오류 `E_LINK_ENTRY`로 거부"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "parcel-01",
+          "turn": 2,
+          "anchors": [
+            "내부 상대 심볼릭 링크 보존을 허용"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-12",
+      "category": "unavailable",
+      "text": "스테이징 batch-rebill 말고 dalpum 운영 정산 풀에서 지난달 lease 재획득이 몇 건이었는지 확정 수치 남겼어?",
+      "unavailable": "운영 정산 풀의 지난달 재획득 건수 자료가 없다. 스테이징 재현 계획과 지표명만 기록돼 있다."
+    },
+    {
+      "id": "eng-13",
+      "category": "cross_session",
+      "text": "boriway가 stage 요청 천천히 오는 걸 504로 끝냈을 때, 기준 시간이 어디 설정이고 저장 로그는 어떤 조건으로 걸러야 하지?",
+      "requires": [
+        {
+          "session": "way-03",
+          "turn": 1,
+          "anchors": [
+            "config/stage.toml",
+            "upstream_deadline_ms = 1800"
+          ]
+        },
+        {
+          "session": "way-02",
+          "turn": 3,
+          "anchors": [
+            "phase: upstream",
+            "route: stage"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-14",
+      "category": "resume",
+      "text": "한빛 단가 예제까지 보고 중단했어. 장독 CSV 가져오기 이어서 어느 업체 샘플로 뭘 대조하기로 했었지?",
+      "requires": [
+        {
+          "session": "sync-04",
+          "turn": 1,
+          "anchors": [
+            "samples/narae/aug-delta.csv",
+            "혼합 줄바꿈",
+            "거절 행 번호를 대조"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-15",
+      "category": "decision",
+      "text": "nodul 결과를 위젯 붙일 때 콘솔 텍스트도 있었는데 JSON을 계약으로 잡은 배경 기억나? 위젯이 어느 필드를 파싱해?",
+      "requires": [
+        {
+          "session": "lint-02",
+          "turn": 1,
+          "anchors": [
+            "changes",
+            "텍스트 줄바꿈과 색 처리 수정",
+            "JSON으로 고정"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-16",
+      "category": "error_symbol",
+      "text": "ssukparcel zip에서 한글 폴더 들어간 목록 보면 Windows에서만 manifest entry mismatch 나던 거, 원인 위치하고 경로 키 처리 어떻게 손봤던가?",
+      "requires": [
+        {
+          "session": "parcel-02",
+          "turn": 2,
+          "anchors": [
+            "verify_manifest()",
+            "Windows에서 목록 키",
+            "PurePath.as_posix()"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-17",
+      "category": "correction",
+      "text": "긴 PDF 처리 다시 잰 뒤 dalpum-queue 스테이징 v0.4.2에 들어간 lease 값이 얼마였어? 초기에 얘기한 숫자가 기억나서 확인하려고.",
+      "requires": [
+        {
+          "session": "queue-03",
+          "turn": 1,
+          "anchors": [
+            "스테이징 v0.4.2 `lease_ttl=90s`"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "queue-01",
+          "turn": 2,
+          "anchors": [
+            "스테이징 배포에 `lease_ttl=45s`를 채택"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-18",
+      "category": "unavailable",
+      "text": "boriway의 최근 한 주 실제 스테이징 504 비율 몇 퍼센트였지? 장애 fixture 실행 로그는 이미 찾았어.",
+      "unavailable": "실제 스테이징의 주간 504 비율이 산출되지 않았다.",
+      "acknowledges": [
+        {
+          "session": "way-04",
+          "turn": 2,
+          "anchors": [
+            "일주일 504 비율은 아직 산출하지 않았습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-19",
+      "category": "error_symbol",
+      "text": "장독에서 CSV 헤더의 supplier_code를 확인했는데 unknown column이라고 한 케이스가 있었지. 첫 줄 읽는 어디를 수정했어?",
+      "requires": [
+        {
+          "session": "sync-02",
+          "turn": 2,
+          "anchors": [
+            "read_header()",
+            "UTF-8 BOM",
+            "utf-8-sig"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-20",
+      "category": "cross_session",
+      "text": "nodul GitLab 검사에서 일반 설정 차이면 publish를 계속하면서 JSON도 받아야 해. 어떤 종료 코드를 통과시키고 위젯에 넘기는 파일은 어디야?",
+      "requires": [
+        {
+          "session": "lint-03",
+          "turn": 2,
+          "anchors": [
+            "allow_failure:exit_codes",
+            "1만 넣었습니다"
+          ]
+        },
+        {
+          "session": "lint-02",
+          "turn": 3,
+          "anchors": [
+            "reports/nodul-diff.json",
+            "artifacts.paths"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-21",
+      "category": "decision",
+      "text": "ssukparcel에서 날짜 재현 옵션하고 별개로 zip 내용도 입력 파일 순으로 넣지 않기로 한 이유가 뭐였어? 어떤 정렬로 통일했지?",
+      "requires": [
+        {
+          "session": "parcel-02",
+          "turn": 1,
+          "anchors": [
+            "UTF-8 바이트 순",
+            "NTFS와 ext4에서 달라",
+            "아카이브 SHA가 달라졌습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-22",
+      "category": "resume",
+      "text": "dalpum 스테이징 lease 만료해서 회수하는 거까지 봤어. 다음 인수 테스트에 어떤 pool로 몇 건 구성하고 뭘 남기기로 했지?",
+      "requires": [
+        {
+          "session": "queue-04",
+          "turn": 1,
+          "anchors": [
+            "batch-rebill",
+            "위임 작업 40건",
+            "ops/lease-restart.tsv"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-23",
+      "category": "correction",
+      "text": "boriway 0.3.1을 공유 개발 VM에 기본 설정으로 켜면 주소가 뭐야? 다른 장비에서 QA하던 때 가이드의 값으로 착각할 수 있어서.",
+      "requires": [
+        {
+          "session": "way-03",
+          "turn": 2,
+          "anchors": [
+            "공유 개발 VM 기본값을 `127.0.0.1:15361`로 바꿨습니다"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "way-01",
+          "turn": 2,
+          "anchors": [
+            "기본 리스닝 주소를 `0.0.0.0:15361`로 정했습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-24",
+      "category": "unavailable",
+      "text": "jangdok 나래협력사 8월 증분 파일 preview 완료한 뒤 rejects가 최종 몇 줄이었는지 기록 남았어?",
+      "unavailable": "나래협력사 증분 샘플의 거절 행 대조는 후속 작업으로만 기록됐다. 최종 거절 행 건수는 없다."
+    },
+    {
+      "id": "eng-25",
+      "category": "resume",
+      "text": "nodul 라벨 처리랑 GitLab 코드 매핑 끝났는데 다음 릴리스 후보에서 어떤 템플릿 조합을 어떤 잡에 넣을 차례였지?",
+      "requires": [
+        {
+          "session": "lint-04",
+          "turn": 1,
+          "anchors": [
+            "overlay-compat",
+            "무료 템플릿과 유료 템플릿",
+            "release/v1.0.0-rc2"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-26",
+      "category": "cross_session",
+      "text": "ssukparcel 인수 체크 문서 채우려고. Linux CI가 내용 확인하는 명령이랑 Windows 현장 스모크에서 푼 뒤 보는 파일을 짝으로 알려줘.",
+      "requires": [
+        {
+          "session": "parcel-02",
+          "turn": 3,
+          "anchors": [
+            "parcel verify build/handoff.zip --mode manifest"
+          ]
+        },
+        {
+          "session": "parcel-03",
+          "turn": 1,
+          "anchors": [
+            "check\\handoff\\manifest.json"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-27",
+      "category": "error_symbol",
+      "text": "dalpum 큐에 대기 건 보이는데 claim returned zero rows가 났었어. 어느 함수의 시간 비교였고 경계 처리는 어떻게 고쳤지?",
+      "requires": [
+        {
+          "session": "queue-02",
+          "turn": 3,
+          "anchors": [
+            "claim_due_jobs()",
+            "ready_at < now()",
+            "ready_at <= now()"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-28",
+      "category": "decision",
+      "text": "boriway에서 stage upstream 죽어도 readiness가 통과하도록 잡은 근거가 뭐야? 원격 상태는 어느 경로에서 확인하는 걸로 했지?",
+      "requires": [
+        {
+          "session": "way-02",
+          "turn": 1,
+          "anchors": [
+            "프록시까지 재시작 대기열에 들어간 이력",
+            "/debug/upstream"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-29",
+      "category": "correction",
+      "text": "jangdok 한빛 8월 개정 CSV에서 기존 단가 지울 때 셀을 비워서 보내는 게 아직 맞아? 회신 반영해서 정한 값으로 확인해줘.",
+      "requires": [
+        {
+          "session": "sync-03",
+          "turn": 1,
+          "anchors": [
+            "빈 `unit_price`를 기존값 유지",
+            "`#CLEAR`만 기존 단가를 NULL"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "sync-01",
+          "turn": 2,
+          "anchors": [
+            "빈 `unit_price` 셀은 기존 단가를 NULL 처리"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eng-30",
+      "category": "unavailable",
+      "text": "nodul QA에서 overlay 600개 일괄 검사 전체 소요 시간 재둔 거 있나? 단일 설정 로딩 시간은 있어.",
+      "unavailable": "600개 overlay 일괄 검사 시간 실측이 없다.",
+      "acknowledges": [
+        {
+          "session": "lint-04",
+          "turn": 2,
+          "anchors": [
+            "600개 overlay 일괄 실행 시간은 기록하지 않았습니다"
+          ]
+        }
+      ]
+    }
+  ]
+}

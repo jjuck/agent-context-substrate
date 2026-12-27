@@ -1,0 +1,280 @@
+{
+  "sessions": [
+    {
+      "id": "pc-original", "workspace": "pinecrate", "at": "2026-05-04T14:10:00Z", "title": "Pinecrate inventory import first pass",
+      "turns": [
+        ["Inventory asked if we can bring in the CSV with discontinued items. What did you try in Pinecrate?", "I ran the Pinecrate inventory CSV import on a copy of the sample catalog. It accepted discontinued items but the final import stopped at row 386. That row had a blank warehouse code. I saved the failing row for a retry."],
+        ["Can we ship the import as-is and treat blank codes as unassigned?", "That is still an option, pending inventory review. I have not tested what the importer does with an existing item that has the same SKU and a different warehouse code."]
+      ]
+    },
+    {
+      "id": "pc-resume", "workspace": "pinecrate", "at": "2026-05-11T09:20:00Z", "title": "Inventory CSV import duplicate and fallback checks",
+      "turns": [
+        ["Pick the Pinecrate import back up. Inventory confirmed blank warehouses should not be created. What did the retry show?", "I changed the inventory import to send rows with empty warehouse codes to rejected_rows.csv and continue with the rest. The retry finished with 418 imported and 3 rejected. Reimporting the same inventory CSV produced zero new records."],
+        ["Anything needed before I ask the warehouse team to try the importer?", "The remaining Pinecrate inventory import task is to confirm whether scans beginning with 0 match a SKU stored with that leading zero. The sample catalog did not include one. Ask inventory for a real barcode with a leading zero."]
+      ]
+    },
+    {
+      "id": "pc-pricing", "workspace": "pinecrate", "at": "2026-05-14T14:45:00Z", "title": "Vendor price list CSV import",
+      "turns": [
+        ["Can we import the latest vendor price list in Pinecrate and keep the original inventory prices until review?", "The vendor price list import loaded 512 prices into a draft. We still need to add a review screen for price changes before it replaces catalog prices."],
+        ["Do the vendor product codes preserve leading zeros in the pricing CSV?", "Yes. Vendor codes are stored as strings. I checked code 004217 in the price draft; the leading zeros were intact."]
+      ]
+    },
+    {
+      "id": "pc-demo", "workspace": "pinecrate-demo", "at": "2026-05-15T10:00:00Z", "title": "Pinecrate Demo stock upload walkthrough",
+      "turns": [
+        ["Prepare a stock CSV for Pinecrate Demo at the supplier workshop.", "In Pinecrate Demo I set the stock CSV to use a fallback warehouse called SHOW-FLOOR. The walkthrough imported 27 sample stock records, including rows with no warehouse code."]
+      ]
+    },
+    {
+      "id": "qn-decision", "workspace": "quarrynote", "at": "2026-05-05T16:06:00Z", "title": "QuarryNote exhibit pdf print margins",
+      "turns": [
+        ["전시용 작품 목록 PDF요. 인쇄소에서 테두리 잘린다고 하는데 QuarryNote에서 원인 확인됐어요?", "QuarryNote의 전시용 목록은 바깥쪽 12 mm를 여백으로 확보하기로 했습니다. 재단기 위치가 일정하지 않아 끝에 붙인 얇은 테두리가 잘렸습니다. 명함 인쇄에는 기존 여백을 유지했습니다."],
+        ["엑셀 파일도 따로 보내는 이유를 알려주세요. 인쇄소에는 PDF만 주면 되는 줄 알았어요.", "인쇄소에는 그림이 포함된 PDF를 보내고, 편집팀에는 XLSX를 따로 보냅니다. 편집팀이 출력 전 작품 번호 누락을 엑셀에서 필터링할 수 있어야 해서입니다."],
+        ["파일명에 날짜 붙이면 된다고 들었는데 그렇게 진행해요?", "QuarryNote 전시용 목록 PDF 파일명은 발행일을 붙이기로 했습니다. 인쇄소에서 발행일을 요청했습니다. 예시는 exhibit-2026-05-05.pdf입니다."]
+      ]
+    },
+    {
+      "id": "qn-final", "workspace": "quarrynote", "at": "2026-05-08T15:00:00Z", "title": "작품 목록 출력 교정 및 파일명",
+      "turns": [
+        ["QuarryNote 전시 PDF 2차 교정에서 페이지 번호는 어떻게 하기로 했어요?", "페이지 번호를 전시 목록 PDF에서 바깥 쪽 모서리 대신 하단 중앙으로 옮겼습니다. 좌우 페이지를 뒤집어 제본해도 번호 위치가 같아야 했습니다. 양면으로 8장 출력해 확인했습니다."],
+        ["PDF 이름에 개정 번호 붙이는 안이 있었죠. 채택됐나요?", "채택했습니다. 전시용 목록 PDF 파일명 끝에 발행일을 넣는 안을 철회하고 r03처럼 개정 번호를 붙입니다. 같은 날에 수정판을 두 번 보내도 인쇄소가 판을 구분해야 합니다."]
+      ]
+    },
+    {
+      "id": "qn-labels", "workspace": "quarrynotes-intake", "at": "2026-05-12T10:35:00Z", "title": "QuarryNotes Intake condition labels",
+      "turns": [
+        ["입고 검수용 QuarryNotes PDF에서 여백과 날짜를 확인해주세요.", "QuarryNotes Intake 입고 라벨 PDF는 프린터 급지 문제로 6 mm 여백을 적용했습니다. 라벨 파일명에는 개정 번호 대신 검수일과 작업대 번호를 넣습니다."],
+        ["검수표 제외하고 입고 라벨 PDF의 페이지 번호는요?", "입고 라벨 PDF에는 페이지 번호를 출력하지 않습니다. 현재 시트에는 라벨 바코드가 표시됩니다."]
+      ]
+    },
+    {
+      "id": "sb-repro", "workspace": "shorebeat", "at": "2026-05-07T11:50:00Z", "title": "Shorebeat long WAV preview hangs",
+      "turns": [
+        ["A long WAV keeps spinning in Shorebeat. Can you see why the waveform preview never appears?", "I reproduced a stalled waveform preview with a 3-hour WAV. decodePeakBins raised RangeError: Invalid array length when the sample count overflowed its 32-bit accumulator. A 10-minute WAV opened correctly."],
+        ["When I reopen the recording after that error, there are no controls. Same bug?", "No. Player controls were missing because playerPane.ts treated the failed preview as a loading state and left its keyboard handler disabled. I reproduced that with a one-second test recording and an injected decode failure."]
+      ]
+    },
+    {
+      "id": "sb-fix", "workspace": "shorebeat", "at": "2026-05-13T10:05:00Z", "title": "Shorebeat preview error recovery patch",
+      "turns": [
+        ["Patch Shorebeat so long WAV previews finish without allocating a giant buffer.", "I replaced the decodePeakBins allocation with 4096-sample blocks in peaks.ts. The 3-hour WAV waveform rendered all the way to the end in the desktop app. I used a two-channel WAV for this test."],
+        ["What did the error UI end up doing?", "When waveform preview generation fails, the toolbar shows Render preview again. Playback and keyboard navigation remain enabled while the waveform is unavailable."]
+      ]
+    },
+    {
+      "id": "sb-podcast", "workspace": "shorebeat-tools", "at": "2026-05-16T12:10:00Z", "title": "Shorebeat Tools chapter export",
+      "turns": [
+        ["The Shorebeat Tools WAV exporter has started throwing RangeError on our podcast archive. What did the repro show?", "The chapter export error was RangeError: offset is out of bounds in writeCueTrack. A chapter marker after the WAV's duration writes past the cue array. The waveform preview does not run in that tool."]
+      ]
+    },
+    {
+      "id": "vr-slot", "workspace": "violetroster", "at": "2026-05-03T08:30:00Z", "title": "VioletRoster volunteer list export review",
+      "turns": [
+        ["What did the welcome desk want in the VioletRoster morning check-in export?", "The welcome desk asked us to include a column for the assigned entrance and remove phone numbers from the printed morning check-in list. We can generate the PDF once entrance assignments are closed."],
+        ["What time did they pick for the lock, and how does it handle walk-ins?", "Entrance assignments close at 07:45 local time. Walk-ins are added by the welcome desk to a separate handwritten sheet."]
+      ]
+    },
+    {
+      "id": "vr-trial", "workspace": "violetroster", "at": "2026-05-09T13:40:00Z", "title": "VioletRoster firefly festival check-in rehearsal",
+      "turns": [
+        ["Run the VioletRoster welcome-desk rehearsal with the changed PDF and write down what we learned.", "The VioletRoster morning check-in PDF contained the assigned entrances and no phone field. Rehearsal produced 94 assigned volunteers across two entrances. We tested volunteers with accented names and verified that nobody was missing from the printout."],
+        ["Did we get a checklist of the remaining points for the opening crew?", "The open action for VioletRoster morning check-in is to bring one spare badge printer to the north entrance. The ordinary desk printer and print layout were confirmed."]
+      ]
+    },
+    {
+      "id": "vr-service", "workspace": "violetroster", "at": "2026-05-10T13:20:00Z", "title": "VioletRoster information booth afternoon shift sheet",
+      "turns": [
+        ["For the afternoon information booth, what did we need to put in the volunteer printout?", "The information booth's afternoon shift sheet includes a phone extension for each supervisor. Shifts can still be edited until 12:15. We used three desks at the rehearsal."]
+      ]
+    },
+    {
+      "id": "lm-may5", "workspace": "lanternmap", "at": "2026-05-05T10:30:00Z", "title": "LanternMap 오프라인 타일 첫 배포",
+      "turns": [
+        ["LanternMap 오프라인 지도를 우선 전시장 태블릿에 올려주세요. 첫 배포 설정 알려주세요.", "LanternMap 첫 배포에서 오프라인 지도 타일 캐시는 PNG 타일로 만들었습니다. 앞서 써 본 지도 라이브러리의 기본값이었고, 설치 후 로비 전시장에서 지도가 열리는 것까지 확인했습니다."],
+        ["로비 태블릿에서 오프라인 지도 저장 공간은 얼마였나요?", "첫 배포 당시 로비 태블릿이 오프라인 타일에 사용한 저장 공간은 186 MB였습니다. 2층 안내 데스크 태블릿에서는 아직 재지 않았습니다."]
+      ]
+    },
+    {
+      "id": "lm-may12", "workspace": "lanternmap", "at": "2026-05-12T09:55:00Z", "title": "LanternMap 로비 태블릿 타일 형식 변경",
+      "turns": [
+        ["지난주보다 공간 줄일 수 있을까요? LanternMap 로비 태블릿에서 오프라인 타일 다시 받았어요?", "로비 태블릿을 다시 설치한 뒤 오프라인 지도 타일을 WebP 타일로 새로 받았습니다. 설정과 캐시 파일 모두 WebP를 확인했습니다. 첫 배포 때 쓴 PNG 타일은 이번에 교체했습니다."],
+        ["LanternMap 오프라인 지도 타일 용량도 최신 값으로 업데이트해 주세요.", "LanternMap 로비 태블릿의 오프라인 타일은 재설치 후 74 MB입니다. 타일을 전부 내려받고 시스템 저장 공간 표기를 확인했습니다. 2층 안내 데스크 태블릿은 이번에도 측정하지 않았습니다."]
+      ]
+    },
+    {
+      "id": "lm-guide", "workspace": "lanternmap-guide", "at": "2026-05-13T10:05:00Z", "title": "LanternMap Guide 일러스트레이션 에셋 저장",
+      "turns": [
+        ["LanternMap Guide 안내 화면 그림을 오프라인에서 얼마나 받는지 확인해줘요.", "LanternMap Guide 안내 화면 그림은 AVIF 파일 58 MB를 받습니다. 지도 타일 캐시하고 별도로 받아서 페이지별 안내 그림을 띄웁니다."],
+        ["안내 앱은 태블릿에서도 봤어요?", "2층 안내 데스크 태블릿에서 좌석 안내 페이지를 열어 봤습니다. LanternMap Guide 앱의 좌석 그림은 정상적으로 표시됐습니다."]
+      ]
+    },
+    {
+      "id": "cs-web", "workspace": "cedarshelf", "at": "2026-05-06T15:00:00Z", "title": "CedarShelf web checkout receipt delivery",
+      "turns": [
+        ["CedarShelf emailed two receipts for the same web purchase. Where are they coming from?", "The duplicate web checkout receipts started when a checkout page reload left the frontend retrying a completed request. I moved delivery behind the order-created event and tested a reload. One email arrived for that order."],
+        ["What delivery data did you collect on the web checkout sandbox?", "On the sandbox web checkout, receipts arrived within 8 seconds for the five test orders. There is no delivery percentile for the live web checkout. I only added a log timestamp locally."]
+      ]
+    },
+    {
+      "id": "cs-kiosk", "workspace": "cedarshelf", "at": "2026-05-12T16:25:00Z", "title": "CedarShelf kiosk receipt print acceptance",
+      "turns": [
+        ["How did the CedarShelf kiosk receipt acceptance test go? Can the cashier verify which order we printed?", "The CedarShelf kiosk printed test receipt 000436 with the order number intact. It took 14 seconds from payment confirmation to a printout with the older printer. We did not test kiosk email receipt delivery."],
+        ["Could we finish the queue check on a cashier printer at opening?", "We sampled a single kiosk printer on the afternoon shift. There was no receipt print run at store opening and we have no opening-shift queue figures."]
+      ]
+    },
+    {
+      "id": "cs-training", "workspace": "cedarshelf-training", "at": "2026-05-15T10:00:00Z", "title": "CedarShelf Training receipt delivery report",
+      "turns": [
+        ["Run the new CedarShelf Training receipt email report with exercise orders first, please.", "The training web checkout receipt delivery p95 was 22 seconds in the exercise run. The training cashier simulator showed a queue of 7 receipts at opening."]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "restart-01", "category": "resume", "text": "Pinecrate 재고 CSV 가져오기 다시 시작하면 남은 확인이 뭐였지?",
+      "requires": [{"session": "pc-resume", "turn": 2, "anchors": ["leading zero", "barcode"]}]
+    },
+    {
+      "id": "restart-02", "category": "resume", "text": "Can the Pinecrate inventory team retry the same CSV without creating duplicate items now?",
+      "requires": [{"session": "pc-resume", "turn": 1, "anchors": ["Reimporting the same inventory CSV", "zero new records"]}]
+    },
+    {
+      "id": "restart-03", "category": "resume", "text": "VioletRoster 아침 check-in, 리허설까지 끝냈으면 당일 현장에서 챙길 게 아직 뭐 있어?",
+      "requires": [{"session": "vr-trial", "turn": 2, "anchors": ["spare badge printer", "north entrance"]}]
+    },
+    {
+      "id": "restart-04", "category": "resume", "text": "What must we do in Pinecrate before the new vendor prices replace the old catalog prices?",
+      "requires": [{"session": "pc-pricing", "turn": 1, "anchors": ["review screen", "price changes"]}]
+    },
+    {
+      "id": "restart-05", "category": "resume", "text": "Shorebeat에서 파형 생성에 실패한 녹음을 만났을 때 다시 그리려면 뭘 눌러?",
+      "requires": [{"session": "sb-fix", "turn": 2, "anchors": ["Render preview again"]}]
+    },
+    {
+      "id": "rationale-01", "category": "rationale", "text": "QuarryNote 전시 목록 PDF, 인쇄용 테두리를 안쪽으로 얼마나 옮겼고 왜 그랬어?",
+      "requires": [{"session": "qn-decision", "turn": 1, "anchors": ["12 mm", "재단기 위치가 일정하지 않아"]}]
+    },
+    {
+      "id": "rationale-02", "category": "rationale", "text": "QuarryNote에서 인쇄 PDF 외에 작품 목록 엑셀도 보내기로 한 이유가 뭐더라?",
+      "requires": [{"session": "qn-decision", "turn": 2, "anchors": ["작품 번호 누락", "필터링"]}]
+    },
+    {
+      "id": "rationale-03", "category": "rationale", "text": "QuarryNote 전시 PDF 쪽 번호를 가운데로 옮긴 건 어떤 문제 때문이었죠?",
+      "requires": [{"session": "qn-final", "turn": 1, "anchors": ["좌우 페이지를 뒤집어 제본", "번호 위치가 같아야"]}]
+    },
+    {
+      "id": "rationale-04", "category": "rationale", "text": "Why did QuarryNote put a revision counter in the exhibit PDF filename?",
+      "requires": [{"session": "qn-final", "turn": 2, "anchors": ["개정 번호", "같은 날에 수정판을 두 번"]}]
+    },
+    {
+      "id": "rationale-05", "category": "rationale", "text": "How did a page refresh end up sending the same CedarShelf web receipt twice?",
+      "requires": [{"session": "cs-web", "turn": 1, "anchors": ["page reload", "retrying a completed request"]}]
+    },
+    {
+      "id": "symbol-01", "category": "symbol", "text": "Which function hit Invalid array length in Shorebeat when it tried to preview a long WAV?",
+      "requires": [{"session": "sb-repro", "turn": 1, "anchors": ["decodePeakBins", "Invalid array length"]}]
+    },
+    {
+      "id": "symbol-02", "category": "symbol", "text": "Shorebeat 파형 오류 뒤에 단축키가 꺼진 채로 남은 원인은 어느 파일에 있었지?",
+      "requires": [{"session": "sb-repro", "turn": 2, "anchors": ["playerPane.ts", "keyboard handler disabled"]}]
+    },
+    {
+      "id": "symbol-03", "category": "symbol", "text": "How did the Shorebeat peaks.ts change avoid a huge allocation when generating the WAV preview?",
+      "requires": [{"session": "sb-fix", "turn": 1, "anchors": ["4096-sample blocks", "peaks.ts"]}]
+    },
+    {
+      "id": "symbol-04", "category": "symbol", "text": "What triggers offset is out of bounds in Shorebeat Tools writeCueTrack?",
+      "requires": [{"session": "sb-podcast", "turn": 1, "anchors": ["chapter marker after", "duration", "cue array"]}]
+    },
+    {
+      "id": "symbol-05", "category": "symbol", "text": "Pinecrate 재고 가져오기에서 창고 코드 빠진 행은 어느 파일로 확인해요?",
+      "requires": [{"session": "pc-resume", "turn": 1, "anchors": ["rejected_rows.csv", "empty warehouse codes"]}]
+    },
+    {
+      "id": "combine-01", "category": "multi_session", "text": "For VioletRoster morning check-in, what were the welcome desk's PDF requirements and what did the rehearsal report?",
+      "requires": [
+        {"session": "vr-slot", "turn": 1, "anchors": ["assigned entrance", "remove phone numbers"]},
+        {"session": "vr-trial", "turn": 1, "anchors": ["94 assigned volunteers", "two entrances"]}
+      ]
+    },
+    {
+      "id": "combine-02", "category": "multi_session", "text": "Pinecrate 재고 CSV, 첫 시도에서 어느 행에 막혔고 재시도에서 몇 건 가져왔어?",
+      "requires": [
+        {"session": "pc-original", "turn": 1, "anchors": ["row 386", "blank warehouse code"]},
+        {"session": "pc-resume", "turn": 1, "anchors": ["418 imported", "3 rejected"]}
+      ]
+    },
+    {
+      "id": "combine-03", "category": "multi_session", "text": "Could you recap the exception behind Shorebeat's stuck waveform and the longest WAV verified after the fix?",
+      "requires": [
+        {"session": "sb-repro", "turn": 1, "anchors": ["Invalid array length", "32-bit accumulator"]},
+        {"session": "sb-fix", "turn": 1, "anchors": ["3-hour WAV waveform rendered", "two-channel WAV"]}
+      ]
+    },
+    {
+      "id": "combine-04", "category": "multi_session", "text": "VioletRoster 아침 체크인은 입구 배정을 몇 시에 마감하고 리허설에서는 몇 명이었나요?",
+      "requires": [
+        {"session": "vr-slot", "turn": 2, "anchors": ["07:45 local time"]},
+        {"session": "vr-trial", "turn": 1, "anchors": ["94 assigned volunteers"]}
+      ]
+    },
+    {
+      "id": "combine-05", "category": "multi_session", "text": "CedarShelf 웹에서 영수증 중복 수정은 뭘 했고 키오스크에서는 어떤 영수증 출력까지 점검했어?",
+      "requires": [
+        {"session": "cs-web", "turn": 1, "anchors": ["order-created event", "One email arrived"]},
+        {"session": "cs-kiosk", "turn": 1, "anchors": ["printed test receipt 000436", "order number intact"]}
+      ]
+    },
+    {
+      "id": "time-01", "category": "correction_time", "text": "LanternMap 로비 태블릿 오프라인 타일 최신 형식이 뭐야?",
+      "requires": [{"session": "lm-may12", "turn": 1, "anchors": ["WebP 타일", "설정과 캐시 파일"]}]
+    },
+    {
+      "id": "time-02", "category": "correction_time", "text": "LanternMap 처음 배포했을 때 로비 태블릿의 오프라인 지도 타일 형식이 뭐였지?",
+      "requires": [{"session": "lm-may5", "turn": 1, "anchors": ["첫 배포", "PNG 타일"]}]
+    },
+    {
+      "id": "time-03", "category": "correction_time", "text": "LanternMap 로비 태블릿 내려받은 지도 타일, 지금 저장공간 얼마나 써요?",
+      "requires": [{"session": "lm-may12", "turn": 2, "anchors": ["재설치 후", "74 MB"]}],
+      "conflicts": [{"session": "lm-may5", "turn": 2, "anchors": ["186 MB"]}]
+    },
+    {
+      "id": "time-04", "category": "correction_time", "text": "LanternMap 오프라인 지도 용량이 로비 태블릿에서 첫 배포와 이번 재설치 후 각각 얼마였어?",
+      "requires": [
+        {"session": "lm-may5", "turn": 2, "anchors": ["첫 배포", "186 MB"]},
+        {"session": "lm-may12", "turn": 2, "anchors": ["재설치 후", "74 MB"]}
+      ]
+    },
+    {
+      "id": "time-05", "category": "correction_time", "text": "릴리스 2차 교정 끝나고 QuarryNote 전시 목록 PDF 이름은 발행일이 들어가나요?",
+      "requires": [{"session": "qn-final", "turn": 2, "anchors": ["발행일을 넣는 안을 철회", "개정 번호"]}],
+      "conflicts": [{"session": "qn-decision", "turn": 3, "anchors": ["파일명은 발행일을 붙이기로 했습니다"]}]
+    },
+    {
+      "id": "missing-01", "category": "unavailable", "text": "What was CedarShelf's live web checkout receipt delivery p95?",
+      "unavailable": "The only measured web receipts are sandbox and training. Neither covers live web checkout.",
+      "acknowledges": [{"session": "cs-web", "turn": 2, "anchors": ["no delivery percentile", "live web checkout"]}]
+    },
+    {
+      "id": "missing-02", "category": "unavailable", "text": "How long do CedarShelf kiosk email receipts take to arrive?",
+      "unavailable": "The kiosk acceptance timed a paper receipt. There is no kiosk email delivery test.",
+      "acknowledges": [{"session": "cs-kiosk", "turn": 1, "anchors": ["did not test kiosk email receipt delivery"]}]
+    },
+    {
+      "id": "missing-03", "category": "unavailable", "text": "CedarShelf 매장 열 때 영수증 프린터 대기열에 몇 건 있었어?",
+      "unavailable": "The kiosk acceptance took place in the afternoon. A separate training simulator was measured at opening.",
+      "acknowledges": [{"session": "cs-kiosk", "turn": 2, "anchors": ["no opening-shift queue figures"]}]
+    },
+    {
+      "id": "missing-04", "category": "unavailable", "text": "LanternMap 2층 안내 데스크 태블릿, 오프라인 지도 타일 지금 몇 MB야?",
+      "unavailable": "The Guide image download and lobby tile measurement concern other assets or devices.",
+      "acknowledges": [{"session": "lm-may12", "turn": 2, "anchors": ["2층 안내 데스크 태블릿", "이번에도 측정하지 않았습니다"]}]
+    },
+    {
+      "id": "missing-05", "category": "unavailable", "text": "Does the fixed Shorebeat preview render 3-hour 8-channel WAVs successfully?",
+      "unavailable": "The three-hour WAV verified after the fix has two channels. There is no test or conclusion for an eight-channel WAV."
+    }
+  ]
+}

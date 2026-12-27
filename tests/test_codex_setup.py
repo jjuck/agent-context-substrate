@@ -310,6 +310,13 @@ def test_doctor_codex_warns_about_recent_workspace_guard_skips(tmp_path: Path) -
     assert "cwd outside configured project_root" in "\n".join(report.messages)
     assert "allowed_workspace_roots" in "\n".join(report.messages)
 
+    with event_log.open("a", encoding="utf-8") as events:
+        events.write(json.dumps({"status": "enqueued", "cwd": str(project_root)}) + "\n")
+        events.write(json.dumps({"status": "skipped", "detail": "cwd outside configured allowed_workspace_roots",
+                                 "cwd": str(tmp_path / "private")}) + "\n")
+    report = doctor_codex(codex_home=codex_home, project_root=project_root, wiki_root=wiki_root)
+    assert report.checks["codex_hook_recent_workspace_skips"] == "ok"
+
 
 @pytest.mark.usefixtures("no_machine_codex_cli")
 def test_diagnose_codex_fix_recreates_safe_missing_codex_files(tmp_path: Path) -> None:
@@ -353,6 +360,7 @@ def test_setup_codex_user_hook_requires_explicit_opt_in(tmp_path: Path) -> None:
     plugin_dir = codex_home / "plugins" / "agent-context-substrate"
     assert json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8")) == {"hooks": {}}
     assert result.doctor_report.checks["codex_user_hook_installed"] == "ok"
+    assert result.doctor_report.checks["codex_plugin_registered"] == "not-required"
     assert "--install-user-hook" in "\n".join(result.actions)
 
 

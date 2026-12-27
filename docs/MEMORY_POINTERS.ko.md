@@ -44,6 +44,8 @@ agent-context-substrate memory-index --project-root . --project-id acs --rebuild
 
 `--revision`은 연결 명세의 판을 지정한다. `--as-of`는 시간대가 있는 ISO 시각으로 당시의 연결 명세와 정정 원장을 함께 조회한다. 원문은 별도 보관하지 않으므로 과거 판도 파일과 지문이 일치해야 열린다.
 
+Atom은 요약에서 뽑은 결정이나 주장처럼 근거와 연결된 정보 한 건이다. 저장된 `content_key`는 문장의 표기를 정리한 뒤 계산한 식별값이다. 예전 자료에 이 값이 없으면 현재 문장으로 계산한다. 값이 있는데 문장과 일치하지 않으면 해당 행을 검색 결과에서 제외하고, 연결된 구간을 열 때는 `unavailable`을 반환한다. 원문과 승인된 정정 내역을 먼저 확인한다. 색인을 다시 만들어도 잘못 저장된 문장과 식별값이 복구되지는 않는다.
+
 | 상태 | 의미 |
 |---|---|
 | ok / archived | 현재 파일 또는 압축 원본에서 지문이 일치한 메시지만 반환 |
@@ -94,11 +96,44 @@ agent-context-substrate search-knowledge --project-root . --memory-project acs -
 
 ```powershell
 python scripts/benchmark_memory.py --split development --repeats 3
-python scripts/benchmark_memory.py --split holdout --repeats 3
+python scripts/benchmark_memory.py --split development --auto --interleave --repeats 10
+python scripts/benchmark_memory.py --split holdout --interleave --repeats 10
+python scripts/benchmark_memory.py --split holdout --auto --interleave --repeats 10
 python -m pytest -q tests/test_memory_search.py tests/test_memory_pointers.py
 ```
 
 기존 0B 합성 자료를 시점에 따라 필터링한 뒤 임시 폴더에서 원문 구간을 만든다. 자료 본문의 한영 주제 표제를 작업 제목으로 쓰고, 별도 시험용 작업공간은 연결하지 않는다. 앞뒤 세션이 명시된 기록만 continues로 연결한다. 이 작업은 질의 및 정답 라벨을 읽지 않는다. 프로젝트 범위와 제목이라는 추가 정보가 있으므로 기존 검색 대비 차이 전체를 관계 그래프 효과로 해석할 수 없다.
+
+### 2026-12-27 설치 후보 재측정
+
+`--interleave`는 같은 질문의 다섯 검색 경로를 번갈아 실행한다. 5회 단위로 각 경로가 실행되는 순번을 맞춘다. 10회면 어느 경로 직후에 실행하는지도 균형을 이룬다. 첫 검색 결과를 채점하고 반복 중 순위나 근거가 바뀌면 `conditions.stable`을 거짓으로 기록하고 종료 코드 1을 반환한다. 아래는 저장소에서 빌드한 휠을 직접 실행하는 명령이다.
+
+```powershell
+$wheel = (Get-ChildItem dist/quality-v25/*.whl).FullName
+@'
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_path("scripts/benchmark_memory.py", run_name="__main__")
+'@ | python -I -B - $wheel --split holdout --auto --interleave --repeats 10
+```
+
+[동일 후보 휠](QUALITY_VALIDATION.ko.md)로 일반 혼합 검색과 작업 트리·관계·구간 경로를 비교했다. Windows Python 3.13에서 12,000자 한도, 질문당 10회 교차 실행의 중앙값, 자동 구간 분할을 적용한 검증 결과다. 회수는 허용된 근거를 하나 이상 찾은 문항 수, 전체 근거는 필요한 것을 모두 찾은 문항 수다.
+
+| 방식 | 회수@5 | 전체 근거@5 | MRR | 금지@10 | 답 없을 때 빈 결과 | p50 / p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| 일반 혼합 | 25/25 | 25/25 | 0.96 | 0/25 | 5/5 | 11.455 / 19.982 |
+| 최근 3개 세션 | 0/25 | 0/25 | 0.00 | 0/25 | 0/5 | 7.512 / 8.429 |
+| 작업 트리 | 25/25 | 25/25 | 0.98 | 0/25 | 5/5 | 11.298 / 14.699 |
+| 관계 확장 | 25/25 | 25/25 | 0.98 | 0/25 | 5/5 | 11.487 / 14.774 |
+| 구간 재정렬 | 25/25 | 25/25 | 0.96 | 0/25 | 5/5 | 11.210 / 14.541 |
+
+검증 자료에서 일반 혼합 검색 대비 p95 변화는 작업 트리 −26.4%, 관계 확장 −26.1%, 구간 재정렬 −27.2%다. 그래프를 읽는 데 걸린 시간의 p95와 각 검색 경로 p95의 비율은 작업 트리 1.485ms(10.1%), 관계 확장 1.508ms(10.2%), 구간 재정렬 1.533ms(10.5%)다. 이 비율은 서로 다른 두 분포의 95% 지점으로 계산했다.
+
+수동 구간의 검증 자료에서는 일반 혼합 18.987ms, 구간 재정렬 13.886ms로 측정됐다. 회수·MRR·금지·빈 결과는 자동 분할 때와 같았다. 자동 분할 개발 자료의 일반 혼합은 19.121ms, 구간 재정렬은 13.818ms였다. 세 실행 모두 반복 간 순위와 근거가 일정했다. 이 자료에서 관계 확장으로 추가 적중은 확인되지 않았다. 최근 세션 경로는 질의와 무관하게 최근 기록을 전달한다.
+
+경로별로 모아서 세 번씩 실행한 이전 측정에서는 자동 분할 검증 자료의 일반 혼합과 구간 재정렬 p95가 v18에서 17.474→38.983ms, v19에서 112.453→33.258ms로 엇갈렸다. 단일 실행의 수치로 개선 폭을 판단하기 어려워 교차 방식으로 다시 측정했다. v19부터 프로젝트와 근거를 한 번 확인한 결과는 같은 검색 안에서 재사용하고, 순위만 필요한 중간 단계에서는 미리보기를 만들지 않는다. 전역 기본값과 저장 방식은 유지한다.
+
+### 초기 구현 때의 기록
 
 Windows Python 3.13, Hybrid, 12,000자, 질의별 3회 중앙값을 사용한 합성 검증 결과다. 지연은 장비와 실행 시점에 따라 달라진다.
 

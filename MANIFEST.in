@@ -1,0 +1,29 @@
+# A source archive must be able to run its own tests. Keep private ACS
+# projects, captured sessions and local configuration outside this list.
+include README.ko.md CHANGELOG.md
+include docs/*.md docs/plans/*.md
+include docs/index.html docs/site/index.html docs/site/README.md docs/site/preview.png docs/site/provenance.json
+include scripts/setup-codex-windows.ps1 scripts/verify_install.py
+include scripts/audit_desktop_stops.py scripts/verify_quality.py
+include scripts/benchmark_memory.py scripts/benchmark_recall.py scripts/benchmark_retrieval.py scripts/benchmark_wiki.py
+include tests/fixtures/independent_recall/software.json
+include scripts/compare_retrieval_eval.py scripts/evaluate_episode_quality.py scripts/evaluate_independent_recall.py
+include tests/browser_ui.py tests/export_helpers.py
+include tests/fixtures/episode_quality/.gitattributes tests/fixtures/independent_recall/.gitattributes
+include tests/fixtures/episode_quality/README.md tests/fixtures/episode_quality/development.json
+include tests/fixtures/episode_quality/admission.json tests/fixtures/episode_quality/software.json
+include tests/fixtures/independent_recall/README.md tests/fixtures/independent_recall/corpus.json
+include tests/fixtures/independent_recall/admission.json
+include tests/fixtures/independent_recall/korean.json
+include tests/fixtures/independent_recall/fresh.json
+include tests/fixtures/independent_recall/field.json
+include tests/fixtures/independent_recall/engineering.json
+include tests/fixtures/independent_recall/operations.json
+include tests/fixtures/independent_recall/continuity.json
+include tests/fixtures/retrieval_eval/baseline.*.json tests/fixtures/retrieval_eval/queries.jsonl
+include tests/fixtures/retrieval_eval/project/data/atoms/claims.jsonl tests/fixtures/retrieval_eval/project/data/atoms/lifecycle.jsonl
+recursive-include tests/fixtures/retrieval_eval/wiki *.md
+include tests/fixtures/retrieval_eval_0b/baseline.*.json tests/fixtures/retrieval_eval_0b/queries.jsonl
+include tests/fixtures/retrieval_eval_0b/snapshot.json
+include tests/fixtures/retrieval_eval_0b/project/data/atoms/claims.jsonl tests/fixtures/retrieval_eval_0b/project/data/atoms/lifecycle.jsonl
+global-exclude *.py[cod] __pycache__ .env local_config.json *.sqlite *.sqlite3

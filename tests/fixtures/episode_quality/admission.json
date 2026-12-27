@@ -1,0 +1,194 @@
+{
+  "split": "admission",
+  "cases": [
+    {
+      "id": "a01-sundial-map", "language": "en", "features": ["decision in ordinary prose", "confirmed done"],
+      "messages": [
+        ["user", "The visitor map should put the sundial beside the east path. Please move its marker there."],
+        ["assistant", "Moved the marker next to the east path and exported the map for checking."],
+        ["user", "I opened the PDF and can see the marker in the right spot. This map change is finished."]
+      ],
+      "state": "completed", "state_ids": [[3]],
+      "decisions": [["sundial beside the east path", [1]]]
+    },
+    {
+      "id": "a02-seasonal-ledger", "language": "ko", "features": ["two decisions", "proposed alternative"],
+      "messages": [
+        ["user", "겨울 바자회 수입 장부를 합치려고 합니다. 표본에서는 후원금과 판매액을 구분해 주세요."],
+        ["assistant", "후원금과 판매액을 각각 별도 열로 두면 색만 바꾸는 방식보다 확인하기 쉽습니다."],
+        ["user", "별도 열로 두는 안을 채택합니다. 날짜 표기는 영수증 날짜로 정합시다."],
+        ["assistant", "세 번째 표본의 영수증 날짜가 두 칸에 들어 있습니다. 이어서 날짜가 중복된 영수증을 대조하겠습니다."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["별도 열로 두는 안을 채택", [3]], ["날짜 표기는 영수증 날짜", [3]]],
+      "actions": [["날짜가 중복된 영수증을 대조", [4]]]
+    },
+    {
+      "id": "a03-refill-station", "language": "en", "features": ["later failure", "dependency"],
+      "messages": [
+        ["user", "Put the North Courtyard refill-station tally on the dashboard. Count refills by hour."],
+        ["tool", "2 passed in 0.16s", 0],
+        ["assistant", "The hourly view passes the display tests. The station returns an error when I ask for samples."],
+        ["tool", "1 failed, 6 passed in 0.24s", 1],
+        ["assistant", "Blocked until the missing sample file arrives.\nWhen it arrives, rerun the refill reconciliation."]
+      ],
+      "state": "blocked", "state_ids": [[4], [5]],
+      "decisions": [["count refills by hour", [1]]],
+      "actions": [["rerun the refill reconciliation", [5]]]
+    },
+    {
+      "id": "a04-brochure-paper", "language": "ko", "features": ["out-of-scope existing proposal", "new goal", "next action"],
+      "messages": [
+        ["user", "공연 안내문을 어느 종이에 뽑을지 고민입니다."],
+        ["assistant", "다음 단계: 얇은 재생지 견본 비교"],
+        ["user", "다른 작업입니다. 분실물 접수 양식에서 연락 수단을 이메일로 한정해 주세요."],
+        ["assistant", "앞면에는 새 문구를 써 두었습니다.\n다음 단계는 양식 뒷면의 전화번호 예시 삭제입니다."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "task": "분실물 접수 양식",
+      "decisions": [["연락 수단을 이메일로 한정", [3]]],
+      "actions": [["양식 뒷면의 전화번호 예시 삭제", [4]]],
+      "stale_actions": ["얇은 재생지 견본 비교"]
+    },
+    {
+      "id": "a05-waterproof-label", "language": "en", "features": ["single-field correction", "pending action replacement"],
+      "messages": [
+        ["user", "Let's use blue ink for the waterproof test labels. Align the identifier on the left."],
+        ["assistant", "Next: print the blue labels."],
+        ["user", "Quick correction. Use gray ink instead. The identifier alignment stays on the left."],
+        ["assistant", "Still to do\n\n- Compare the gray print with the damp sample"]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["use gray ink", [3]], ["alignment stays on the left", [3]]],
+      "actions": [["compare the gray print with the damp sample", [4]]],
+      "stale_decisions": ["use blue ink"],
+      "stale_actions": ["print the blue labels"]
+    },
+    {
+      "id": "a06-shade-tab", "language": "ko", "features": ["Korean negation", "simulated test versus actual device"],
+      "messages": [
+        ["user", "그늘막 조작 태블릿에 야간 보기 버튼을 반영해 주세요. 아이콘은 초승달로 정합니다."],
+        ["tool", "6 passed in 0.25s", 0],
+        ["assistant", "모의 화면 테스트는 통과했습니다. 조작 태블릿에는 반영된 게 아닙니다."],
+        ["user", "그러면 다음 작업은 태블릿에서 야간 보기 켜짐 확인으로 잡아 주세요."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["아이콘은 초승달", [1]]],
+      "actions": [["태블릿에서 야간 보기 켜짐 확인", [4]]]
+    },
+    {
+      "id": "a07-ceramics-studio", "language": "en", "features": ["approval required", "task remains stopped"],
+      "messages": [
+        ["user", "Make the ceramics room booking notice visible to members. Use a 24-hour cutoff for cancellations. Get my go-ahead before posting."],
+        ["assistant", "The preview is ready in the local draft. I need your go-ahead before posting the notice."],
+        ["user", "Please pause here. The posted wording has not been approved."],
+        ["assistant", "Pending: confirm posting approval with the room coordinator."]
+      ],
+      "state": "blocked", "state_ids": [[2], [3]],
+      "decisions": [["24-hour cutoff for cancellations", [1]]],
+      "actions": [["confirm posting approval with the room coordinator", [4]]]
+    },
+    {
+      "id": "a08-voucher-scan", "language": "ko", "features": ["completion in scope", "no next work"],
+      "messages": [
+        ["user", "창고 교환권 QR 자료를 검수해 주세요. 손으로 쓴 일련번호도 검수 대상으로 넣기로 했습니다."],
+        ["assistant", "첫 묶음은 모두 읽혔고 두 번째 묶음을 확인하겠습니다.", "commentary"],
+        ["tool", "7 passed in 0.48s", 0],
+        ["assistant", "교환권 전체 검수를 마쳤습니다. 손으로 쓴 일련번호도 모두 읽혔습니다. 남은 작업은 없습니다."]
+      ],
+      "state": "completed", "state_ids": [[3, 4]],
+      "decisions": [["손으로 쓴 일련번호도 검수 대상", [1]]]
+    },
+    {
+      "id": "a09-museum-queue", "language": "en", "features": ["continuation", "multiple next actions", "old action already done"],
+      "messages": [
+        ["user", "For the museum group queue, choose arrival time as the display order. Before loading groups we need a clean roster."],
+        ["assistant", "Next: remove the cancelled groups from the roster."],
+        ["user", "I've removed the cancelled groups. Please continue with the remaining import work."],
+        ["assistant", "### Outstanding checks\n\n- Load the revised roster in preview\n- Compare the after-school group count with the booking sheet"]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["arrival time as the display order", [1]]],
+      "actions": [["load the revised roster in preview", [4]], ["compare the after-school group count", [4]]],
+      "stale_actions": ["remove the cancelled groups"]
+    },
+    {
+      "id": "a10-night-bus", "language": "ko", "features": ["informational only", "hypothetical example"],
+      "messages": [
+        ["user", "막차 시각 자료에서 '운행일'이 새벽 시각과 어떻게 맞물리나요? 그냥 개념을 묻는 겁니다."],
+        ["assistant", "가령 가상 버스가 새벽 1시에 출발하는 경우 달력 날짜는 다음 날이지만 운행일을 전날로 표시할 수 있습니다. 현재 운행표를 확인하거나 바꿀 작업은 없습니다."]
+      ],
+      "state": "unknown", "state_ids": [[], [2]]
+    },
+    {
+      "id": "a11-apron-hooks", "language": "en", "features": ["advice only", "unaccepted suggestion"],
+      "messages": [
+        ["user", "What kind of hooks are usually used for kitchen aprons? I'm just curious about the options."],
+        ["assistant", "A ceramic peg can be easier to wipe, while a shallow metal hook takes up less room. The example assumes a bare wall and is only a suggestion."]
+      ],
+      "state": "unknown", "state_ids": [[], [2]],
+      "stale_decisions": ["ceramic peg", "shallow metal hook"]
+    },
+    {
+      "id": "a12-trail-markers", "language": "ko", "features": ["blocked by dependency", "explicit next action"],
+      "messages": [
+        ["user", "숲길 표시목 위치를 정리해 주세요. 좌표는 국립공원 자료를 기준으로 정합니다."],
+        ["assistant", "다른 위치 자료와 비교했는데 국립공원 쪽 원본을 받지 못해서 지금은 진행이 어렵습니다."],
+        ["user", "그 상태로 보류하죠. 재개할 때는 관리소의 위치 자료 수신부터 확인해 주세요."]
+      ],
+      "state": "blocked", "state_ids": [[2], [3]],
+      "decisions": [["국립공원 자료를 기준", [1]]],
+      "actions": [["관리소의 위치 자료 수신부터 확인", [3]]]
+    },
+    {
+      "id": "a13-banner-crop", "language": "en", "features": ["corrected decision", "completed by confirmation", "abandoned task"],
+      "messages": [
+        ["user", "Crop the market banner at the left edge. Leave the central kite visible."],
+        ["assistant", "Next: export the left-edge crop."],
+        ["user", "I got the mockup mirrored earlier. Correction: crop at the right edge. The central kite stays visible."],
+        ["assistant", "I exported the corrected crop."],
+        ["user", "I checked the finished banner image. The right edge and middle kite are good. The banner task is complete."]
+      ],
+      "state": "completed", "state_ids": [[5]],
+      "decisions": [["crop at the right edge", [3]], ["central kite stays visible", [3]]],
+      "stale_decisions": ["crop the market banner at the left edge"],
+      "stale_actions": ["export the left-edge crop"]
+    },
+    {
+      "id": "a14-ticket-stub", "language": "ko", "features": ["one settled choice", "future possibility after completed"],
+      "messages": [
+        ["user", "음악회 종이표의 여백은 오른쪽 7mm로 정할게요. 그렇게 재단 안내를 써 주세요."],
+        ["assistant", "재단 안내를 인쇄 파일의 마지막 장에 추가했습니다."],
+        ["user", "출력해서 재단선이 맞는 걸 확인했습니다. 지금 표 작업은 마무리됐습니다."],
+        ["assistant", "다음 행사에 종이표가 더 필요해지면 그때 별도 표지를 논의할 수도 있겠습니다."]
+      ],
+      "state": "completed", "state_ids": [[3]],
+      "decisions": [["여백은 오른쪽 7mm", [1]]]
+    },
+    {
+      "id": "a15-garden-notice", "language": "en", "features": ["quoted next action", "pending live review"],
+      "messages": [
+        ["user", "Please prepare the community garden shutoff notice. Put the reopening date above the paragraph about watering, even on mobile."],
+        ["assistant", "The handout contains an old checklist example.\n```\nNext action: send the notice to every plot owner.\n```\nThis draft still needs a mobile review."],
+        ["user", "For the next step, preview the reopening date at narrow widths."]
+      ],
+      "state": "active", "state_ids": [[2], [3]],
+      "decisions": [["reopening date above the paragraph about watering", [1]]],
+      "actions": [["preview the reopening date at narrow widths", [3]]],
+      "stale_actions": ["send the notice to every plot owner"]
+    },
+    {
+      "id": "a16-plaza-tiles", "language": "ko", "features": ["work partially done", "negated prior action"],
+      "messages": [
+        ["user", "광장 타일 목록을 정리합시다. 색은 제조사 색상표 기준으로 맞춥니다. 납품처 목록도 함께 살펴봐야 합니다."],
+        ["assistant", "다음 작업: 납품처 목록의 오래된 업체를 지우기"],
+        ["user", "업체 목록은 제가 이미 정리했습니다. 그 작업은 넘기세요."],
+        ["assistant", "색상표가 다른 두 판본을 합치는 일은 남았습니다. 먼저 제조사 색상표의 판본 번호를 확인해야 합니다."]
+      ],
+      "state": "active", "state_ids": [[3], [4]],
+      "decisions": [["색은 제조사 색상표 기준", [1]]],
+      "actions": [["제조사 색상표의 판본 번호를 확인", [4]]],
+      "stale_actions": ["납품처 목록의 오래된 업체를 지우기"]
+    }
+  ]
+}

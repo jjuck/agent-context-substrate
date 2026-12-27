@@ -16,8 +16,10 @@ from .artifact_pipeline import (
     export_promotion_candidates,
     load_promotion_candidates,
 )
+from .codex_hook import _restricted_workspace_scope, _workspace_is_allowed
 from .codex_source import (
     CodexThreadRecord,
+    CodexWorkspaceMismatch,
     build_codex_session_bundle,
     discover_codex_threads,
     export_codex_session_bundle,
@@ -158,7 +160,7 @@ def _current_codex_thread_fingerprint(
     return next(
         (
             thread.fingerprint
-            for thread in discover_codex_threads(codex_home=codex_home, include_archived=True)
+            for thread in discover_codex_threads(codex_home=codex_home, include_archived=True, thread_id=thread_id)
             if thread.thread_id == thread_id
         ),
         None,
@@ -220,6 +222,17 @@ def run_codex_thread_finalize_pipeline(
     if bool(expected_config_digest) != bool(runtime_plugin_root):
         raise ValueError("expected_config_digest and runtime_plugin_root must be provided together")
 
+    workspace_allowed = None
+    if runtime_plugin_root:
+        config = load_codex_runtime_config(runtime_plugin_root)
+        if codex_config_digest(config) != expected_config_digest:
+            raise CodexConfigChangedError("canonical Codex runtime config changed before finalization")
+        if _restricted_workspace_scope(config):
+            # This policy belongs only to a hook invocation. Manual imports
+            # and other adapters have their own selection rules.
+            def workspace_allowed(cwd: object) -> bool:
+                return _workspace_is_allowed(config, cwd=cwd, project_root=project_root_path)
+
     def ensure_fresh_inputs() -> None:
         _assert_codex_thread_fingerprint(
             thread_id=thread_id,
@@ -259,6 +272,7 @@ def run_codex_thread_finalize_pipeline(
             freshness_guard=freshness_guard,
             source_fingerprint=captured_fingerprint,
             config_digest=expected_config_digest,
+            workspace_allowed=workspace_allowed,
         )
 
 
@@ -289,6 +303,7 @@ def _run_codex_thread_finalize_pipeline_unlocked(
     source_fingerprint: dict[str, int | str],
     llm_hints: dict[str, object] | None = None,
     config_digest: str | None,
+    workspace_allowed: Callable[[object], bool] | None = None,
     session_loader: Callable[[Path], tuple[SessionBundle, Path]] | None = None,
     macro_context: str | None = None,
 ) -> IntegrationResult:
@@ -313,7 +328,10 @@ def _run_codex_thread_finalize_pipeline_unlocked(
                     thread_id=thread_id,
                     codex_home=codex_home_path,
                     max_tool_output_chars=max_tool_output_chars,
+                    workspace_allowed=workspace_allowed,
                 )
+                if workspace_allowed and freshness_guard is not None:
+                    freshness_guard()
                 raw_export_path = export_codex_session_bundle(bundle=session_bundle, project_root=paths.project_root)
             else:
                 session_bundle, raw_export_path = session_loader(paths.project_root)
@@ -436,6 +454,10 @@ def _run_codex_thread_finalize_pipeline_unlocked(
                 wiki_patch_markdown_path=wiki_auto_result.patch_markdown_path if wiki_auto_result is not None else None,
                 wiki_apply_result=wiki_auto_result.apply_result if wiki_auto_result is not None else None,
             )
+        except CodexWorkspaceMismatch:
+            # A scope rejection is not a failed export. Do not replace the
+            # receipt of an earlier eligible turn or create a new ledger row.
+            raise
         except Exception as exc:
             ledger.mark_failed(
                 session_id=thread_id,

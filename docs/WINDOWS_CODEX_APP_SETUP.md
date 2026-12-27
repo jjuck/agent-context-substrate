@@ -20,7 +20,9 @@ Use this guide to install ACS, review hook trust, and diagnose local setup. ACS 
 | Plugin registry | `agent-context-substrate@personal` in `codex plugin list` (may appear under `Personal` or `Created by you`) |
 | User hook (explicit opt-in) | `<CODEX_HOME>\hooks.json` |
 
-`project_root` is the ACS artifact root, not a workspace boundary. New installs use `workspace_scope="all"`, so a Stop in ordinary Codex workspaces (any active workspace) is eligible while artifacts stay under `<PROJECT_ROOT>\data\...`. Set `workspace_scope="restricted"` with explicit `allowed_workspace_roots` only when you need an allowlist; a Stop whose `cwd` is outside those roots is then skipped. Manual finalize and watcher processing have different selection behavior.
+`project_root` stores the ACS artifacts. New installations use `workspace_scope="all"` and can process Stops from all ordinary Codex workspaces. With `workspace_scope="restricted"`, eligible folders include `project_root`, the additional entries in `allowed_workspace_roots` and their subfolders. Manual exports and the separate watcher have their own selection rules.
+
+Restricted hooks check the Stop working directory and the original transcript's `session_meta.id` and `session_meta.cwd`. A missing transcript produces `thread_not_found`. A missing owner or mismatched ID causes a skip. The worker rechecks the selected source before export. If a resumed conversation has a recorded `turn_context.cwd` outside the allowed folders, ACS skips the entire export. Windows drive paths and UNC shares may also use their extended-length spellings. The scope check resolves redirects before comparing the locations.
 
 The wiki root resolves from `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`, then `WIKI_PATH`, then the installed `local_config.json["wiki_root"]`, then `%USERPROFILE%\Documents\LLM Wiki`. Setup stores the template rather than a username-bound path unless `--wiki-root` is explicit.
 
@@ -156,6 +158,20 @@ A `retry` or `dead_letter` job is not a successful result. Inspect and recover i
 ```
 
 Then drain with the `next_command` that `codex-jobs retry` prints.
+
+### Optional Codex SessionStart recovery
+
+To add a recovery brief when Codex starts a new session, set `"codex_session_start_enabled": true` in the installed ACS `local_config.json`. Use the JSON boolean `true`. If the plugin copy points to a canonical config, edit that canonical file. Set `"workspace_scope": "restricted"` and review `allowed_workspace_roots`. Restricted scope includes `project_root`, the additional roots, and their subfolders.
+
+Register a `SessionStart` command hook with matcher `startup`. Use the dedicated Python executable with ACS installed and the installed plugin directory containing `local_config.json`.
+
+```text
+"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"
+```
+
+ACS setup leaves registration and trust to you. Review and trust this hook separately in **Codex app → Settings → Hooks** or CLI `/hooks`. Setting `"codex_session_start_enabled": false` disables recovery through this hook.
+
+The hook reads existing finalized artifacts and adds the newest eligible brief from the new session's working directory or a subfolder to the model context. It skips the current session and work older than 14 days by default. A historical re-export does not make old work recent when the original end time is available. Outside the allowed scope or without an eligible brief, Codex starts without recovery text by default. The hook leaves the ACS ledger and wiki intact. [Isolated CLI verification procedure (Korean)](./CODEX_CLI_SMOKE.ko.md)
 
 ## 6. Manual finalize and watcher fallback
 

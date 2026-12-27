@@ -1,9 +1,38 @@
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Iterable, Iterator
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 
 _SAFE_STEM_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def recorded_workspace_path(value: object) -> PureWindowsPath | PurePosixPath | None:
+    """Parse a local or foreign workspace without accessing the recorded filesystem.
+
+    Only drive and UNC spellings can shed the Windows extended-length prefix.
+    This is not an authorization check. Local access must also resolve redirects.
+    """
+    if not isinstance(value, str) or not value or any(ord(c) < 32 for c in value):
+        return None
+    if value.startswith("/") and not value.startswith("//"):
+        path = PurePosixPath(value)
+    else:
+        text = value.replace("/", "\\")
+        if text[:8].lower() == "\\\\?\\unc\\":
+            text = "\\\\" + text[8:]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+            if not re.match(r"^[A-Za-z]:\\", text):
+                return None
+        if text.startswith(("\\\\.\\", "\\\\?\\")):
+            return None
+        path = PureWindowsPath(text)
+        # Extended paths can refer to names which lose a trailing space or
+        # dot when opened without the prefix. Never conflate these names.
+        if any(":" in part or part.endswith((" ", ".")) for part in path.parts[1:]):
+            return None
+    return path if path.is_absolute() and ".." not in path.parts else None
 
 
 def safe_artifact_stem(value: str, *, label: str = "artifact id") -> str:
@@ -45,18 +74,29 @@ def safe_child_path(directory: Path, stem: str, suffix: str, *, label: str = "ar
 def is_safe_project_artifact_path(path: Path, project_root: Path, *relative_root_parts: str) -> bool:
     """Return True when an artifact path resolves under an allowed project subdirectory."""
 
+    return next(safe_project_artifacts([path], project_root, *relative_root_parts), None) is not None
+
+
+def safe_project_artifacts(
+    paths: Iterable[Path], project_root: Path, *relative_root_parts: str,
+) -> Iterator[Path]:
+    """Resolve the directory once per traversal, and still check every file."""
     if not relative_root_parts:
-        return False
-    project_root_resolved = Path(project_root).resolve()
-    allowed_root = (Path(project_root) / Path(*relative_root_parts)).resolve()
+        return
     try:
-        allowed_root.relative_to(project_root_resolved)
-        resolved_path = Path(path).resolve()
-        resolved_path.relative_to(project_root_resolved)
-        resolved_path.relative_to(allowed_root)
-    except ValueError:
-        return False
-    return True
+        root = Path(project_root).resolve()
+        allowed = Path(project_root).joinpath(*relative_root_parts).resolve()
+        if not allowed.is_relative_to(root):
+            return
+    except (OSError, RuntimeError, ValueError):
+        return
+    for path in paths:
+        try:
+            resolved = Path(path).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved.is_relative_to(allowed):
+            yield path
 
 
 def is_safe_wiki_page_path(path: Path, wiki_root: Path) -> bool:
@@ -73,6 +113,11 @@ def is_safe_wiki_page_path(path: Path, wiki_root: Path) -> bool:
         return False
     if not parts:
         return False
+    # A vault may contain the ACS workspace. Its migration copies are historical
+    # inputs, never live pages. A comparison rooted at shadow/wiki still works.
+    for i, name in enumerate(parts):
+        if name.casefold() == "data" and i + 1 < len(parts) and parts[i + 1].casefold() == "migrations":
+            return False
     return not any(part.startswith(".") for part in parts) and parts[0] not in {"_system", "90 보관"}
 
 

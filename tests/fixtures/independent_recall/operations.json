@@ -1,0 +1,998 @@
+{
+  "sessions": [
+    {
+      "id": "frostyard-intake",
+      "workspace": "frostyard",
+      "at": "2026-03-02T09:20:00+09:00",
+      "title": "서리뜰 야간점검 표 만들기",
+      "turns": [
+        [
+          "야간조가 쓰던 흰 종이부터 보기 좋게 옮겨줘. 서리뜰은 지하랑 1층에 입고장이 있어.",
+          "층만 적으면 어떤 센서를 말하는지 모르니 층 옆에 구역을 고르게 했어요. 지하 입고장은 B2가 센서 번호라서 층 이름과 혼동되지 않게 칸도 나눴습니다."
+        ],
+        [
+          "1층 반입 쪽에서 습도 알림이 좀 수다스럽다던데, 지금 교대조가 볼 숫자는 뭐야?",
+          "1층 반입구 벽 센서의 알림 기준은 72%입니다. 평상시에는 이 값을 넘긴 상태가 5분 이어져야 교대조 화면에 올라옵니다."
+        ],
+        [
+          "통신이 끊기면 회색으로 빼면 어때? 지금 노란 알림이 너무 많아.",
+          "연결이 끊겼을 때는 주황 테두리를 유지할게요. 야간조가 회색 줄을 작업 완료로 읽는다고 해서 마지막 측정 시각을 옆에 붙였습니다."
+        ],
+        [
+          "점검표 배포 오늘은 미뤄. 지난주 거 출력해 놓은 게 많대.",
+          "배포 대기함에 넣어뒀어요. 제목의 날짜를 읽기만 해도 새 양식인지 알 수 있게 윗줄로 올렸습니다."
+        ]
+      ]
+    },
+    {
+      "id": "frostyard-shift",
+      "workspace": "frostyard",
+      "at": "2026-03-05T22:02:00+09:00",
+      "title": "목요일 입고 마감 중 화면 차이",
+      "turns": [
+        [
+          "지하 점검표를 두 장씩 뽑지 말아봐. 다른 조랑 숫자가 다르게 남는대.",
+          "지하용은 한 장으로 줄이고 교대 후 인계자 서명란을 뒤에 넣었어요. 습도 행이 모자라는 날에는 기존 종이를 이어 쓰도록 적었습니다."
+        ],
+        [
+          "창고 안내 화면에서 줄이 통째로 사라졌어. 경보는 울렸고. 이 로그 봐 `SampleGap`.",
+          "`SampleGap`은 벽 센서의 보고 간격이 비었을 때 찍히는 항목이에요. 안내 화면이 누락된 분을 표시하기 전에 다음 정상값으로 덮어써서 줄이 사라졌습니다. 빈 분을 독립 행으로 남기도록 바꿨어요."
+        ],
+        [
+          "지하 B2 지게차 옆의 작은 원형 기록계는 날짜가 맞는지 알아?",
+          "B2 지게차 옆 원형 기록계에는 접근하지 못해 시계 오차를 재지 못했어요. 같은 구역 벽 센서의 시각만 대조했습니다."
+        ],
+        [
+          "주말 재검 때 어디가 제일 잘 보일까?",
+          "첫 판독은 지하 출입문 바로 안쪽에서 하세요. 거기서 손전등을 비추면 벽 센서 화면을 가리지 않고 휴대 메모에 옮길 수 있어요."
+        ]
+      ]
+    },
+    {
+      "id": "frostyard-handover",
+      "workspace": "frostyard",
+      "at": "2026-03-08T18:40:00+09:00",
+      "title": "서리뜰 일요일 인수와 기준 변경",
+      "turns": [
+        [
+          "겨울 덮개 걷었으니까 1층 반입구 벽 센서 기준을 내려 달랬던 거 지금 해 줘. 지하는 손대지 말고.",
+          "1층 반입구 벽 센서를 68%로 낮췄어요. 운영 화면에서 새 수치를 확인했고 5분 유지 조건과 지하 쪽 기준은 그대로입니다."
+        ],
+        [
+          "연휴에 인계표랑 휴대 단말이 자꾸 엇갈린다고 했잖아. 둘 중 하나를 기준으로 잡아줘.",
+          "연휴 인계 숫자는 벽 센서 본체를 기준으로 적기로 했어요. 휴대 단말은 통신이 잠깐 끊긴 뒤 첫 값이 이전 교대 수치일 때가 있었습니다."
+        ],
+        [
+          "밤에 이어서 할 소소한 거 남아 있어? 새 알림 쪽 말고 인쇄물부터 할래.",
+          "남은 인쇄 확인은 지하 인계표 접지 시험이에요. 접은 상태에서 인계자 서명 칸이 가리면 선을 한 칸 아래로 내리기로 했습니다."
+        ],
+        [
+          "최종 PDF 출입문에도 붙이라고 했어?",
+          "안쪽 게시판에 붙이라는 요청만 받았어요. 출입문 쪽은 바닥 미끄럼 사진을 가리지 않도록 지금 자리를 비워 두기로 했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "frostyard-countercheck",
+      "workspace": "frostyard",
+      "at": "2026-03-10T07:10:00+09:00",
+      "title": "아침 점검 결과와 게시 위치",
+      "turns": [
+        [
+          "아침에 들고 나가 본 휴대 단말이 다시 예전 수치를 보여줬어?",
+          "벽 센서와 시간 맞춰 세 번 읽으니 지하 휴대 단말이 90초 늦었습니다. 인계표에는 그 값을 보정해서 쓰지 않고 본체 판독을 기입했어요."
+        ],
+        [
+          "일요일에 말했던 접어 보는 검사는 내가 목요일에 할게. 오늘 아침에는 뭘 했어?",
+          "게시판의 기존 안내를 새 PDF로 바꾸고 금요일 습도표를 회수했어요. 접어 놓고 서명이 보이는지는 목요일 점검 칸에 남겼습니다."
+        ],
+        [
+          "센서 알림 캡처를 예시로 붙이자는 얘기, 지하로 할까?",
+          "이번 예시 사진은 1층 반입구에서 찍은 한 장을 쓰죠. 지하 안내 화면에는 임시 대기 열이 보여서 운용 예시로 헷갈릴 만합니다."
+        ],
+        [
+          "밤 조 김 빠지게 메일로 또 보내지는 마. 퇴근했어.",
+          "다음 교대 때 직접 전달할 수 있게 게시판 여분만 준비했습니다. 책상 위 사본에는 회수한 양식 날짜를 메모했어요."
+        ]
+      ]
+    },
+    {
+      "id": "lantern-pilot",
+      "workspace": "lantern-return",
+      "at": "2026-05-04T10:05:00-04:00",
+      "title": "Lantern Return pickup kiosk trial",
+      "turns": [
+        [
+          "The kiosk by the Lantern Return book lockers is finally awake. Can we pin down who is allowed to take a late hold?",
+          "The late-hold release still needs desk approval. I moved the request to the same menu volunteers use for bagged returns so they can flag it without opening the locker."
+        ],
+        [
+          "What did we tell the weekday regulars about uncollected holds? I need to reuse the little card.",
+          "The east pickup kiosk clears unclaimed holds at 6:00 p.m. on weekdays. I left the Saturday hours off the card because the children's room creates a separate pickup window."
+        ],
+        [
+          "The mockup had a heavy buzzer when the door opened. Keep that?",
+          "I kept the soft two-note chime because the lockers share a wall with the quiet reading alcove. The confirmation lamp still lights the whole time the latch is released."
+        ],
+        [
+          "My morning volunteer wants to practice with the test books. Where did they land?",
+          "They are sitting in the gray tote under the help desk. I put one blank slip in the tote so she can rehearse a forgotten receipt as well."
+        ]
+      ]
+    },
+    {
+      "id": "lantern-card-trouble",
+      "workspace": "lantern-return",
+      "at": "2026-05-07T14:12:00-04:00",
+      "title": "Duplicate messages after locker pickup",
+      "turns": [
+        [
+          "People are getting a second pickup email after closing the east locker. Casey wrote down HoldSlipReplay before it vanished. Has that got anything to do with it?",
+          "`HoldSlipReplay` appears when the old slip queue returns after a brief network drop. The kiosk didn't record the first send before replaying the queue, so it mailed the same receipt again. I recorded the send ID before the retry."
+        ],
+        [
+          "Can we prove it at the desk between appointments?",
+          "Use the blue test card in locker 3. It goes to our shared inbox, so we can disconnect the test terminal once and compare the two message counts without notifying a patron."
+        ],
+        [
+          "Any way to know what the brass wall clock reads when the power drops?",
+          "I don't have readings from the brass wall clock during an outage. It stayed powered in today's test. I timed the test terminal with the desk stopwatch."
+        ],
+        [
+          "Will the wall poster need the receipt fix spelled out?",
+          "The poster can stay short. The change belongs in the volunteer notebook under pickup trouble, next to the drawing of the ticket slot."
+        ]
+      ]
+    },
+    {
+      "id": "lantern-late-pickup",
+      "workspace": "lantern-return",
+      "at": "2026-05-12T17:44:00-04:00",
+      "title": "Extended pickup hours after the school bus change",
+      "turns": [
+        [
+          "The school shuttle comes later now. Put the new expiry on the east kiosk and print a card with it.",
+          "I changed the live east kiosk to clear unclaimed weekday holds at 7:30 p.m. and watched the new time appear on the confirmation screen. The west sorting station keeps its old batch schedule."
+        ],
+        [
+          "What did we settle on for someone who doesn't bring the hold slip?",
+          "The volunteer may look it up using the last four digits of the hold code. They ask at the desk, where the screen is turned away from the pickup line."
+        ],
+        [
+          "I can finish the signage Thursday. Tell me the snag I should handle first when I'm back.",
+          "Start by checking the vinyl arrow from wheelchair height. It's already stuck to the temporary board but the metal frame may cover the tip when we mount it. The small hours card is printed."
+        ],
+        [
+          "Where is the board waiting? I have keys to the workroom now.",
+          "The board is leaning beside the cabinet with the spare light bulbs. The glass panes nearby have their own labels, so leave those wrapped."
+        ]
+      ]
+    },
+    {
+      "id": "lantern-opening",
+      "workspace": "lantern-return",
+      "at": "2026-05-15T09:01:00-04:00",
+      "title": "First volunteer opening after the hours update",
+      "turns": [
+        [
+          "Two new people are opening on Saturday. What's the quickest way to show a failed scanner read?",
+          "Have them put the laminated sample in sideways and listen for the single low tone. Demonstrate at the desk scanner so the public terminal stays open."
+        ],
+        [
+          "Check the notice about letting people in without the slip. Our substitute misread the small note.",
+          "I put the lookup instruction on the first page of the notebook. For the evening shift I also switched the desk lamp to warm white so the hold code on crumpled slips is easier to make out."
+        ],
+        [
+          "Someone put the poster behind the display rack. Can you deal with that?",
+          "The rack now holds the children's display. I moved the pickup poster next to the east entrance bench and photographed it in place for the branch coordinator."
+        ],
+        [
+          "Can everyone borrow the test card after today?",
+          "Leave the card in the drawer with the display tags when you close. Circulation keeps a spare test card under the counter if a volunteer needs one during opening hours."
+        ]
+      ]
+    },
+    {
+      "id": "moire-request",
+      "workspace": "moire-print",
+      "at": "2026-08-03T13:20:00+09:00",
+      "title": "모눈인쇄 주문 시안 파일 정리",
+      "turns": [
+        [
+          "지난달 소책자 주문 파일 뒤섞인 거 알지. 모눈인쇄 외주 대기판에서 새 주문 표시부터 잡자.",
+          "대기판은 파일명 옆에 접수일과 부수를 나란히 두었어요. 외부에서 오는 같은 이름의 파일이 많아서 접수 번호를 제목 맨 앞으로 옮겼습니다."
+        ],
+        [
+          "시안 보내도 바로 찍어도 되는 걸로 알아듣는 발주처가 있더라. 표기 어떻게 할까?",
+          "첫 장 가장자리에 ‘교정용’ 워터마크를 남기기로 했어요. 자르기 선 안쪽에 넣으면 글을 가리니까, 실제 제본에서 잘리는 여백에 표시했습니다."
+        ],
+        [
+          "석류색 버전은 어제 재봤잖아. 이 주문만 색 바 기준 뭐라고 얘기하면 돼?",
+          "도서관 행사 소책자의 석류색 승인 기준은 `P-41` 색 견본이에요. 시안 파일과 같이 포장한 견본 봉투에도 같은 번호를 썼습니다."
+        ],
+        [
+          "수량 확인하고 싶은데 열 사람 다한테 메일은 안 보내도 돼.",
+          "인쇄실 현황판에 예비분을 제본 수량과 분리해 넣었어요. 전달용으로 뽑은 한 장은 작업대 안쪽 기다란 자 밑에 끼워뒀습니다."
+        ]
+      ]
+    },
+    {
+      "id": "moire-trim-issue",
+      "workspace": "moire-print",
+      "at": "2026-08-06T16:13:00+09:00",
+      "title": "도서관 소책자 용지폭과 잘림 점검",
+      "turns": [
+        [
+          "책등에 번호가 반쪽으로 보여. 변환 끝난 뒤 `TrimBoxShift` 한 줄 찍혔는데, 바로 원인을 찾을 수 있어?",
+          "`TrimBoxShift`는 표지 템플릿의 재단 기준점이 어긋났다는 뜻이에요. 작년 판형의 오른쪽 여백값이 남아서 표지 번호 일부가 칼선 밖으로 밀렸습니다. 이번 판형의 기준점을 다시 읽히게 했어요."
+        ],
+        [
+          "첫 시험에 쓰는 종이 더 주문했어? 재생지 쓰자던 거.",
+          "시험용 재생지 주문은 보류했어요. 선반에 있는 이전 포장 용지를 써서 접은 면을 본 뒤 같은 종이를 확보할지 정하기로 했습니다."
+        ],
+        [
+          "그럼 도서관에 교정본부터 누가 주지? 인쇄하고 가려던 사람 오늘 빠져.",
+          "다음 전달은 도서관 동쪽 출입구의 반납 데스크에 맡겨요. 표지 봉투만 먼저 전달하고 본문 묶음은 교정 답변이 올 때 같이 보내기로 했습니다."
+        ],
+        [
+          "아 맞다. 지난 행사 납품서에 나온 택배 왕복비 얼마였어?",
+          "직전 행사 건은 왕복 운송비 영수증을 아직 받지 못했어요. 작업대에 있는 출력물에는 소책자 제작비만 보입니다."
+        ]
+      ]
+    },
+    {
+      "id": "moire-library-reply",
+      "workspace": "moire-print",
+      "at": "2026-08-11T11:58:00+09:00",
+      "title": "석류색 재승인과 현장 전달",
+      "turns": [
+        [
+          "재출력한 거 도서관 담당자 스캔 봤지? 기존 석류색은 추진하지 마.",
+          "도서관 담당자가 석류색을 `P-46` 견본으로 최종 승인했어요. 시안과 견본 봉투의 번호를 교체했고 승인표에도 오늘 결정을 반영했습니다."
+        ],
+        [
+          "발주 번호는 기존에 적은 거 꺼내면 돼? 납품 건이랑 교정 왕복이 같은 건지 다시 봐줘.",
+          "두 건의 발주 번호가 같아도 픽업 표는 교정 전달용과 최종 납품용이 따로예요. 최종 납품 수량은 승인 이후에 확정하도록 표에 빈 칸으로 뒀습니다."
+        ],
+        [
+          "제본 가기 전에 내가 딱 하나 더 실물로 볼 게 뭐야?",
+          "아직 세로 배치 접지 샘플의 안쪽 번호를 확인해야 해요. 책등에서 번호까지 여백이 고르게 보이는지 보고 제본장에 넘기기로 했습니다."
+        ],
+        [
+          "교정할 때 받은 봉투 세 장 폐기한 거 아니지?",
+          "새 색 견본을 보낸 봉투는 회색 파일에 끼웠어요. 승인 메모가 붙은 투명 봉투는 견본 보관함 맨 앞에 세워뒀습니다."
+        ]
+      ]
+    },
+    {
+      "id": "moire-frontdesk",
+      "workspace": "moire-print",
+      "at": "2026-08-13T08:48:00+09:00",
+      "title": "모눈인쇄 합본 견본과 창구 근무",
+      "turns": [
+        [
+          "교대 일찍 끝날 거 같아. 제본팀에서 종이 덜 접힌다고 반려한 건 뭐였지?",
+          "제본팀이 반려한 건 달력 엽서이고 이번 도서관 소책자와는 별개예요. 엽서 접힘 선을 테스트하는 철판이 오늘 오전에 들어옵니다."
+        ],
+        [
+          "어제 소책자 넘길 사람 바뀐다는 얘기가 돌던데, 같은 창구로 가면 된대? 몇 시부터야?",
+          "교정 봉투는 같은 창구에서 오늘 오후 4시부터 받을 수 있다고 확인했어요. 담당자가 자리를 비우면 야간조장이 대신 받아 주겠답니다."
+        ],
+        [
+          "세로 접지 샘플 그냥 챙겨갈까. 어디 둔 거야?",
+          "샘플은 작업대 서랍의 평평한 검정 받침 위에 놨어요. 먼저 사진만 찍어 둔 상태라 안쪽 번호 점검표는 비워뒀습니다."
+        ],
+        [
+          "현황판 예비분 수는 바꾸라는 연락 없었어?",
+          "오늘의 예비분은 기존 수치 그대로 확인했어요. 다음 달 수분 검사에서 종이를 바꾸면 그때 계산표를 업데이트해야 합니다."
+        ]
+      ]
+    },
+    {
+      "id": "pennant-walkthrough",
+      "workspace": "pennant-dock",
+      "at": "2026-09-21T11:13:00-07:00",
+      "title": "Pennant Dock rain log walkthrough",
+      "turns": [
+        [
+          "Now that the south float has its own cabinet, could you split the old Pennant Dock inspection sheet? I need to find the pump logs without asking maintenance.",
+          "I gave the south float a separate rain log and kept the public ramp on the original sheet. Look for the tab with the triangle stamp. The pier map in the binder still covers both areas."
+        ],
+        [
+          "If I'm standing in front of it, what time does the south float unit send the morning total? I have to tell the marina office.",
+          "The south float rain logger uploads its overnight total at 06:15 local time. The west ramp receiver sends at half past the hour, so those reports usually show up separately."
+        ],
+        [
+          "We were going to leave the drain check blank on dry days. Why did someone put another box on the sheet?",
+          "The walk crew asked for an explicit ‘dry’ checkbox because the office read blank lines as missed inspections. The checkbox sits in the same column as the water-depth reading."
+        ],
+        [
+          "Where should the rain crew leave their wet sheets if it starts up again?",
+          "There's an empty rack in the south office vestibule. I moved the old storm map out of it, so the clipboards can drip without soaking other paperwork."
+        ]
+      ]
+    },
+    {
+      "id": "pennant-duplicate-total",
+      "workspace": "pennant-dock",
+      "at": "2026-09-24T07:24:00-07:00",
+      "title": "Repeated south totals in the morning report",
+      "turns": [
+        [
+          "The dashboard doubled Tuesday's rain on the south float. The maintenance tablet showed TideBatchEcho all the way down, but only for one pier.",
+          "`TideBatchEcho` marks a resent batch after the collector misses an acknowledgement. In the south float importer, the receiver added that batch again because it dropped the first batch ID on restart. I restored the ID before rebuilding the chart."
+        ],
+        [
+          "Since you're in there, what number do we put in the incident book for Tuesday?",
+          "Use 11.4 mm from the manual gauge in Tuesday's incident book. The tall glass gauge was read at the end of the south float before anybody edited the dashboard."
+        ],
+        [
+          "Could you mark where you found the cracked bracket?",
+          "It's at the outside corner of the locked south cabinet, below the hinge on the ramp side. I scribbled the position on the inspection sheet by the spare keys."
+        ],
+        [
+          "Were any of the labels on the new battery illegible? The buyer wants the lot number.",
+          "The new battery wasn't opened during the visit. I have the invoice's item number. There's no written lot number for the battery in the south cabinet."
+        ]
+      ]
+    },
+    {
+      "id": "pennant-timing-update",
+      "workspace": "pennant-dock",
+      "at": "2026-10-01T10:30:00-07:00",
+      "title": "South float office import and access",
+      "turns": [
+        [
+          "The office server starts later now. Can we get the south float overnight total into the same report without manual catch-up?",
+          "The south float logger now uploads the overnight total at 07:05 local time. I changed the live unit and saw the first scheduled upload arrive in the office report. The west ramp still sends on the half hour."
+        ],
+        [
+          "Is the old receipt tray on the office printer still usable?",
+          "Skip that tray for the pier maps. It creases the right border where we draw the cabinet location. I've put a stack of plain paper in the bottom drawer."
+        ],
+        [
+          "Next windy morning I'm going back out. Which check have we left open on the replacement bracket?",
+          "Only the chalk witness mark check remains. Take a photo across the joint before and after a windy morning to see whether the bracket moves. Its fit was confirmed indoors."
+        ],
+        [
+          "Where did the south maintenance cabinet key end up after the walk?",
+          "The cabinet key is in the green envelope in the harbor desk's top drawer. The loose key tagged ‘S’ opens the supply cage."
+        ]
+      ]
+    },
+    {
+      "id": "pennant-office-report",
+      "workspace": "pennant-dock",
+      "at": "2026-10-06T15:05:00-07:00",
+      "title": "Marina log audit before mailing monthly records",
+      "turns": [
+        [
+          "I need both the report and the hard copy gauge readings in the envelope. Is the south gauge sheet somewhere weird?",
+          "The manual sheet is clipped inside the orange folder on the water sample shelf. The office report is the two-sided printout on the stapler table."
+        ],
+        [
+          "Should the copy for facilities include the south bracket photos?",
+          "Send the indoor fitting photo with the replacement note. The outside photos are still on the upcoming walk list. I marked the room number on the back of the printout."
+        ],
+        [
+          "The office clock might be set wrong, can you still tell where a record came from?",
+          "The monthly report marks the logger readings with the south-float ID in the far right column. The manual readings use the operator's initials and the triangle stamp."
+        ],
+        [
+          "Did the rain stickers arrive? We need some for the next lot of forms.",
+          "A packet came in this afternoon. The rain stickers are the matte sheets under the blank gauge forms and are easy to peel with gloves."
+        ]
+      ]
+    },
+    {
+      "id": "reed-enrollment",
+      "workspace": "reed-classes",
+      "at": "2026-11-09T16:05:00+09:00",
+      "title": "갈대교실 수강 신청과 앞치마 접수",
+      "turns": [
+        [
+          "갈대교실 신청 화면에 초급 물빛반 날짜부터 넣어 줘. 바느질반은 선생님 확인 대기 중이야.",
+          "초급 물빛반은 수요일 저녁으로 신청표에 올렸고 바느질반은 임시 비공개로 두었어요. 첫 주 준비물은 등록 완료 문구 아래 넣었습니다."
+        ],
+        [
+          "신청자가 연락도 없이 늦으면 어디까지 자리를 잡아 줘? 초급 물빛반 대기자한테 얘기해야 해.",
+          "초급 물빛반에서는 시작 후 15분까지 신청자의 자리를 잡아 둡니다. 그때까지 연락이 없으면 현장 대기 순서에 따라 자리를 넘겨요."
+        ],
+        [
+          "지난해는 전화로 이름 불렀다는데 이번에는 왜 입구에서 번호 받게 했어?",
+          "대기자 부를 때 이름 대신 접수번호를 부르기로 했어요. 복도 끝의 다른 수업에서도 대기 안내가 다 들린다는 말을 들었습니다."
+        ],
+        [
+          "도구 여분 빌려줘도 되냐고 자꾸 묻더라. 입간판 줄 어디 붙일까?",
+          "접수번호 옆에 붓 대여 칸을 넣어 놨어요. 입구에는 입간판 한 개만 두고 세척장 안내는 작업실 안 싱크대 위에 붙이면 됩니다."
+        ]
+      ]
+    },
+    {
+      "id": "reed-dropin",
+      "workspace": "reed-classes",
+      "at": "2026-11-12T19:33:00+09:00",
+      "title": "Drop-in list after the watercolor class",
+      "turns": [
+        [
+          "There were only nine people at the table but all ten spots disappeared online. The volunteer saw SeatTokenDormant on an old entry for Intro Watercolors.",
+          "`SeatTokenDormant` was an expired seat reservation stuck after a draft was closed. The public count kept subtracting that draft's seat, even after the hold expired. I cleared it and checked that the open spot reappeared."
+        ],
+        [
+          "Where did the door crew find the walk-up slips? The Tuesday tutor needs them too.",
+          "Blank walk-up slips are in the yellow folder on the teacher's shelf. This week's completed slips go into the small basket next to the attendance book for counting."
+        ],
+        [
+          "The facilities person mentioned brighter lights for the north table. Do we know whether they changed the bulbs?",
+          "We didn't hear back from facilities about the north table. Someone moved a task lamp there for class, but I haven't seen the ceiling bulbs checked or replaced."
+        ],
+        [
+          "The watercolor tutor left an apron. The spare was blue, and this one is striped. Is there a place to keep it dry?",
+          "I put the striped apron on the rail outside the washroom so it can air out. The blue spares are still folded in the classroom cupboard."
+        ]
+      ]
+    },
+    {
+      "id": "reed-winter-timetable",
+      "workspace": "reed-classes",
+      "at": "2026-11-18T14:24:00+09:00",
+      "title": "갈대교실 겨울 셔틀 시간과 수업 준비",
+      "turns": [
+        [
+          "겨울 셔틀이 정문에 빨리 와서 물빛반 입실 대기 규칙 당겨달라더라. 이번 주부터 바꿔줘.",
+          "초급 물빛반 자리를 잡아 두는 시간을 시작 후 8분으로 바꿨어요. 접수대에 놓인 운영표를 교체했고 오늘 저녁부터 현장 대기자에게 적용합니다."
+        ],
+        [
+          "수업 시작 전에 도우미가 종이랑 앞치마 가져오는데 내려받을 만한 목록 있어?",
+          "여분 붓은 강사 수납장 맨 위, 추가 종이는 바닥 쪽 얕은 서랍에 있어요. 앞치마는 왼쪽 벽 수납장에 두면 재료 수레가 지나갈 자리가 납니다."
+        ],
+        [
+          "입간판 다 됐으니까 내가 다음날 이어서 챙길 한 가지 알려줘.",
+          "번호 호출 종이의 뒷면 반사 확인이 남았어요. 복도 등 켠 상태에서 양쪽에서 숫자가 비치면 흰 종이를 한 장 덧대기로 했습니다."
+        ],
+        [
+          "우리 소모품 가지고 번개반도 할 수 있다던데 맞아? 이번 주 갑자기 열려는 건 아냐.",
+          "물감은 여유가 있는데 여분 팔레트를 세어봐야 번개반 가능 여부를 정할 수 있어요. 창고에서 같은 모양 상자가 두 종류로 섞여 있었습니다."
+        ]
+      ]
+    },
+    {
+      "id": "reed-morning-opening",
+      "workspace": "reed-classes",
+      "at": "2026-11-23T10:44:00+09:00",
+      "title": "Classroom winter opening handoff",
+      "turns": [
+        [
+          "We might run another class downstairs. Where do the finished watercolor walk-up slips go after somebody tallies them?",
+          "After class counts are entered, move the used slips to the locked file in the main office. They stay with that month's attendance sheets until the office clears the folder."
+        ],
+        [
+          "Can I put the north table out of use before Wednesday? It's still hard to see pale paint.",
+          "The moveable lamp has been returned to the north table after cleaning. Leave the table in use for now and give the tutor the switch so they can adjust the light during class."
+        ],
+        [
+          "When is there a clear moment for the corridor test you left me?",
+          "Use the gap after the Wednesday group packs up. The light stays on until the evening volunteer leaves, and the corridor is clear enough to check the new number sheets from both directions."
+        ],
+        [
+          "Anything else we need to carry from the main office?",
+          "The courier dropped off white mounting strips and a shallow box of pencils. The straps for the roll-up board are still hanging inside the classroom door."
+        ]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "frostyard-resume",
+      "category": "resume",
+      "text": "이번 주에 서리뜰 지하 인계 서식 작업을 이어받았어요. 아직 실물로 확인해야 할 부분하고, 문제가 있으면 서식 어디를 고쳐야 하는지 알려주세요.",
+      "requires": [
+        {
+          "session": "frostyard-handover",
+          "turn": 3,
+          "anchors": [
+            "지하 인계표 접지 시험",
+            "선을 한 칸 아래로"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-resume",
+      "category": "resume",
+      "text": "I’m picking up the Lantern Return signboard before it goes up on Thursday. What should I look at while it's still on the temporary backing, and what could get in the way?",
+      "requires": [
+        {
+          "session": "lantern-late-pickup",
+          "turn": 3,
+          "anchors": [
+            "from wheelchair height",
+            "metal frame may cover the tip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moire-resume",
+      "category": "resume",
+      "text": "모눈인쇄 도서관 행사 소책자를 제본에 넘기기 직전에 누가 확인하기로 한 실물 항목이 있었죠? 뭘 보면 완료라고 할 수 있나요?",
+      "requires": [
+        {
+          "session": "moire-library-reply",
+          "turn": 3,
+          "anchors": [
+            "세로 배치 접지 샘플",
+            "책등에서 번호까지 여백"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-resume",
+      "category": "resume",
+      "text": "Before I take the Pennant south float paperwork out again in rough weather, which loose end did we leave for the new bracket? What comparison should I bring back?",
+      "requires": [
+        {
+          "session": "pennant-timing-update",
+          "turn": 3,
+          "anchors": [
+            "chalk witness mark",
+            "before and after a windy morning"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-resume",
+      "category": "resume",
+      "text": "I'll be back to finish the hallway signs at Reed Classroom (갈대교실). What could go wrong with the new queue cards after the corridor lights come on, and what was the agreed fix if I see it?",
+      "requires": [
+        {
+          "session": "reed-winter-timetable",
+          "turn": 3,
+          "anchors": [
+            "양쪽에서 숫자가 비치면",
+            "흰 종이를 한 장 덧대기"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frostyard-rationale",
+      "category": "rationale",
+      "text": "서리뜰 점검표에서 통신이 나갔을 때 행을 회색으로 누르자는 제안이 왜 빠졌더라? 최종 화면에선 색을 어떻게 보이게 했는지도 알려줘.",
+      "requires": [
+        {
+          "session": "frostyard-intake",
+          "turn": 3,
+          "anchors": [
+            "주황 테두리",
+            "회색 줄을 작업 완료로"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-rationale",
+      "category": "rationale",
+      "text": "Why did the Lantern Return locker team choose the quieter confirmation sound, and what does the replacement sound like?",
+      "requires": [
+        {
+          "session": "lantern-pilot",
+          "turn": 3,
+          "anchors": [
+            "soft two-note chime",
+            "wall with the quiet reading alcove"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moire-rationale",
+      "category": "rationale",
+      "text": "For the library booklet from 모눈인쇄, where did the proof label go, and what did we want to avoid by keeping it away from the main page area?",
+      "requires": [
+        {
+          "session": "moire-request",
+          "turn": 2,
+          "anchors": [
+            "글을 가리니까",
+            "제본에서 잘리는 여백"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-rationale",
+      "category": "rationale",
+      "text": "Why did the Pennant crew decide that a dry round needs its own mark on the log? Which mark did they choose?",
+      "requires": [
+        {
+          "session": "pennant-walkthrough",
+          "turn": 3,
+          "anchors": [
+            "‘dry’ checkbox",
+            "blank lines as missed inspections"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-rationale",
+      "category": "rationale",
+      "text": "갈대교실에서 현장 대기 줄을 부를 때 번호표 방식으로 바꾼 배경이 뭐였나요? 예전이랑 부르는 정보가 어떻게 달라졌는지도 확인해 주세요.",
+      "requires": [
+        {
+          "session": "reed-enrollment",
+          "turn": 3,
+          "anchors": [
+            "이름 대신 접수번호",
+            "다른 수업에서도 대기 안내가 다 들린다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frostyard-error",
+      "category": "error-symbol",
+      "text": "During the 서리뜰 warehouse incident, the humidity alarm sounded but its row didn't stay visible. What log name did we trace it to, and what made the event disappear from the screen?",
+      "requires": [
+        {
+          "session": "frostyard-shift",
+          "turn": 2,
+          "anchors": [
+            "SampleGap",
+            "다음 정상값으로 덮어써서"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-error",
+      "category": "error-symbol",
+      "text": "동쪽 책 보관함에서 한 번 수령했는데 이메일이 두 번 간 일이 있었죠. Lantern Return에서 찾아낸 이벤트 이름과 중복 발송 원인이 뭐였어요?",
+      "requires": [
+        {
+          "session": "lantern-card-trouble",
+          "turn": 1,
+          "anchors": [
+            "HoldSlipReplay",
+            "didn't record the first send"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moire-error",
+      "category": "error-symbol",
+      "text": "‘TrimBoxShift’가 났던 모눈인쇄 표지에서 왜 등 쪽 숫자가 잘렸었지? 변환 쪽에서 원인이었던 설정을 찾아줘.",
+      "requires": [
+        {
+          "session": "moire-trim-issue",
+          "turn": 1,
+          "anchors": [
+            "작년 판형의 오른쪽 여백값",
+            "표지 번호 일부가 칼선 밖으로"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-error",
+      "category": "error-symbol",
+      "text": "Pennant Dock 남쪽 부표 쪽 강우량이 화요일에 두 배로 잡힌 건 어떤 로그로 찾았나요? 수신 쪽에서 왜 한 번 더 더했는지도 알려줘요.",
+      "requires": [
+        {
+          "session": "pennant-duplicate-total",
+          "turn": 1,
+          "anchors": [
+            "TideBatchEcho",
+            "dropped the first batch ID on restart"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-error",
+      "category": "error-symbol",
+      "text": "갈대교실 물빛반은 실제 빈자리가 있었는데 신청 화면이 꽉 찬다고 나왔죠. 그때 어떤 기호가 나왔고 무엇이 좌석을 계속 점유한 것으로 계산됐나요?",
+      "requires": [
+        {
+          "session": "reed-dropin",
+          "turn": 1,
+          "anchors": [
+            "SeatTokenDormant",
+            "subtracting that draft's seat"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frostyard-multi",
+      "category": "multi-session",
+      "text": "서리뜰 연휴용 인계표에서 최종 숫자는 어느 장비를 보고 적기로 했나요? 10일 아침 지하 보조 단말의 시차를 실제로 재보니 얼마였죠?",
+      "requires": [
+        {
+          "session": "frostyard-handover",
+          "turn": 2,
+          "anchors": [
+            "벽 센서 본체를 기준"
+          ]
+        },
+        {
+          "session": "frostyard-countercheck",
+          "turn": 1,
+          "anchors": [
+            "90초 늦었습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-multi",
+      "category": "multi-session",
+      "text": "Write down two things for the Lantern Return volunteer briefing. How do we find a hold for someone who's lost the slip, and which card and locker let us test the receipt problem without involving a patron?",
+      "requires": [
+        {
+          "session": "lantern-late-pickup",
+          "turn": 2,
+          "anchors": [
+            "last four digits of the hold code"
+          ]
+        },
+        {
+          "session": "lantern-card-trouble",
+          "turn": 2,
+          "anchors": [
+            "blue test card in locker 3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moire-multi",
+      "category": "multi-session",
+      "text": "For the proof delivery from 모눈인쇄 to the library on the 13th, which entrance desk should the runner use, and from what time can that desk take the envelope?",
+      "requires": [
+        {
+          "session": "moire-trim-issue",
+          "turn": 3,
+          "anchors": [
+            "동쪽 출입구의 반납 데스크"
+          ]
+        },
+        {
+          "session": "moire-frontdesk",
+          "turn": 2,
+          "anchors": [
+            "오늘 오후 4시부터"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-multi",
+      "category": "multi-session",
+      "text": "For the Pennant Dock incident envelope, what was the manual rain amount we decided to file for the doubled Tuesday entry, and where do I collect the actual gauge sheet?",
+      "requires": [
+        {
+          "session": "pennant-duplicate-total",
+          "turn": 2,
+          "anchors": [
+            "11.4 mm from the manual gauge"
+          ]
+        },
+        {
+          "session": "pennant-office-report",
+          "turn": 1,
+          "anchors": [
+            "orange folder on the water sample shelf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-multi",
+      "category": "multi-session",
+      "text": "갈대교실 현장 신청표를 챙기고 마감 처리하려고 해요. 작성 전 용지는 어디에서 꺼내고, 인원 집계까지 마친 신청표는 어디에 넣으면 되나요?",
+      "requires": [
+        {
+          "session": "reed-dropin",
+          "turn": 2,
+          "anchors": [
+            "yellow folder on the teacher's shelf"
+          ]
+        },
+        {
+          "session": "reed-morning-opening",
+          "turn": 1,
+          "anchors": [
+            "locked file in the main office"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frostyard-current",
+      "category": "correction",
+      "text": "겨울 덮개를 걷고 난 뒤 서리뜰 1층 입고 구역에서 쓰는 벽 센서의 지금 습도 알림 기준은 몇 퍼센트예요?",
+      "requires": [
+        {
+          "session": "frostyard-handover",
+          "turn": 1,
+          "anchors": [
+            "68%로 낮췄어요"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "frostyard-intake",
+          "turn": 2,
+          "anchors": [
+            "알림 기준은 72%"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-current",
+      "category": "correction",
+      "text": "After the school shuttle timetable moved, until what time on weekdays can patrons collect their holds at Lantern Return's east lockers?",
+      "requires": [
+        {
+          "session": "lantern-late-pickup",
+          "turn": 1,
+          "anchors": [
+            "7:30 p.m."
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "lantern-pilot",
+          "turn": 2,
+          "anchors": [
+            "6:00 p.m."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "moire-current",
+      "category": "correction",
+      "text": "다시 뽑은 시안까지 판정받았으니 이제 모눈인쇄 도서관 행사 책자의 석류색 번호를 뭐로 써야 해요? 예전 봉투 번호로 적으면 안 될 것 같아서요.",
+      "requires": [
+        {
+          "session": "moire-library-reply",
+          "turn": 1,
+          "anchors": [
+            "`P-46` 견본으로 최종 승인"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "moire-request",
+          "turn": 3,
+          "anchors": [
+            "`P-41` 색 견본"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-current",
+      "category": "correction",
+      "text": "After the office server change, when does the live south float logger at Pennant Dock send its overnight rainfall total?",
+      "requires": [
+        {
+          "session": "pennant-timing-update",
+          "turn": 1,
+          "anchors": [
+            "07:05 local time"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "pennant-walkthrough",
+          "turn": 2,
+          "anchors": [
+            "06:15 local time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-current",
+      "category": "correction",
+      "text": "갈대교실 겨울 셔틀 시간 변경이 적용된 지금, 초급 물빛반 등록자가 안 오면 수업 시작 몇 분 뒤부터 현장 대기자에게 자리를 줄 수 있나요?",
+      "requires": [
+        {
+          "session": "reed-winter-timetable",
+          "turn": 1,
+          "anchors": [
+            "시작 후 8분"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "reed-enrollment",
+          "turn": 2,
+          "anchors": [
+            "시작 후 15분"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frostyard-clock",
+      "category": "unavailable",
+      "text": "서리뜰 지하 B2에서 지게차 옆에 달린 동그란 기록계, 기준 시각 대비 몇 초 차이였나요?",
+      "unavailable": "해당 기록계를 직접 점검하지 못했고 벽 센서나 휴대 단말과 별개다.",
+      "acknowledges": [
+        {
+          "session": "frostyard-shift",
+          "turn": 3,
+          "anchors": [
+            "원형 기록계에는 접근하지 못해",
+            "시계 오차를 재지 못했어요"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lantern-firmware",
+      "category": "unavailable",
+      "text": "What firmware build is installed on the Lantern Return desk scanner that reads the laminated practice card?",
+      "unavailable": "The desk demonstration describes how the scanner responds but no firmware build appears in the conversations."
+    },
+    {
+      "id": "moire-courier-fee",
+      "category": "unavailable",
+      "text": "모눈인쇄에서 직전 행사 건에 썼던 왕복 택배비 액수 확인해 주세요.",
+      "unavailable": "직전 행사 왕복 운송비 증빙을 아직 받지 못했다.",
+      "acknowledges": [
+        {
+          "session": "moire-trim-issue",
+          "turn": 4,
+          "anchors": [
+            "왕복 운송비 영수증을 아직 받지 못했어요"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pennant-battery-lot",
+      "category": "unavailable",
+      "text": "I have the item code from the Pennant Dock invoice. What was the lot of the replacement battery for the south cabinet?",
+      "unavailable": "The invoice item number is known, but the battery's lot was never read or recorded.",
+      "acknowledges": [
+        {
+          "session": "pennant-duplicate-total",
+          "turn": 4,
+          "anchors": [
+            "no written lot number"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reed-bulbs",
+      "category": "unavailable",
+      "text": "갈대교실 북쪽 책상 위 천장 전구를 마지막으로 교체한 날이 확인됐어요?",
+      "unavailable": "현재 대화에는 천장 전구의 교체 확인이나 날짜가 없다. 옮겨놓은 작업등은 별도다.",
+      "acknowledges": [
+        {
+          "session": "reed-dropin",
+          "turn": 3,
+          "anchors": [
+            "haven't seen the ceiling bulbs checked or replaced"
+          ]
+        }
+      ]
+    }
+  ]
+}

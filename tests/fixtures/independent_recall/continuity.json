@@ -1,0 +1,898 @@
+{
+  "sessions": [
+    {
+      "id": "orchard-bookings",
+      "workspace": "orchard-checkin",
+      "at": "2026-10-19T09:18:00+09:00",
+      "turns": [
+        [
+          "체험관 데스크가 Wi-Fi 끊겼다 붙으면 같은 QR이 연달아 들어와. 입장 기록부터 봐줘.",
+          "같은 예약으로 확인 요청 두 건을 동시에 보내면 숫자가 두 번 오릅니다. 워크숍별 좌석 행의 UPDATE 결과가 1건일 때만 출석 이벤트를 기록하도록 수정했습니다. 중복 QR 재전송은 원래 출석 시각을 응답합니다."
+        ],
+        [
+          "태블릿 출석 시각을 예약 시작 시각으로 덮어쓰자는 의견이 있어. 운영 기록에는 실제 들어온 시간도 필요한데.",
+          "예약의 `slot_start`와 단말의 `scanned_at`을 둘 다 보존하기로 했습니다. 지연 입장과 네트워크가 끊긴 뒤 늦게 도착한 스캔을 구별하려면 실제 스캔 시간이 필요합니다. 서버 수신 시간은 기존 감사 기록에 이미 있습니다."
+        ],
+        [
+          "Nightly 좌석 정리 뒤에 늦은 입장이 막힌 건 언제부터 열어보면 돼?",
+          "현재로서는 `닫기 15분 전`을 미사용 예약 해제 기준으로 보고 있습니다. 단말과 서버의 응답 기록 한 쌍만 비교한 결과라 다음 현장 리허설 때 앱이 실제 받은 회차 정책을 확인하겠습니다."
+        ]
+      ]
+    },
+    {
+      "id": "orchard-foyer",
+      "workspace": "orchard-checkin",
+      "at": "2026-10-21T16:10:00+09:00",
+      "turns": [
+        [
+          "B홀 데스크 2만 출석 찍으면 노란 배너가 남아. 예약 번호 8103으로 받은 응답 확인해줘.",
+          "백엔드가 코드 `DESK_SESSION_GONE`을 반환했습니다. 대시보드에서 2번 데스크를 A홀에서 B홀로 재배정했는데 태블릿은 교대 전 deskSessionId를 계속 보냈습니다. 로그아웃 뒤 B홀을 선택하면 동일 예약으로 다시 출석할 수 있었습니다."
+        ],
+        [
+          "시범 운영에서 쓴 예약 명단 파일이랑 기기 위치 어디 적었어?",
+          "현장 매니저가 확인한 기준 파일은 `foyer-rehearsal-17.csv`입니다. A홀 입구에는 기존 태블릿 한 대, B홀 복도에는 충전기와 예비 태블릿 한 대를 배치했습니다. CSV는 시범 좌석 번호를 써서 운영 메일 첨부와 구분됩니다."
+        ],
+        [
+          "초대 알림을 문자로 받은 최종 인원까지 이번 공유 자료에 넣을 수 있나?",
+          "문자 대행사에서 수신 확인 리포트를 아직 보내지 않았습니다. 앱에서 남긴 값은 발송 요청 184건뿐이고, 실제 수신 인원은 확인할 수 없습니다."
+        ]
+      ]
+    },
+    {
+      "id": "orchard-rehearsal",
+      "workspace": "orchard-checkin",
+      "at": "2026-10-23T13:52:00+09:00",
+      "turns": [
+        [
+          "지난 시범 명단에서 재시도 확인용 예약을 별도로 만들어 달랬잖아. 리허설 입력물 준비됐어?",
+          "최초 입장과 재전송이 들어 있는 `replay-aisle.ndjson`을 리허설 묶음에 넣었습니다. 같은 예약의 스캔을 38초 간격으로 담았고 서버 수신 순서는 역순입니다. 테스트 예약은 B홀 930번대 뒤에 모았습니다."
+        ],
+        [
+          "입장 취소 확인 창에서 폰트 잘린 거 다시 확인해줘.",
+          "가로 768px 이상에서만 해당 버튼 그룹에 넓은 여백이 적용되게 했습니다. 기기에서 `입장 취소`와 `돌아가기`를 모두 읽을 수 있었고, 두 버튼의 확정·복귀 동작도 확인했습니다."
+        ],
+        [
+          "리허설 수기 집계로 몇 석을 비워 놨는지 기록 남겨줘.",
+          "조명 시야가 막힌 B홀 7번 ~ 10번 좌석은 판매에 열지 않았습니다. 데스크용 화면에서 회색으로 표시되는 것까지 확인했습니다. A홀 예비석 두 자리는 이번 조치와 별개입니다."
+        ]
+      ]
+    },
+    {
+      "id": "orchard-handoff",
+      "workspace": "orchard-checkin",
+      "at": "2026-10-26T10:46:00+09:00",
+      "turns": [
+        [
+          "Did the floor lead finish yesterday's reopening rehearsal?",
+          "The floor lead signed off on the A-hall sequence in the printed checklist. The complete B-hall replay is on hold because the loaner tablet was collected at noon."
+        ],
+        [
+          "지난번에 본 예약 해제 시점 가설로 현장 안내 문구 확정해도 돼?",
+          "앞서 적은 닫기 15분 전 가설은 폐기합니다. B홀 태블릿의 설정 응답과 좌석 상태 변경 로그를 대조했더니, 실제 해제 기준은 `회차 시작 8분 후`였습니다. 설정에 적용된 유예 시간과 DB 전이 시각이 일치합니다."
+        ],
+        [
+          "월요일 B홀 태블릿 돌아오면 어디서 이어 하면 돼? 내일 오전 교대자도 볼 거야.",
+          "`B-03 수동 시각 변경`부터 다시 시작하면 됩니다. 그 직전에 데스크 재연결까지 확인했습니다. 다음 케이스의 통과 조건은 `동일 예약 두 번째 스캔에서 좌석 수 유지`이며, 실패하면 단말이 보낸 두 요청을 데스크 로그에 함께 저장해 주세요."
+        ]
+      ]
+    },
+    {
+      "id": "shoal-publish",
+      "workspace": "shoal-mosaic",
+      "at": "2026-09-07T14:25:00+09:00",
+      "turns": [
+        [
+          "해수 표면 온도 지도 CDN에서 새 줌만 먼저 보이는데, 파일 이름을 고정하고 한 장씩 업로드하면 안 될까?",
+          "완료된 묶음에서만 `active_manifest`를 바꾸기로 했습니다. 먼저 노출된 새 타일과 캐시에 남은 이전 타일이 섞이면 한 화면에 서로 다른 관측 시간이 나타납니다. 어제 좌표 12/802/372에서 섞임을 재현했습니다."
+        ],
+        [
+          "해안에 타일 하나 누락되는 경우로 배포 비교할 수 있게 테스트 샷 만들어줘.",
+          "지도 비교 원본은 `morning-estuary-0830.tif`입니다. 해안에 투명 영역이 붙은 이 파일에서 줌 9의 한 구역을 써서 생성 전후를 비교했습니다. 인접 타일까지 확인하려면 원본의 북동 모서리를 포함해서 잘라야 합니다."
+        ],
+        [
+          "운영 알림에 픽셀 보간 후 채워진 값이 언제 찍힌 건지도 쓰고 싶어. 관측 구간 필드 어디 기준으로 해?",
+          "지금 읽어 본 내보내기 메타데이터만 기준으로 하면 `first_cell_at`을 관측 구간 시작으로 쓰면 됩니다. 파일 생성 업체가 준 8시 반 샘플에서 시작 시각과 일치했습니다. 나머지 입력 경로의 정의는 수집 작업과 같이 확인하겠습니다."
+        ]
+      ]
+    },
+    {
+      "id": "shoal-cdn",
+      "workspace": "shoal-mosaic",
+      "at": "2026-09-09T11:38:00+09:00",
+      "turns": [
+        [
+          "Can you explain why the water temperature legend shifts after reloading the map, even at the same zoom?",
+          "The palette request was reading yesterday's legend object from an edge cache. I wired the client to the immutable palette path in the pinned manifest and confirmed that two reloads give identical breaks."
+        ],
+        [
+          "오늘 사전 배포에서 동쪽 타일 몇 개만 사라진 거, 작업기 로그에 나온 에러는 뭐였어?",
+          "`PARTIAL_PYRAMID` was raised at publish time. The filename filter dropped TIFF masks ending in `.valid.tiff` after the supplier switched extensions. The worker fetched all four source files, then silently discarded two masks while staging the pyramid."
+        ],
+        [
+          "스토리지 화면에서 보이는 4.9가 팀 비용이야, 용량이야?",
+          "그 표는 당일 저장량이며 단위는 `4.9 GiB`입니다. 개발용 복사본이 있는 prefix도 포함되어 있습니다. 스테이징 리빌드 한 번을 더 돌리면 일시적으로 비슷한 크기의 묶음이 하나 늘어납니다."
+        ]
+      ]
+    },
+    {
+      "id": "shoal-reconcile",
+      "workspace": "shoal-mosaic",
+      "at": "2026-09-11T17:09:00+09:00",
+      "turns": [
+        [
+          "위성 경로랑 연안 센서 경로가 관측 시작 값 같은지 모두 비교해 봤어?",
+          "`first_cell_at`을 쓰라는 앞 메모는 철회합니다. 센서 파일은 먼저 처리된 격자의 시각을 넣고 있어서 관측 시작과 달랐습니다. 두 경로 모두 원시 수집 구간 시작을 적는 `capture_window.from`을 쓸 수 있고, 두 건을 원시 도착 기록과 대조했습니다."
+        ],
+        [
+          "화요일에 지운 내부 호스트명 주간 메모에 남아 있는지 봐줘.",
+          "공유용 메모의 샘플 URL을 문서용 도메인으로 바꿨습니다. 환경 변수 표에 설정 키만 남겨 두었고, 스테이징 요청 전문은 팀 내부 사건 기록에 남아 있습니다."
+        ],
+        [
+          "비교용 이미지 배포하는 동안 뒤쪽 작업이 덜 끝난 건 어떻게 알아?",
+          "운영자가 비교할 때는 `shoreline-preview` 채널에만 묶음을 올립니다. 배포판은 미리보기 작업에서 `expected_tiles == uploaded_tiles`가 확인된 다음에만 교체해 주세요. 배치 상태의 완료 표시가 원본 수집 완료를 뜻하기 때문입니다."
+        ]
+      ]
+    },
+    {
+      "id": "shoal-audit",
+      "workspace": "shoal-mosaic",
+      "at": "2026-09-14T10:46:00+09:00",
+      "turns": [
+        [
+          "지도 비교는 다음 날 다시 볼 건데 새로운 투명도 기본값은 몇으로 나갔어?",
+          "비교 채널에서 수치 `0.42`로 배포했습니다. 확대 전후에 흰 경계가 잔상처럼 남는다는 현장 의견은 새 샷을 올려 확인하기로 했습니다."
+        ],
+        [
+          "오전 작업 끝난 데까지 이어서 적어줘. 내가 배포 채널 바꾸는 건 보류 중이야.",
+          "경계 표본 세 개는 검토 완료했습니다. 다음은 `coast-9-412 비교 캡처`에서 양쪽 지도 관측 구간을 맞추는 일입니다. 두 뷰에 `같은 capture_window 값이 보이면` 확대/축소 비교로 넘어가고, 일반 채널 교체는 월간 자문 회의 뒤에 결정합니다."
+        ],
+        [
+          "관측 값 마우스오버 도와달라는 요청이 새로 왔는데 바꿀 지점만 메모해줘.",
+          "타일 PNG는 RGBA 팔레트만 보존합니다. 마우스오버용 섭씨 값은 현재 뷰포트 위치를 `/sample-point`에 보내는 작은 조회로 시작할 수 있습니다. 404는 해안 마스크 영역을 뜻합니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-importer",
+      "workspace": "loom-subtitles",
+      "at": "2026-11-03T15:42:00+09:00",
+      "turns": [
+        [
+          "편집하면서 등장 인물 이름 한 글자 고치면 다음 VTT 내보내기 후에 코멘트가 안 붙어. 줄 단위로 뭐가 바뀐 거야?",
+          "리뷰 코멘트를 현재 VTT 줄 번호로 찾고 있어서 앞의 큐가 합쳐진 뒤부터 연결이 한 줄씩 밀립니다. `cue_uuid`를 작업본 내내 유지하기로 했습니다. 분할한 경우엔 앞 조각이 원래 UUID를 이어받고 뒷 조각에만 새 값을 부여합니다."
+        ],
+        [
+          "무음 구간 찾는 테스트에서 들고 있었던 물소리 샘플 이름 적어둘래? 팀 쪽에는 공유 가능한 합성본만 올려놨어.",
+          "팀 폴더 비교본은 `rain-roof-cut-48k.wav`입니다. 자체 생성한 빗소리 뒤 600ms 정적과 70ms 짧은 신호가 순서대로 있습니다. 이번 테스트에서는 음압을 정규화하지 않은 원본을 사용합니다."
+        ],
+        [
+          "pt로 들어온 자막이 자꾸 pt-BR로 뜨는데 공급한 매체 파일 태그를 우선 읽게 되어 있나?",
+          "지금은 미디어 오디오 스트림의 `language=por`가 가져오기를 결정한 것으로 보고 있습니다. 화면에서 로케일 드롭다운을 바꾸면 VTT 헤더 표기가 바뀌므로 가져오기 시점을 디버거로 한 번 더 확인해야 합니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-preview",
+      "workspace": "loom-subtitles",
+      "at": "2026-11-05T13:15:00+09:00",
+      "turns": [
+        [
+          "한 줄 자막을 두 개로 잘랐는데 미리보기 다시 열었더니 CUE_WINDOW_NEGATIVE였어. 11초 부근 기준 파일에서 확인해줘.",
+          "프리뷰 기록에서 `CUE_WINDOW_NEGATIVE`는 자르기 시각을 큐의 끝에 맞췄을 때 생겼습니다. 뒤 조각이 0ms인데 내보내기 보정이 끝 시각만 1프레임 앞당겼습니다. 편집기 커맨드에서 `끝점과 같을 때는 분할 거절`로 바꾸고 원래 큐가 유지되는 것을 확인했습니다."
+        ],
+        [
+          "팀 링크에 RTF로 뽑으면 글자가 네모로 바뀌던 샘플도 다시 시도해 봤어?",
+          "루마니아어와 태국어 두 워크숍 소개로 재시도했습니다. 새 내보내기에서 글립이 모두 살아 있습니다. 링크에 보관한 미리보기는 설치 폰트가 없는 출판 PC의 출력입니다."
+        ],
+        [
+          "Who ran the smoke tests on macOS and what exact build of the OS did they use?",
+          "Nobody has run the macOS smoke test yet. The Apple laptop is still with studio operations. I copied its asset tag to the loan sheet, but we do not have an OS build number."
+        ]
+      ]
+    },
+    {
+      "id": "loom-locale",
+      "workspace": "loom-subtitles",
+      "at": "2026-11-06T17:20:00+09:00",
+      "turns": [
+        [
+          "금요일 제출 전에 포르투갈어 코드 판단한 거 브레이크포인트 걸고 백그라운드 포함해서 확인 부탁해.",
+          "미디어 오디오 스트림 태그를 우선한다는 제 메모를 취소합니다. 가져오기가 사용한 값은 `delivery.json의 subtitleLocale`이었습니다. 같은 오디오를 두고 이 값만 pt-PT에서 pt-BR로 바꾸니 새 가져오기에 즉시 반영됐습니다."
+        ],
+        [
+          "공백 정리 후 큐 길이 한계도 바뀌었어?",
+          "기존 한 줄 37자 기준을 그대로 사용합니다. 단어 사이 공백을 반복해서 지웠을 때 개수 표시가 늦게 따라오던 이벤트를 고쳤습니다."
+        ],
+        [
+          "윈도우 청취 테스트 협력자에게 타이밍 옵션을 정확히 전달할 수 있게 한 줄로 남겨줘.",
+          "Windows 검수에서는 `WASAPI shared`를 선택하고 장치의 샘플 레이트를 `48 kHz`에 고정했습니다. 독점 모드를 켜면 팀 회의 앱이 같은 출력 장치를 쓰지 못하므로 이번 체크리스트에서 뺐습니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-next-cut",
+      "workspace": "loom-subtitles",
+      "at": "2026-11-09T09:50:00+09:00",
+      "turns": [
+        [
+          "USB 편집용 키보드만 쓸 때 큐 사이 이동 단축키가 왜 한 칸씩 어긋나지?",
+          "검색 패널이 숨겨진 상태에서도 커서 위치를 가져오는 문제였습니다. 숨김 처리를 포커스 이동 이벤트와 같이 처리하니 Alt+Down 다섯 번이 정상으로 이동했습니다."
+        ],
+        [
+          "유효한 SRT 파일이면 타임 오프셋을 수동으로 -500 넣어서 받아도 되지?",
+          "가져오기 오프셋이 적용된 뒤 첫 번째 큐 시작이 0보다 작아지면 `수정 후 검사` 대화 상자에서 실패합니다. 문서 첫 두 큐만 모두 500ms 뒤로 미루면 되는 샘플에서 재확인했습니다."
+        ],
+        [
+          "세로 화면 자막 검수 내일 어디까지 넘겨받으면 돼?",
+          "18초까지 일반 자막을 확인했고 `portrait-12 말풍선 겹침`부터 남았습니다. 그 컷에서는 인물 표시와 자막을 동시에 켜고 `화자 태그가 첫 줄 안쪽에 들어오는지`를 보고 체크하면 됩니다."
+        ]
+      ]
+    },
+    {
+      "id": "mortar-oak-boxes",
+      "workspace": "mortar-index",
+      "at": "2026-08-12T13:37:00+09:00",
+      "turns": [
+        [
+          "낡은 건축 기부 목록에 방 이름을 낙서해 놨는데, 검수자가 고친 텍스트로 저장 원본까지 덮어쓰자는 얘기가 있어.",
+          "원본 OCR은 `transcript_raw`에 유지하고 담당자 수정은 `reading_overlay`로 남기기로 했습니다. 문구 판독 중 판단이 바뀌면 다시 확인할 수 있도록 인쇄물에서 나온 문구와 담당자 해석의 이력을 둘 다 조회할 수 있습니다."
+        ],
+        [
+          "자원봉사자 교육할 때 신규 OCR 엔진 결과를 돌려봐도 보존함 레코드까지 바뀌지 않는 경로 있나?",
+          "`records-reconcile --plan`은 승인함을 읽기만 하고 장별 변경 예정 목록을 CSV로 냅니다. 운영 DB의 자격 증명을 교육용 워크스테이션에 복사할 필요가 없도록 로컬로 받은 보존함 조각을 넣어서 실행했습니다."
+        ],
+        [
+          "옛 스캔 로그에 P2는 PDF 앞에서 두 번째 페이지인 것 같아. 목차를 이 이름으로 연결해도 되는지 샘플만 봐줘.",
+          "한 장짜리 샘플이 아닌 4쪽 안내서에서 `PDF 2번째 페이지`의 썸네일과 P2가 일치했습니다. 이 연결이 스캔 기록 전체에 통한다는 전제로 발행 배치에 넣기 전에 완충 표지가 있는 상자도 확인하겠습니다."
+        ]
+      ]
+    },
+    {
+      "id": "mortar-volume-four",
+      "workspace": "mortar-index",
+      "at": "2026-08-14T17:03:00+09:00",
+      "turns": [
+        [
+          "새로 들여온 도면 모음에만 MissingSurfaceMap이라고 나와. 스캔이 안 들어온 건가?",
+          "도면 스캔은 들어왔고 `MissingSurfaceMap`은 접지 도면의 `side-map.tsv`가 번들에서 빠졌다는 뜻입니다. 도면 번호에서 앞면과 뒷면 이미지를 짝짓는 표라 재압축할 때 하위 폴더 전체를 포함하니 가져오기가 됐습니다."
+        ],
+        [
+          "기록실 신규 자원봉사자가 이번 달 몇 시간 근무하기로 했지?",
+          "금요일 두 번째 교대에 6시간으로 배정됐습니다. 목요일 오후에는 보존함을 연습용으로 따로 준비할 예정이고, 실제 기록 작업에 쓰는 잠금 장치는 기록원만 열 수 있습니다."
+        ],
+        [
+          "What should I use when checking the dry run against the acceptance workbook?",
+          "Use the workbook's `bench_032` worksheet. The row for `shelf label drift` is a known discrepancy where a display label was shortened during last week's inventory. The rest of the sheet should still match the proposed changes one row per object."
+        ]
+      ]
+    },
+    {
+      "id": "mortar-folded-jackets",
+      "workspace": "mortar-index",
+      "at": "2026-08-18T10:28:00+09:00",
+      "turns": [
+        [
+          "스캔 재입고된 4번 상자 형태 보니 앞에 표지가 두 장 붙어 있던데 P2 연결 확인했어?",
+          "P2를 PDF 두 번째 페이지로 봤던 설명을 정정합니다. 이 약식 표시는 `인쇄된 쪽 번호 2`입니다. 완충 표지 두 장을 포함한 상자에서는 PDF 뷰어의 네 번째 이미지에 인쇄 숫자 2가 있었고 기록의 필름 위치도 거기와 일치했습니다."
+        ],
+        [
+          "목차 링크가 제대로 바뀌었는지 책자들 조금 더 봐줘.",
+          "14개 문서에서 현장 등록부와 링크 목적지를 비교해 12개가 일치했습니다. 남은 두 문서는 표지에 인쇄 쪽 번호가 없어 별도 등록 행으로 표시했습니다."
+        ],
+        [
+          "반출 서류 스캔 프린터에 남은 건 기록할 항목 있어?",
+          "대여 담당자가 A3 컬러 스캔 2장을 마쳤습니다. 반납 확인표의 보존함 번호 한 자리가 번져서 당일 종이 장부에 있는 번호를 확인해 입력했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "mortar-desk-transfer",
+      "workspace": "mortar-index",
+      "at": "2026-08-20T14:34:00+09:00",
+      "turns": [
+        [
+          "엑셀에서 커다란 표를 찾기 어렵다는데, 화면부터 손대기 전에 내보내기 열 이름 정리할 곳만 알려줘.",
+          "검수 결과 내보내기 헤더는 `src/review/sheet_headers.py`에 있습니다. 현재 요청대로 화면은 그대로 두고, 상자 참조값 열에 보존 위치 설명이 있다는 점을 작업 메모에 적었습니다."
+        ],
+        [
+          "교대하는 사람한테 표지 없는 문서 두 개 어디서 이어 검수할지 남겨줘.",
+          "`BOX-04 portrait inventory card`의 둘째 면부터 다시 보면 됩니다. 앞면은 이미 도서관 장부랑 대조했습니다. 그다음 남은 두 건에서 `장부의 액자 번호와 스캔 파일명을 대조`하고 수기 목록에 결과를 남기면 됩니다."
+        ],
+        [
+          "매주 올라오는 압축본에는 A3 도면이 보통 얼마나 있어?",
+          "이번 주 신규 압축 묶음은 A3 도면 78장과 A4 안내서 11장입니다. 지난주 통계는 컬러 보정 재작업 때문에 합산 기준이 달라 주간 추세 표에 포함하지 않았습니다."
+        ]
+      ]
+    },
+    {
+      "id": "garden-addressing",
+      "workspace": "trace-garden",
+      "at": "2026-11-16T10:02:00+09:00",
+      "turns": [
+        [
+          "트레이스에서 느린 구간을 클릭하면 같은 이름 단계가 여러 개라 선택 항목이 자꾸 바뀌어. 필터와 선택 위치를 어떻게 묶을까?",
+          "선택 상태를 렌더링 행 번호 대신 `spanKey`에 묶었습니다. 접힌 구간을 펴거나 계층 필터를 바꾸면 앞쪽 행 개수가 달라져 같은 번호가 전혀 다른 호출을 가리켰습니다. 이름이 같은 형제 구간에서도 키는 각각 다릅니다."
+        ],
+        [
+          "전체 회귀 보는데 가지별 호출이 반쯤 잘리는 예제 만든 게 있어?",
+          "내장 trace 생성기로 `branch-fanout-64.ndjson`을 만들었습니다. 이름이 같은 형제 구간 64개가 있어서 접기, 펼치기, 선택하는 순서에 따른 행 이동을 볼 수 있습니다."
+        ],
+        [
+          "First zoom motion after opening the inspector waits for a beat. Do we know where the time goes?",
+          "My first diagnosis was `cold trace download`. A hard refresh showed a request ending close to the first pause. We still need an interaction profile with the trace already loaded to check whether the overlap is causal."
+        ]
+      ]
+    },
+    {
+      "id": "garden-browser",
+      "workspace": "trace-garden",
+      "at": "2026-11-18T16:45:00+09:00",
+      "turns": [
+        [
+          "첨부한 DevTools 콘솔 이미지에 ROW_TOKEN_OUTDATED 한 줄 보여. 4번째 행 묶음이 펼쳐질 때 건너뛰는 것과 관계 있어?",
+          "재현해 보니 `ROW_TOKEN_OUTDATED`는 worker의 정렬 응답이 돌아오기 직전에 현재 그룹을 접으면 생겼습니다. 접기 전 요청의 행 토큰으로 적용하려 해서 죽은 행을 가리켰습니다. 화면이 받은 `layoutVersion`과 응답의 버전을 비교하고, 예전 응답은 버리도록 고쳤습니다."
+        ],
+        [
+          "한 노트북만 트레이스 계속 돌리면 브라우저 탭이 금방 뜨거워진다고 해서 환경 확인 부탁해.",
+          "운영팀이 남긴 노트에 노트북은 배터리 모드, 브라우저는 `Chrome 146`이라고 적혀 있습니다. DevTools 기록은 브라우저 버전 헤더 없이 저장됐습니다."
+        ],
+        [
+          "로컬 파일 열기에서 최근 경로 기억하는 옵션을 켜면 드라이브 이름까지 기억하나?",
+          "최근 사용 목록엔 화면에 표시한 베이스 파일 이름만 보입니다. 열기 버튼은 브라우저가 준 핸들을 사용하고 세션 탭을 닫으면 목록 저장과 무관하게 권한 상태가 갱신됩니다."
+        ]
+      ]
+    },
+    {
+      "id": "garden-zoom-profile",
+      "workspace": "trace-garden",
+      "at": "2026-11-20T12:20:00+09:00",
+      "turns": [
+        [
+          "first zoom 원인 다시 잡았어? 다운로드 없게 한 프로필을 먼저 보고 싶어.",
+          "The cold trace download diagnosis was wrong. I replayed the interaction after loading the trace locally with networking disabled. The frame trace attributes the pause to `legend resize feedback`: the legend's size changed and scheduled a second synchronous layout before the first zoom frame."
+        ],
+        [
+          "브라우저 비교 보고서에 이번 렌더러를 켜는 실행 옵션을 같이 남겨줘.",
+          "QA can open the worker-backed inspector with `?renderer=worker&stress=fanout`. The ordinary route still opens the DOM renderer. The worker route shows a small gray status marker in the upper right once indexing finishes."
+        ],
+        [
+          "현재 브라우저 비교가 Windows 외에도 된 거야?",
+          "개발 PC Windows에서 Chromium과 Firefox를 사용했습니다. 출고 대상 태블릿의 WebView는 기기를 빌린 이후 창 크기를 두 값으로 바꿔 같은 확인을 반복해야 합니다."
+        ]
+      ]
+    },
+    {
+      "id": "garden-stress-review",
+      "workspace": "trace-garden",
+      "at": "2026-11-23T14:55:00+09:00",
+      "turns": [
+        [
+          "테스트 중 메뉴에서 선택한 거리 단위가 다시 열면 초기화돼. 저장한 로그 있던데 지우면 풀려?",
+          "회귀 원인은 새 세션의 설정 초기화 핸들러가 기존 환경 값 뒤에 기본값을 덮어쓴 것이었습니다. 읽기 순서를 수정하고 이전 세션과 새 사용자 양쪽 동작을 다시 확인했습니다."
+        ],
+        [
+          "월요일 QA가 계층도 계속 보고 있어. 발표용 캡처는 어느 곳부터 열면 돼?",
+          "캡처 세 가지 중 마지막 `branch-right-pan`이 미확인입니다. 확대 175%에서 왼쪽 그룹을 고정한 다음 `오른쪽으로 이동해도 선택 윤곽선이 한 줄에 남는지` 확인하고 이미지에 기록해 주세요."
+        ],
+        [
+          "열 나던 노트북 재현표에 Chrome 세부 버전까지 채워야 하는데 팀에선 더 받았어?",
+          "해당 노트에 Chrome 146만 적혀 있고 팀에 요청한 `chrome://version 화면은 아직 못 받았습니다`. 테스트 상자에 설치한 사내 브라우저 버전은 다른 장비라 그 숫자를 옮길 수 없습니다."
+        ]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "orchard-checkin-resume",
+      "category": "resume",
+      "text": "Orchard B홀 대여 태블릿 받아 왔어. 마지막 교대 메모 기준으로 다음 리허설은 어느 항목부터고 뭘 보면 통과야?",
+      "requires": [
+        {
+          "session": "orchard-handoff",
+          "turn": 3,
+          "anchors": [
+            "B-03 수동 시각 변경",
+            "동일 예약 두 번째 스캔에서 좌석 수 유지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchard-checkin-rationale",
+      "category": "rationale",
+      "text": "Orchard 출석 처리에서 예약 시간과 찍힌 시간을 필드 한 개로 합치지 않았던 이유가 뭐였지?",
+      "requires": [
+        {
+          "session": "orchard-bookings",
+          "turn": 2,
+          "anchors": [
+            "`slot_start`와 단말의 `scanned_at`을 둘 다 보존",
+            "지연 입장과 네트워크가 끊긴 뒤 늦게 도착한 스캔을 구별"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchard-checkin-error-symbol",
+      "category": "error-symbol",
+      "text": "지난 B홀 문의가 DESK_SESSION_GONE이었다던데, 현장에서 보니 어떤 조작 뒤에 왜 떴어?",
+      "requires": [
+        {
+          "session": "orchard-foyer",
+          "turn": 1,
+          "anchors": [
+            "A홀에서 B홀로 재배정",
+            "교대 전 deskSessionId"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchard-checkin-multi-session",
+      "category": "multi-session",
+      "text": "Orchard 시범 좌석을 재현하려고 해. 현장에서 맞다고 한 원본 명단 파일과, 서버 수신 순서를 뒤집어 넣은 재시도 입력 파일을 둘 다 찾아줘.",
+      "requires": [
+        {
+          "session": "orchard-foyer",
+          "turn": 2,
+          "anchors": [
+            "foyer-rehearsal-17.csv"
+          ]
+        },
+        {
+          "session": "orchard-rehearsal",
+          "turn": 1,
+          "anchors": [
+            "replay-aisle.ndjson",
+            "서버 수신 순서는 역순"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchard-checkin-correction",
+      "category": "correction",
+      "text": "Orchard 안내문 쓰는 중인데 예약 놓은 좌석 풀리는 시점이 두 번 얘기된 것 같아. 현장 로그로 최종 확정한 건 몇 분이야?",
+      "requires": [
+        {
+          "session": "orchard-handoff",
+          "turn": 2,
+          "anchors": [
+            "회차 시작 8분 후"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "orchard-bookings",
+          "turn": 3,
+          "anchors": [
+            "닫기 15분 전"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchard-checkin-unavailable",
+      "category": "unavailable",
+      "text": "Orchard B홀 사례 공유에 넣으려고 하는데 초대 문자가 사람한테 실제로 도착한 인원이 몇 명이었어?",
+      "acknowledges": [
+        {
+          "session": "orchard-foyer",
+          "turn": 3,
+          "anchors": [
+            "수신 확인 리포트를 아직 보내지 않았습니다",
+            "실제 수신 인원은 확인할 수 없습니다"
+          ]
+        }
+      ],
+      "unavailable": "실제 수신 인원 수는 확인되지 않았다."
+    },
+    {
+      "id": "shoal-mosaic-resume",
+      "category": "resume",
+      "text": "Back on the Shoal mosaic. Which comparison did we leave open, and what do I match in the two views before checking zoom?",
+      "requires": [
+        {
+          "session": "shoal-audit",
+          "turn": 2,
+          "anchors": [
+            "coast-9-412 비교 캡처",
+            "같은 capture_window 값이 보이면"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shoal-mosaic-rationale",
+      "category": "rationale",
+      "text": "Shoal 지도 타일이 올라오는 족족 공개하는 대신 묶음 전체를 기다리기로 한 근거 다시 알려줘.",
+      "requires": [
+        {
+          "session": "shoal-publish",
+          "turn": 1,
+          "anchors": [
+            "완료된 묶음에서만 `active_manifest`",
+            "서로 다른 관측 시간"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shoal-mosaic-error-symbol",
+      "category": "error-symbol",
+      "text": "Shoal 사전 배포에서 PARTIAL_PYRAMID 뜬 날 원본은 다 내려받았다는데 어느 파일들이 어디서 빠진 거였지?",
+      "requires": [
+        {
+          "session": "shoal-cdn",
+          "turn": 2,
+          "anchors": [
+            "`.valid.tiff`",
+            "discarded two masks while staging"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shoal-mosaic-multi-session",
+      "category": "multi-session",
+      "text": "Shoal 하구 타일을 다시 사내 비교하려고 해. 해안 투명 영역을 포함하는 기준 래스터 파일을 찾아주고 배포판을 교체해도 된다고 보는 미리보기 집계 조건도 같이 알려줘.",
+      "requires": [
+        {
+          "session": "shoal-publish",
+          "turn": 2,
+          "anchors": [
+            "morning-estuary-0830.tif"
+          ]
+        },
+        {
+          "session": "shoal-reconcile",
+          "turn": 3,
+          "anchors": [
+            "expected_tiles == uploaded_tiles"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shoal-mosaic-correction",
+      "category": "correction",
+      "text": "Shoal 알림에 관측을 시작한 시각을 표시할 건데, 센서와 위성 입력에 공통으로 쓰기로 최종 확인한 필드가 뭐였지?",
+      "requires": [
+        {
+          "session": "shoal-reconcile",
+          "turn": 1,
+          "anchors": [
+            "capture_window.from"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "shoal-publish",
+          "turn": 3,
+          "anchors": [
+            "first_cell_at"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shoal-mosaic-unavailable",
+      "category": "unavailable",
+      "text": "Shoal 사전 배포한 날 CDN 업체가 팀에 청구한 egress 비용이 정확히 얼마였어? 정산표에 넣게 실제 금액이 필요해.",
+      "unavailable": "CDN 전송료의 확정 청구 금액은 기록에 없다."
+    },
+    {
+      "id": "loom-subtitles-resume",
+      "category": "resume",
+      "text": "Loom 세로 화면 검수 이어받았어. 아직 볼 컷이 어디고 그 화면에서는 뭘 확인하면 돼?",
+      "requires": [
+        {
+          "session": "loom-next-cut",
+          "turn": 3,
+          "anchors": [
+            "portrait-12 말풍선 겹침",
+            "화자 태그가 첫 줄 안쪽에 들어오는지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loom-subtitles-rationale",
+      "category": "rationale",
+      "text": "Why did we attach the Loom review comments to cue_uuid? Was there an actual edit where the old linking broke?",
+      "requires": [
+        {
+          "session": "loom-importer",
+          "turn": 1,
+          "anchors": [
+            "앞의 큐가 합쳐진 뒤부터 연결이 한 줄씩 밀립니다",
+            "`cue_uuid`를 작업본 내내 유지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loom-subtitles-error-symbol",
+      "category": "error-symbol",
+      "text": "Loom에서 CUE_WINDOW_NEGATIVE가 떴던 큐 분할은 어떤 경계에서 난 거였고, 같은 동작을 하면 지금은 어떻게 처리해?",
+      "requires": [
+        {
+          "session": "loom-preview",
+          "turn": 1,
+          "anchors": [
+            "자르기 시각을 큐의 끝에 맞췄을 때",
+            "끝점과 같을 때는 분할 거절"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loom-subtitles-multi-session",
+      "category": "multi-session",
+      "text": "Loom의 빗소리 뒤 짧은 공백으로 다시 청취 비교할 거야. 팀에 올린 합성 WAV 파일 이름이랑 윈도우 장치의 모드·레이트 설정을 한 번에 찾아줘.",
+      "requires": [
+        {
+          "session": "loom-importer",
+          "turn": 2,
+          "anchors": [
+            "rain-roof-cut-48k.wav"
+          ]
+        },
+        {
+          "session": "loom-locale",
+          "turn": 3,
+          "anchors": [
+            "WASAPI shared",
+            "48 kHz"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loom-subtitles-correction",
+      "category": "correction",
+      "text": "같은 오디오로 Loom에서 포르투갈어 VTT를 다시 받아 볼 거야. 가져오기 결과의 언어를 실제로 바꾸는 값이 어디 들어 있었어?",
+      "requires": [
+        {
+          "session": "loom-locale",
+          "turn": 1,
+          "anchors": [
+            "delivery.json의 subtitleLocale"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "loom-importer",
+          "turn": 3,
+          "anchors": [
+            "`language=por`가 가져오기를 결정"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loom-subtitles-unavailable",
+      "category": "unavailable",
+      "text": "Loom 인수 체크리스트에 macOS에서 실제로 테스트한 OS 빌드 번호를 적어야 해. 어느 빌드였어?",
+      "acknowledges": [
+        {
+          "session": "loom-preview",
+          "turn": 3,
+          "anchors": [
+            "Nobody has run the macOS smoke test yet",
+            "we do not have an OS build number"
+          ]
+        }
+      ],
+      "unavailable": "macOS 검수가 시행되지 않아 해당 OS 빌드를 확인할 수 없다."
+    },
+    {
+      "id": "mortar-index-resume",
+      "category": "resume",
+      "text": "Mortar 기록실에서 교대했어. 쪽번호 없는 자료는 지금 어느 물건의 어디부터 보고 뭘 대조하면 되지?",
+      "requires": [
+        {
+          "session": "mortar-desk-transfer",
+          "turn": 2,
+          "anchors": [
+            "BOX-04 portrait inventory card",
+            "장부의 액자 번호와 스캔 파일명을 대조"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mortar-index-rationale",
+      "category": "rationale",
+      "text": "Mortar OCR 검수에서 사람이 고친 판독으로 기존 추출값을 덮어쓰지 않게 한 이유랑 보관 필드 둘 다 알려줘.",
+      "requires": [
+        {
+          "session": "mortar-oak-boxes",
+          "turn": 1,
+          "anchors": [
+            "transcript_raw",
+            "reading_overlay",
+            "담당자 해석의 이력"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mortar-index-error-symbol",
+      "category": "error-symbol",
+      "text": "Mortar 도면 가져오기 로그의 MissingSurfaceMap은 뭘 빼먹은 거였어? 앞·뒷면 낱장 이미지는 둘 다 열리더라고.",
+      "requires": [
+        {
+          "session": "mortar-volume-four",
+          "turn": 1,
+          "anchors": [
+            "side-map.tsv",
+            "앞면과 뒷면 이미지를 짝짓는 표"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mortar-index-multi-session",
+      "category": "multi-session",
+      "text": "Mortar 자원봉사자 교육 준비 중인데 보존함을 수정 없이 대조해 보는 명령이랑 결과 확인할 인수용 워크북 탭을 같이 찾아줘.",
+      "requires": [
+        {
+          "session": "mortar-oak-boxes",
+          "turn": 2,
+          "anchors": [
+            "records-reconcile --plan"
+          ]
+        },
+        {
+          "session": "mortar-volume-four",
+          "turn": 3,
+          "anchors": [
+            "bench_032"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mortar-index-correction",
+      "category": "correction",
+      "text": "Mortar에서 완충 표지 있는 묶음의 P2 목차 링크는 파일상 두 번째로 보내는 거야, 다른 기준이야? 현물 확인한 결과로 알려줘.",
+      "requires": [
+        {
+          "session": "mortar-folded-jackets",
+          "turn": 1,
+          "anchors": [
+            "인쇄된 쪽 번호 2",
+            "네 번째 이미지"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "mortar-oak-boxes",
+          "turn": 3,
+          "anchors": [
+            "PDF 2번째 페이지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mortar-index-unavailable",
+      "category": "unavailable",
+      "text": "Mortar 이번 달 전시에서 시민이 직접 열람한 원본 가운데 반출 신청으로 이어진 건이 몇 건이었어?",
+      "unavailable": "시민의 원본 열람과 반출 신청을 연결한 집계는 제공되지 않았다."
+    },
+    {
+      "id": "trace-garden-resume",
+      "category": "resume",
+      "text": "Trace Garden 발표 캡처 오늘 이어서 할게. QA에서 남긴 케이스 이름이랑 확인 순서만 알려줘.",
+      "requires": [
+        {
+          "session": "garden-stress-review",
+          "turn": 2,
+          "anchors": [
+            "branch-right-pan",
+            "확대 175%",
+            "오른쪽으로 이동해도 선택 윤곽선이 한 줄에 남는지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trace-garden-rationale",
+      "category": "rationale",
+      "text": "Trace Garden 행을 화면에 찍힌 번호로 계속 저장하면 안 돼? spanKey를 쓴 일이 접거나 필터 바꾸는 것과 무슨 관계였지?",
+      "requires": [
+        {
+          "session": "garden-addressing",
+          "turn": 1,
+          "anchors": [
+            "`spanKey`에 묶었습니다",
+            "앞쪽 행 개수가 달라져 같은 번호가 전혀 다른 호출"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trace-garden-error-symbol",
+      "category": "error-symbol",
+      "text": "ROW_TOKEN_OUTDATED in Trace Garden showed up while I was collapsing a group. Which stale response was that and what guards the update now?",
+      "requires": [
+        {
+          "session": "garden-browser",
+          "turn": 1,
+          "anchors": [
+            "worker의 정렬 응답",
+            "`layoutVersion`과 응답의 버전을 비교",
+            "예전 응답은 버리도록"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trace-garden-multi-session",
+      "category": "multi-session",
+      "text": "Trace Garden에서 이름이 같은 형제가 많이 나오는 QA 데이터를 worker 렌더러로 재생할게. 파일 이름이랑 켜는 URL 쿼리 문자열 기억나?",
+      "requires": [
+        {
+          "session": "garden-addressing",
+          "turn": 2,
+          "anchors": [
+            "branch-fanout-64.ndjson"
+          ]
+        },
+        {
+          "session": "garden-zoom-profile",
+          "turn": 2,
+          "anchors": [
+            "?renderer=worker&stress=fanout"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trace-garden-correction",
+      "category": "correction",
+      "text": "Trace Garden 첫 확대 멈춤, 파일을 내려받지 않는 로컬 프로필까지 본 뒤 최종적으로 어느 시점이 원인이었어?",
+      "requires": [
+        {
+          "session": "garden-zoom-profile",
+          "turn": 1,
+          "anchors": [
+            "legend resize feedback",
+            "a second synchronous layout"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "garden-addressing",
+          "turn": 3,
+          "anchors": [
+            "cold trace download"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trace-garden-unavailable",
+      "category": "unavailable",
+      "text": "Trace Garden에서 발열 신고한 바로 그 노트북의 Chrome 풀 버전이 뭐였어? 146 뒤에 붙는 빌드 숫자까지 있어야 해.",
+      "acknowledges": [
+        {
+          "session": "garden-stress-review",
+          "turn": 3,
+          "anchors": [
+            "Chrome 146만 적혀 있고",
+            "chrome://version 화면은 아직 못 받았습니다"
+          ]
+        }
+      ],
+      "unavailable": "신고 장비의 Chrome 전체 빌드 버전은 확인되지 않았다."
+    }
+  ]
+}

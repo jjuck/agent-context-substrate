@@ -228,6 +228,21 @@ def test_install_codex_plugin_copies_non_mcp_asset_and_writes_local_config(tmp_p
     assert "mcpServers" not in user_hooks
 
 
+@pytest.mark.parametrize("roots", [[], ["allowed"]])
+def test_reinstall_does_not_broaden_legacy_workspace_scope(tmp_path: Path, roots: list[str]) -> None:
+    home = tmp_path / "codex"
+    config = home / "plugins" / "agent-context-substrate" / "local_config.json"
+    config.parent.mkdir(parents=True)
+    previous = {"trigger_strategy": "hook-primary"}
+    if roots:
+        previous["allowed_workspace_roots"] = [str(tmp_path / root) for root in roots]
+    config.write_text(json.dumps(previous), encoding="utf-8")
+    install_codex_plugin(codex_home=home, project_root=tmp_path, wiki_root=tmp_path / "wiki", overwrite=True)
+    updated = json.loads(config.read_text(encoding="utf-8"))
+    assert updated["workspace_scope"] == "restricted"
+    assert updated["allowed_workspace_roots"] == previous.get("allowed_workspace_roots", [])
+
+
 def test_reinstall_codex_plugin_preserves_policy_but_refreshes_install_paths(tmp_path: Path) -> None:
     codex_home = tmp_path / "codex-home"
     original_project = tmp_path / "old-project"

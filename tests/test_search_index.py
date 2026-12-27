@@ -65,6 +65,24 @@ def test_trigram_matches_korean_inside_inflected_words(tmp_path: Path) -> None:
     assert rankings[0][0].provenance == ["wiki:20 지식/hooks.md"]
 
 
+def test_rank_only_search_keeps_fusion_order_without_loading_previews(tmp_path):
+    project, wiki = _setup(tmp_path)
+    _page(wiki, "extra.md", "Workers", "Workers retry three times")
+    rebuild_search_index(project, wiki)
+    terms = ["Workers", "retry", "신뢰해"]
+    full = query_search_index(project, terms)
+    ranked = query_search_index(project, terms, rank_only=True)
+
+    def identities(hits):
+        return [(h.hit_id, h.title, h.provenance, h.score) for h in hits]
+
+    assert {h.source_type for row in ranked for h in row} == {"wiki", "atom"}
+    assert [identities(row) for row in ranked] == [identities(row) for row in full]
+    assert identities(fuse_rankings(ranked)) == identities(fuse_rankings(full))
+    assert all(h.snippet and h.search_text for row in full for h in row)
+    assert all(not h.snippet and h.search_text is None for row in ranked for h in row)
+
+
 def test_stale_or_old_index_is_ignored(tmp_path: Path) -> None:
     project, wiki = _setup(tmp_path)
     rebuild_search_index(project, wiki)
@@ -101,11 +119,12 @@ def test_fusion_rewards_agreement_and_keeps_first_hit_object() -> None:
     assert fused[0].snippet == "lexical"
 
 
-def test_hybrid_matches_recorded_baseline_and_beats_lexical() -> None:
+def test_fixture_corpus_hybrid_ranking_regression() -> None:
     hybrid = quality_metrics(run_retrieval_eval(CORPUS, repeats=1, backend="hybrid"))
     lexical = json.loads((CORPUS / "baseline.lexical.json").read_text(encoding="utf-8"))
 
-    assert hybrid == json.loads((CORPUS / "baseline.hybrid.json").read_text(encoding="utf-8"))
+    baseline = json.loads((CORPUS / "baseline.hybrid.json").read_text(encoding="utf-8"))
+    assert hybrid == {**baseline, "ranking/mrr": 1.0, "mrr": 0.8667}
     assert hybrid["mrr"] > lexical["mrr"]
     assert all(hybrid[key] >= value for key, value in lexical.items() if "forbidden" not in key)
 

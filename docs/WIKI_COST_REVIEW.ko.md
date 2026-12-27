@@ -55,14 +55,25 @@ agent-context-substrate token-usage --path $env:ACS_TOKEN_TELEMETRY_PATH
 
 각 측정군마다 새 JSONL을 쓰고 동일한 작업을 수행할 때 `ACS_TELEMETRY_TASK_ID`에 같은 ID를 지정한다. 작업을 실제로 검토한 다음만 verdict를 기록한다. 실행 성공 자체는 품질 판정이 아니다.
 
+채택 기준을 평가하려면 기존 ID와 함께 고정 입력의 SHA-256 지문을 `ACS_TELEMETRY_TASK_FINGERPRINT`에 지정한다. 작업 명세, 원문 파일별 지문, 검토 조건처럼 전후에 같아야 하는 입력을 사전에 하나의 명세 파일에 고정해 지문을 계산한다. 같은 이름으로 작업 내용이 바뀌면 새 지문을 사용한다. 최적화할 프롬프트나 모델 출력은 지문에 넣지 않는다. 지문은 입력이 같다는 운영자의 선언이며 원문이나 사람 검토를 인증하지 않는다. 기록에는 지문이 남으므로 민감한 원문이나 추측하기 쉬운 개인 식별값 자체를 입력하지 않는다.
+
+작업의 마지막 실행 뒤에 검토 결과를 남긴다. 판정이 서로 모순되거나 이후 재실행했다면 새로 검토해야 한다. 수동 `token-quality` 명령은 기록을 저장하지 못하면 오류로 종료한다. 일반 작업 중의 사용량 기록 실패는 본 작업을 중단하지 않는다.
+
 ```powershell
 $env:ACS_TELEMETRY_TASK_ID = 'task-01'
-# 해당 작업을 이 셸에서 실행하고 출력과 근거를 검토한다.
+# 예시용 task-01.json에 가상 작업 명세와 합성 원문 파일의 SHA-256을 미리 기록한다.
+$env:ACS_TELEMETRY_TASK_FINGERPRINT = (Get-FileHash -LiteralPath "$private/task-01.json" -Algorithm SHA256).Hash
+# 해당 측정군의 JSONL을 설정한 같은 셸에서 작업을 실행하고 출력과 근거를 검토한다.
 agent-context-substrate token-quality --task-id task-01 --quality-version review-v1 --verdict pass
-agent-context-substrate token-usage --path "$private/candidate.jsonl" --baseline "$private/baseline.jsonl"
+# 전후 측정을 마치고 확인한 단가표가 있을 때 비교한다.
+agent-context-substrate token-usage --path "$private/candidate.jsonl" --baseline "$private/baseline.jsonl" --rates "$private/rates.json"
 ```
 
+지문은 같은 작업의 모든 모델 호출과 최종 검토에서 일치해야 한다. `cost_adoption_status`는 유효한 품질·사용량 비교에서 작업 지문이 일치하고 비캐시 입력이 25% 이상 줄며 총비용이 늘지 않았을 때 `passed`다. 비교할 조건을 모두 갖췄으나 수치 기준을 놓치면 `failed`다. 그 외에는 `unmeasured`다. 지문이 없는 기존 기록도 작업 ID에 따른 관측 비교값을 계속 출력한다.
+
 모든 호출이 작업에 귀속되고 두 집합의 작업·검토 버전과 통과 판정이 일치하며 입력과 캐시값이 모두 측정되어야 절감률을 계산한다. 출력, 지연, 재시도, 미계측 비율과 별도 문맥 주입량도 살핀다. `--rates rates.json`은 확인한 동일 통화의 백만 토큰당 단가를 사용한다. 예시 형식은 `{"currency":"USD","models":{"provider/model":{"input":1,"cached":0.1,"output":2}}}`이며 숫자는 예시다. 캐시 쓰기 등 별도 요율이 필요한 경우 이 단순 요율표로 총비용을 확정하지 않는다.
+
+완료된 Codex 턴 중 한 건이라도 사용량이 없으면 그 합계는 미계측이다. 실패하거나 종료가 확인되지 않은 턴이 있으면 먼저 완료된 턴의 확인된 사용량은 보존하고 호출 전체는 미계측으로 센다. 한 턴에서 캐시 입력량이 전체 입력량보다 크면 다른 턴과 더해서 상쇄하지 않는다. Claude에서 캐시 생성 토큰이 있거나 생성량을 알 수 없으면 현재 단순 단가표로 총비용을 비교하지 않는다. 입력, 출력, 재시도와 같은 통화의 단가를 확인하고 `total_cost_nonincrease`를 별도로 본다. 알 수 없는 비용이나 누락된 사용량은 0으로 처리하지 않는다. 예산 권고는 오늘을 제외한 직전 UTC 7일 모두에 입력량 측정이 있고 분류하지 못한 사용 기록이나 잘못된 시각이 없는 경우에만 제공한다. 예산 권고가 준비돼도 25% 절감과 품질 통과는 별도 확인이 필요하다.
 
 ## 재현 가능한 로컬 실험
 
@@ -72,3 +83,25 @@ python -m pytest -q tests/test_wiki_compile.py tests/test_wiki_safety.py tests/t
 ```
 
 합성 10개 주제에서 섹션 하나의 근거만 변경하고 전체 재작성과 비교한다. 이 실험은 결정적인 모의 작성기를 쓰며, 동일 결과와 요청의 바이트 크기를 확인한다. 실제 모델 토큰, 원문과 대조한 사람의 품질 판정 및 7일 사용량 기준을 대체하지 않는다.
+
+### 변경 범위에 따른 입력량 · 2026-12-27
+
+같은 합성 영문 문서에서 매번 원래 상태로 되돌린 뒤 바뀐 섹션 수와 공통 정의 변경 여부를 달리했다. 각 경우에 10개 주제의 본문과 출처가 모두 전체 재작성과 일치했다. 최초 작성은 제외하고 재작성과 검증 단계의 프롬프트와 JSON 스키마를 각각 토큰으로 나눠 합산했다. 아래 두 열의 이름은 같은 문자열을 토큰으로 나누는 서로 다른 규칙이다.
+
+| 변경 범위 | 실제 실행 경로 | `o200k_base` 전체 → 증분 | `cl100k_base` 전체 → 증분 |
+|---|---|---:|---:|
+| 섹션 1개 | 일부 작성 | 23,060 → 12,920 (44.0% 절감) | 22,980 → 12,870 (44.0% 절감) |
+| 섹션 2개 | 일부 작성 | 23,110 → 13,450 (41.8%) | 23,030 → 13,400 (41.8%) |
+| 섹션 3개 | 일부 작성 | 23,160 → 13,980 (39.6%) | 23,080 → 13,930 (39.6%) |
+| 섹션 4개 | 일부 작성 | 23,210 → 14,510 (37.5%) | 23,130 → 14,460 (37.5%) |
+| 섹션 5개 전체 | 전체 작성 | 23,260 → 23,260 (0%) | 23,180 → 23,180 (0%) |
+| 공통 정의 | 전체 작성 | 23,070 → 23,070 (0%) | 22,990 → 22,990 (0%) |
+
+여섯 조건을 같은 횟수로 합치면 각각 138,870 → 101,190개(27.13%), 138,390 → 100,830개(27.14%)로 추정된다. 실제 작업의 변경 분포와 캐시 적용량에 따라 결과는 달라진다. 외부 모델을 호출하지 않아 응답량과 비용은 미측정으로 남긴다.
+
+다음 명령은 [검증한 휠](QUALITY_VALIDATION.ko.md)을 격리 환경에 설치해 비교한다. 처음에는 공개 토큰 사전을 내려받을 수 있다. 패키지가 이미 설치된 환경에서 `python scripts/benchmark_wiki.py --sweep`만 실행하면 추가 의존성 없이 결과 일치와 요청 바이트를 비교한다.
+
+```powershell
+$wheel = (Get-ChildItem dist/quality-v25/*.whl).FullName
+rtk proxy uv run --no-project --isolated --with tiktoken==0.12.0 --with "${wheel}[codex]" --python 3.13 python -I -B scripts/benchmark_wiki.py --sweep --estimate-input
+```

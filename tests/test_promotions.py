@@ -6,7 +6,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agent_context_substrate.atoms import ClaimAtom  # noqa: E402
+from agent_context_substrate.atoms import ClaimAtom, atom_content_key  # noqa: E402
 from agent_context_substrate.promotions import (  # noqa: E402
     PromotionCandidate,
     propose_promotion_candidates,
@@ -47,6 +47,9 @@ def test_propose_promotion_candidates_from_claim_atoms() -> None:
             confidence=0.75,
             status="pending",
             language="en",
+            evidence_atom_keys={"claim:packet-1-claim-1": [
+                atom_content_key("claim", "Heuristic summarizer should remain the default for privacy."),
+            ]},
         )
     ]
     assert PromotionCandidate.from_dict(candidates[0].to_dict()) == candidates[0]

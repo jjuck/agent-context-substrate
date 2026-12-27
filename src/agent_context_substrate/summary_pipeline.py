@@ -98,6 +98,8 @@ def build_v2_summary_artifacts(
     if segmented:
         cache_input.update(
             episode_version=VERSION,
+            # Per-episode caches omit the full evidence and its extracted fields.
+            heuristic_version="inline-decision-v2",
             messages=[m.to_dict() for m in session_bundle.messages],
         )
     cache_key = _summary_cache_key(cache_input)

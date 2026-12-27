@@ -17,6 +17,7 @@ from ..codex_integration import (
 from ..codex_jobs import CodexJob, CodexJobQueue, default_codex_jobs_path
 from ..codex_runtime_config import load_codex_runtime_config
 from ..codex_source import (
+    CodexWorkspaceMismatch,
     codex_hook_support_status,
     codex_installed_hook_status,
     discover_codex_threads,
@@ -33,6 +34,7 @@ from ..codex_worker import (
     run_codex_worker,
 )
 from ..process_lock import LockTimeoutError
+from ..workspace_evidence import WorkspaceFilter
 
 
 def default_wiki_root() -> str:
@@ -104,6 +106,9 @@ def handle_codex_finalize_command(*, args: Any) -> int:
             expected_config_digest=args.expected_config_digest,
             runtime_plugin_root=args.runtime_plugin_root,
         )
+    except CodexWorkspaceMismatch:
+        print(CodexWorkspaceMismatch.marker, file=sys.stderr)
+        return CodexWorkspaceMismatch.exit_code
     except LockTimeoutError as exc:
         print(f"{CODEX_FINALIZE_LOCK_BUSY_MARKER}: {exc}", file=sys.stderr)
         return CODEX_FINALIZE_LOCK_BUSY_EXIT_CODE
@@ -324,6 +329,27 @@ def handle_search_knowledge_command(*, args: Any) -> int:
     from ..context_budget import fit_hits, PROFILES
 
     project = getattr(args, "memory_project", None)
+    workspace = getattr(args, "workspace", None)
+    if workspace is not None:
+        try:
+            WorkspaceFilter(workspace)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        if (
+            args.mode not in {"knowledge", "conversation"}
+            or args.include_raw
+            or project is not None
+            or getattr(args, "rollout_project", None) is not None
+            or getattr(args, "expand", "off") != "off"
+            or getattr(args, "expansions_file", None) is not None
+        ):
+            raise SystemExit(
+                "--workspace requires knowledge or conversation mode without --include-raw, "
+                "--memory-project, --rollout-project or query expansion"
+            )
+    per_session = getattr(args, "per_session", None)
+    if per_session is not None and (per_session < 1 or args.mode != "conversation"):
+        raise SystemExit("--per-session requires --mode conversation and a positive number")
     stage = getattr(args, "memory_stage", None)
     chars = getattr(args, "context_chars", None)
     tokens = getattr(args, "context_tokens", None)
@@ -339,6 +365,7 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         limit=args.limit,
         include_raw=args.include_raw,
         mode=args.mode,
+        per_session=per_session,
         memory_project=project,
         memory_stage=stage or "episodes",
         context_chars=chars if chars is not None else 12000,
@@ -356,7 +383,23 @@ def handle_search_knowledge_command(*, args: Any) -> int:
         ),
     )
     expansions = []
-    if getattr(args, "expand", "off") != "off" and not getattr(args, "expansions_file", None):
+    if workspace is not None:
+        try:
+            hits = search_knowledge(args.query, workspace=workspace, **options)
+        except (OSError, ValueError, sqlite3.Error):
+            raise SystemExit("Workspace search unavailable. Check the options and local evidence.") from None
+    elif getattr(args, "rollout_project", None) is not None:
+        from ..migration_route import routed_search
+
+        if (project or args.mode != "knowledge" or args.include_raw or args.include_history or args.as_of
+                or args.expand != "off" or args.expansions_file or args.backend != "auto"
+                or args.edge_type or args.direction != "both" or args.graph_depth):
+            raise SystemExit("--rollout-project requires current knowledge search with default routing options")
+        try:
+            hits = routed_search(args.query, options["project_root"], options["wiki_root"], args.rollout_project, args.limit)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise SystemExit("Project route unavailable. Check migration status and live evidence.") from exc
+    elif getattr(args, "expand", "off") != "off" and not getattr(args, "expansions_file", None):
         hits = search_knowledge(args.query, **options)
         if hits and not exact_match(args.query, hits):
             expander = expander_from_args(args, project_root=options["project_root"])
@@ -408,6 +451,16 @@ def handle_rebuild_search_index_command(*, args: Any) -> int:
 
 
 def handle_expand_hit_command(*, args: Any) -> int:
+    workspace = getattr(args, "workspace", None)
+    options = {}
+    if workspace is not None:
+        try:
+            WorkspaceFilter(workspace)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        if getattr(args, "memory_project", None) is not None:
+            raise SystemExit("--workspace cannot be combined with --memory-project")
+        options["workspace"] = workspace
     try:
         detail = expand_hit(
             args.hit_id,
@@ -416,8 +469,14 @@ def handle_expand_hit_command(*, args: Any) -> int:
             memory_project=getattr(args, "memory_project", None),
             as_of=getattr(args, "as_of", None),
             revision=getattr(args, "revision", None),
+            include_history=getattr(args, "include_history", False),
+            **options,
         )
-    except ValueError as exc:
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        if workspace is not None:
+            raise SystemExit("Hit unavailable in the requested workspace. Search again with --workspace.") from None
+        if not isinstance(exc, ValueError):
+            raise
         raise SystemExit(str(exc)) from exc
     if args.json:
         print(json.dumps(detail.to_dict(), ensure_ascii=False, indent=2))

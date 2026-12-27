@@ -14,6 +14,7 @@ from agent_context_substrate.codex_integration import (
     run_codex_thread_finalize_pipeline,
 )
 from agent_context_substrate.codex_runtime_config import codex_config_digest
+from agent_context_substrate.codex_source import CodexWorkspaceMismatch
 from agent_context_substrate.promotions import PromotionCandidate
 from agent_context_substrate.retrieval import search_knowledge
 
@@ -434,6 +435,48 @@ def test_codex_finalize_stops_when_canonical_config_changes_during_summary(tmp_p
             expected_config_digest=expected_digest,
             runtime_plugin_root=plugin_root,
         )
+
+
+@pytest.mark.parametrize("variant", ["different-id", "starts-elsewhere", "changes-folder", "changes-owner", "valid"])
+def test_hook_finalization_rechecks_actual_source_before_export(tmp_path, variant):
+    root, home, plugin = tmp_path / "Approved", tmp_path / "codex", tmp_path / "plugin"
+    other = tmp_path / "elsewhere"
+    path = home / "sessions" / "rollout-thread-one.jsonl"
+    _write_codex_thread(home, thread_id="thread-one", rollout_path=path)
+    with sqlite3.connect(home / "state_5.sqlite") as db:
+        # The index's folded path alone cannot establish ownership.
+        db.execute("UPDATE threads SET cwd=?", (str(root).lower(),))
+    header = {"id": "different" if variant == "different-id" else "thread-one",
+              "cwd": str(other if variant == "starts-elsewhere" else root)}
+    context = {"cwd": str(other if variant == "changes-folder" else root / "child")}
+    body = "\n".join((
+        json.dumps({"type": "session_meta", "payload": header}),
+        path.read_text(encoding="utf-8"),
+        json.dumps({"type": "turn_context", "payload": context}),
+        json.dumps({"payload": {"type": "agent_message", "message": "late content"}}),
+    ))
+    if variant == "changes-owner":
+        body += "\n" + json.dumps({"type": "session_meta", "payload": {"id": "another", "cwd": str(root)}})
+    path.write_text(body + "\n", encoding="utf-8")
+    config = {"project_root": str(root), "codex_home": str(home), "workspace_scope": "restricted"}
+    plugin.mkdir()
+    (plugin / "local_config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def finalize():
+        return run_codex_thread_finalize_pipeline(
+            thread_id="thread-one", codex_home=home, project_root=root, wiki_root=tmp_path / "wiki",
+            summary_mode="heuristic", expected_config_digest=codex_config_digest(config), runtime_plugin_root=plugin,
+        )
+
+    if variant == "valid":
+        raw = json.loads(finalize().raw_export_path.read_text(encoding="utf-8"))
+        assert raw["session"]["cwd"] == str(root)
+        assert any("late content" in str(row) for row in raw["messages"])
+    else:
+        with pytest.raises(CodexWorkspaceMismatch):
+            finalize()
+        assert not [p for p in (root / "data/exports").rglob("*") if p.is_file()]
+        assert not (root / "data/index/session_ledger.json").exists()
 
 
 def test_codex_watcher_selects_idle_threads_once(tmp_path: Path) -> None:

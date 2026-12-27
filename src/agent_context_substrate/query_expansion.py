@@ -22,6 +22,8 @@ import re
 from .token_telemetry import telemetry_context
 from .token_budget import BudgetExceeded
 from .llm_runtime import LLMInputSafetyOptions, prepare_llm_request
+from .conversation_index import MAX_PER_SESSION
+from .knowledge_relevance import KnowledgeQuery
 from .retrieval import search_knowledge
 from .retrieval_types import RetrievalHit
 
@@ -92,9 +94,54 @@ def search_with_expansions(
         return primary
     if not primary:
         return []
-    lists = [primary] + [search(rewrite, limit=limit * 2, **kwargs) for rewrite in rewrites]
+    # A rewrite can recover vocabulary but must not silently change the
+    # platform, unit or moment being asked about. A broader rewrite may
+    # still support an existing match, using the original focused preview.
+    intent = KnowledgeQuery.parse(query)
+    scope = intent.scope
+    constrained = (kwargs.get("mode") or "knowledge").strip().lower() in {"knowledge", "conversation"} and (
+        scope.requested or scope.quantitative or scope.ordinals or scope.channels or scope.floors
+        or scope.counts or scope.historical or intent.temporal or intent.signals.medium or intent.signals.subject
+        or intent.asks_for_date or intent.asks_for_code or intent.part_field or intent.requires_identifier
+    )
+    originals = {hit.hit_id: hit for hit in primary}
+    lists = [primary]
+    for rewrite in rewrites:
+        extra = search(rewrite, limit=limit * 2, **kwargs)
+        if constrained:
+            alternative = KnowledgeQuery.parse(rewrite)
+            # Punctuation can change without changing the requested evidence.
+            # New scope fields are constraints by default, including any
+            # second quantity, device number or explicitly requested history.
+            compatible = (
+                scope == replace(alternative.scope, single_question=scope.single_question)
+                and intent.temporal == alternative.temporal
+                and intent.asks_for_date == alternative.asks_for_date
+                and intent.asks_for_event_date == alternative.asks_for_event_date
+                and intent.asks_for_production_date == alternative.asks_for_production_date
+                and intent.asks_for_approved_date == alternative.asks_for_approved_date
+                and intent.asks_for_code == alternative.asks_for_code
+                and intent.part_field == alternative.part_field
+                and intent.signals.medium == alternative.signals.medium
+                and intent.signals.subject == alternative.signals.subject
+                and intent.identifiers <= alternative.identifiers
+            )
+            extra = [originals.get(h.hit_id, h) for h in extra if compatible or h.hit_id in originals]
+        lists.append(extra)
     weights = [ORIGINAL_QUERY_WEIGHT] + [EXPANSION_WEIGHT] * len(rewrites)
-    return reciprocal_rank_fusion(lists, weights=weights, limit=limit)
+    if kwargs.get("mode") != "conversation":
+        return reciprocal_rank_fusion(lists, weights=weights, limit=limit)
+    # Different rewrites can select different passages from one thread.
+    # Keep the public per-session bound after merging them as well.
+    per_session = kwargs.get("per_session") or MAX_PER_SESSION
+    counts: dict[str, int] = {}
+    result = []
+    for hit in reciprocal_rank_fusion(lists, weights=weights):
+        source = hit.source_path.rpartition(":")[0]
+        if counts.get(source, 0) < per_session:
+            result.append(hit)
+            counts[source] = counts.get(source, 0) + 1
+    return result[:limit]
 
 
 class CachedQueryExpander:

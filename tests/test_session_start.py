@@ -12,6 +12,7 @@ import pytest
 
 from agent_context_substrate.claude_hook import run_claude_session_start_hook
 from agent_context_substrate.cli import main
+from agent_context_substrate.codex_start import run_codex_session_start_hook
 from agent_context_substrate.session_start import (
     SEARCH_HINT,
     SESSION_START_MARKER,
@@ -131,6 +132,122 @@ def test_find_recent_recovery_brief_skips_missing_brief_files(tmp_path: Path) ->
     assert found is not None and found.session_id == "has-brief"
 
 
+def test_late_rebuild_does_not_replace_the_latest_work(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    cwd = str(tmp_path / "workspace")
+    for session, finalized, ended in [
+        ("recent", 2, "2026-12-18T16:00:00+09:00"),  # 07:00 UTC
+        ("rebuilt", 1, int((NOW - timedelta(hours=10)).timestamp()) * 1000),
+        ("archive", 0.5, "2026-11-16T11:00:00Z"),
+    ]:
+        _add_session(root, session, cwd=cwd, age_hours=finalized, title=session)
+        raw = root / "data/exports/raw/claude" / f"{session}.json"
+        export = json.loads(raw.read_text(encoding="utf-8"))
+        export["session"]["ended_at"] = ended
+        raw.write_text(json.dumps(export), encoding="utf-8")
+    found = find_recent_recovery_brief(root, cwd=cwd, now=NOW)
+    assert found is not None and found.session_id == "recent"
+    assert find_recent_recovery_brief(root, cwd=cwd, now=NOW, max_age_days=0.15) is None
+
+
+def test_session_start_sorts_finalization_times_by_instant_not_local_clock(project: dict[str, Path]) -> None:
+    root = project["project_root"]
+    path = root / "data/index/session_ledger.json"
+    ledger = json.loads(path.read_text(encoding="utf-8"))
+    ledger["session_finalize"]["old-same"]["updated_at"] = "2026-12-18T14:00:00+09:00"
+    path.write_text(json.dumps(ledger), encoding="utf-8")
+    found = find_recent_recovery_brief(root, cwd=str(project["workspace"]), now=NOW)
+    assert found and found.session_id == "new-child"
+
+
+def test_codex_start_is_opt_in_and_respects_canonical_scope_and_self_exclusion(project, tmp_path, monkeypatch):
+    monkeypatch.delenv("ACS_SESSION_START", raising=False)
+    plugin = tmp_path / "config"
+    plugin.mkdir()
+    canonical = tmp_path / "canonical.json"
+    (plugin / "local_config.json").write_text(json.dumps({
+        "canonical_config_path": str(canonical), "codex_session_start_enabled": True, "workspace_scope": "all",
+    }), encoding="utf-8")
+    config = {
+        "project_root": str(project["project_root"]), "workspace_scope": "restricted",
+        "allowed_workspace_roots": [str(project["workspace"])],
+    }
+
+    def run(**changes):
+        payload = {
+            "hook_event_name": "SessionStart", "session_id": "new-child", "cwd": str(project["workspace"]),
+            "source": "startup", **changes,
+        }
+        return run_codex_session_start_hook(payload=payload, plugin_root=plugin, now=NOW)
+
+    for opt_in in (None, "true", False):
+        canonical.write_text(json.dumps(dict(config, codex_session_start_enabled=opt_in)), encoding="utf-8")
+        assert run() == {}
+    canonical.write_text(json.dumps(dict(config, codex_session_start_enabled=True)), encoding="utf-8")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    text = run()["hookSpecificOutput"]["additionalContext"]
+    assert "Older same-workspace task" in text and "Newest task" not in text and SEARCH_HINT not in text
+    if os.name == "nt":
+        extended = "\\\\?\\" + str(project["workspace"])
+        assert run(cwd=extended)["hookSpecificOutput"]["additionalContext"] == text
+        assert run(cwd=extended + "-other") == {}
+        assert run(cwd=extended + ".") == {}
+    for cwd in (None, ".", str(project["workspace"].parent), str(project["workspace"].parent / "other")):
+        assert run(cwd=cwd) == {}
+    for changes in ({"hook_event_name": "Stop"}, {"session_id": ""}, {"source": "resume"}):
+        assert run(**changes) == {}
+    monkeypatch.setenv("ACS_SESSION_START", "off")
+    assert run() == {}
+    assert before == {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+
+def test_session_context_masks_secrets_and_honours_small_budgets(project: dict[str, Path]) -> None:
+    found = find_recent_recovery_brief(project["project_root"], cwd=str(project["workspace"]), now=NOW)
+    assert found
+    found.brief["next_actions"] = ["Reach owner@example.com with api_key=nonpublic123"]
+    text = render_session_start_context(found)
+    assert "owner@example.com" not in text and "nonpublic123" not in text
+    assert len(render_session_start_context(found, max_chars=120)) <= 120
+    output, _ = build_session_start_output(
+        payload={"source": "startup", "cwd": str(project["workspace"])},
+        config={"project_root": str(project["project_root"]), "session_start_max_chars": 320},
+        env={}, now=NOW,
+    )
+    assert len(output["hookSpecificOutput"]["additionalContext"]) <= 320
+
+
+def test_startup_shows_a_decision_once_and_keeps_qualified_progress(project):
+    found = find_recent_recovery_brief(project["project_root"], cwd=str(project["workspace"]), now=NOW)
+    assert found
+    decision = "Decision: use ACS_SMOKE_ABC123 for the archive."
+    qualified = "Decision: use ACS_SMOKE_XYZ789 for the archive. Production is unverified."
+    found.brief.update(decisions=[decision], progress=[decision, "- " + decision, qualified])
+    before = json.dumps(found.brief)
+    text = render_session_start_context(found)
+    assert text.count("ACS_SMOKE_ABC123") == 1
+    assert "Decisions:\n- " + decision in text
+    assert "Progress:\n- " + qualified in text
+    assert json.dumps(found.brief) == before
+
+
+def test_long_progress_does_not_crowd_decisions_and_blockers_out_of_startup(project) -> None:
+    found = find_recent_recovery_brief(project["project_root"], cwd=str(project["workspace"]), now=NOW)
+    assert found
+    found.brief.update(
+        next_actions=["Get the deployment approval.", *["Later step " + "a" * 290] * 5],
+        open_questions=["Question " + "b" * 290] * 6,
+        progress=["Progress " + "c" * 290] * 6,
+        decisions=["Stay on the signed release."],
+        risk_notes=["The staging checks do not cover production."],
+    )
+    for budget in (850, 4000):
+        text = render_session_start_context(found, max_chars=budget)
+        assert "Get the deployment approval." in text
+        assert "Stay on the signed release." in text
+        assert "do not cover production" in text
+        assert len(text) <= budget and text.endswith("(trimmed to the ACS session-start budget)")
+
+
 def test_read_session_cwd_handles_windows_extended_paths(tmp_path: Path) -> None:
     raw = tmp_path / "raw.json"
     raw.write_text(json.dumps({"session": {"cwd": "\\\\?\\C:\\Users\\Me\\Repo"}}, indent=2), encoding="utf-8")
@@ -141,6 +258,51 @@ def test_read_session_cwd_handles_windows_extended_paths(tmp_path: Path) -> None
     assert read_session_cwd(tmp_path / "missing.json") == ""
     found = find_recent_recovery_brief(project_root, cwd="c:/users/me/repo", now=NOW)
     assert found is not None and found.session_id == "win"
+    _add_session(project_root, "unc", cwd=r"\\?\UNC\Host\Share\Repo", age_hours=1, title="Network path")
+    found = find_recent_recovery_brief(project_root, cwd="//host/share/repo", now=NOW)
+    assert found is not None and found.session_id == "unc"
+
+
+def test_recovery_requires_the_session_header_and_matching_brief(tmp_path: Path) -> None:
+    root = tmp_path / "acs"
+    cwd = "/work/repo"
+    _add_session(root, "valid", cwd=cwd, age_hours=3, title="Valid")
+    _add_session(root, "missing-cwd", cwd=cwd, age_hours=1, title="Missing cwd")
+    _add_session(root, "mislinked", cwd=cwd, age_hours=2, title="Mislinked")
+    path = root / "data/exports/raw/claude/missing-cwd.json"
+    path.write_text(
+        json.dumps({
+            "session": {"id": "missing-cwd"},
+            "messages": [{"role": "tool", "cwd": cwd}],
+        }),
+        encoding="utf-8",
+    )
+    assert read_session_cwd(path) == ""
+    path = root / "data/exports/recovery/mislinked.json"
+    path.write_text('{"session_id": "another", "task_title": "Another session"}', encoding="utf-8")
+    path = root / "data/exports/raw/claude/valid.json"
+    path.write_text(
+        json.dumps({"version": 1, "session": {"id": "valid", "cwd": cwd}, "messages": []}),
+        encoding="utf-8",
+    )
+    assert read_session_cwd(path) == cwd
+    found = find_recent_recovery_brief(root, cwd=cwd, now=NOW)
+    assert found is not None and found.session_id == "valid"
+
+
+def test_recovery_skips_raw_paths_outside_the_export_root(tmp_path: Path) -> None:
+    root = tmp_path / "acs"
+    sibling = tmp_path / "sibling"
+    cwd = "/work/repo"
+    _add_session(root, "mislinked", cwd=cwd, age_hours=1, title="Open outside raw root")
+    _add_session(sibling, "mislinked", cwd=cwd, age_hours=1, title="Sibling session")
+    ledger_path = root / "data/index/session_ledger.json"
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    ledger["session_finalize"]["mislinked"]["artifact_paths"]["raw_export_path"] = str(
+        sibling / "data/exports/raw/claude/mislinked.json"
+    )
+    ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+    assert find_recent_recovery_brief(root, cwd=cwd, now=NOW) is None
 
 
 def test_render_session_start_context_puts_next_actions_first_and_respects_budget(project: dict[str, Path]) -> None:

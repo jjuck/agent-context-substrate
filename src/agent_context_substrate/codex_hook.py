@@ -12,9 +12,13 @@ import sys
 
 from .codex_jobs import CodexJob, CodexJobQueue, default_codex_jobs_path, encode_rollout_fingerprint
 from .codex_runtime_config import codex_config_digest, load_codex_runtime_config
-from .codex_source import discover_codex_threads
+from .codex_source import (
+    CodexThreadRecord, CodexWorkspaceMismatch, RolloutUnreadableError, discover_codex_threads,
+    verified_rollout_workspace,
+)
 from .codex_wiki_root import resolve_codex_wiki_root
 from .hook_trace import begin_trace, event_artifacts, trace_event_fields
+from .safe_paths import recorded_workspace_path
 
 
 DEFAULT_HOOK_TIMEOUT_SECONDS = 110
@@ -75,9 +79,7 @@ def build_codex_stop_finalize_decision(
 
     project_root = _resolve_non_strict(Path(str(project_root_value)).expanduser())
     wiki_root = wiki_root_resolution.path
-    cwd_value = payload.get("cwd") or project_root
-    cwd = _resolve_non_strict(Path(str(cwd_value)).expanduser())
-    if not _workspace_is_allowed(config, cwd=cwd, project_root=project_root):
+    if not _workspace_is_allowed(config, cwd=payload.get("cwd"), project_root=project_root):
         return CodexStopFinalizeDecision(
             should_finalize=False,
             skip_reason="cwd outside configured allowed_workspace_roots",
@@ -122,7 +124,7 @@ def run_codex_stop_finalize_hook(
     plugin_root_path = Path(plugin_root).expanduser()
     config = _load_config(plugin_root_path)
     payload = begin_trace(payload)
-    _append_hook_event(config, payload=payload, status="received", detail="Stop received", plugin_root=plugin_root_path)
+    selected = None
     try:
         decision = build_codex_stop_finalize_decision(
             payload=payload,
@@ -130,10 +132,34 @@ def run_codex_stop_finalize_hook(
             python_executable=python_executable,
             config=config,
         )
+        if decision.should_finalize and decision.project_root and _restricted_workspace_scope(config):
+            # A resumed thread's Stop cwd is not proof of where it started.
+            # Check ownership before writing its identifiers to either log.
+            selected = _stop_thread(decision)
+            verified_rollout_workspace(selected, lambda cwd: _workspace_is_allowed(
+                config, cwd=cwd, project_root=decision.project_root,
+            ))
+    except CodexWorkspaceMismatch as exc:
+        payload = {"trace_id": payload["trace_id"], "hook_event_name": "Stop"}
+        decision = CodexStopFinalizeDecision(should_finalize=False, skip_reason=str(exc))
     except Exception as exc:
-        message = f"ACS Codex pre-enqueue failure: {type(exc).__name__}: {exc}"
+        if _restricted_workspace_scope(config):
+            # An unavailable source has no verified owner. Keep the error
+            # category without copying paths or session IDs from exceptions.
+            payload = {"trace_id": payload["trace_id"], "hook_event_name": "Stop"}
+            if isinstance(exc, KeyError):
+                detail = "Codex thread not found: unverified source"
+            elif isinstance(exc, RolloutUnreadableError):
+                detail = "zstd decoder unavailable"
+            else:
+                detail = type(exc).__name__
+        else:
+            detail = f"{type(exc).__name__}: {exc}"
+        _append_hook_event(config, payload=payload, status="received", detail="Stop received", plugin_root=plugin_root_path)
+        message = f"ACS Codex pre-enqueue failure: {detail}"
         _append_hook_event(config, payload=payload, status="failed", detail=message, plugin_root=plugin_root_path)
         return _non_blocking_failure(message)
+    _append_hook_event(config, payload=payload, status="received", detail="Stop received", plugin_root=plugin_root_path)
     if not decision.should_finalize:
         _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed" if decision.skip_reason in {"missing or invalid local_config.json", "missing project_root or wiki_root", "no wiki root resolved"} else "skipped", detail=decision.skip_reason)
         if decision.skip_reason in {
@@ -149,7 +175,7 @@ def run_codex_stop_finalize_hook(
         trigger_strategy = "hook-enqueue"
     if trigger_strategy == "hook-enqueue":
         try:
-            job = _enqueue_codex_stop_job(config=config, payload=payload, decision=decision)
+            job = _enqueue_codex_stop_job(config=config, payload=payload, decision=decision, selected=selected)
             payload["job_id"] = job.id
             payload["source_format"] = job.payload.get("source_format", "jsonl")
             _append_hook_event(
@@ -174,6 +200,10 @@ def run_codex_stop_finalize_hook(
         _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
         return _non_blocking_failure(message)
 
+    if selected is not None:
+        decision.command.extend([
+            "--runtime-plugin-root", str(plugin_root_path.resolve()), "--expected-config-digest", codex_config_digest(config),
+        ])
     try:
         if runner is None:
             result = _run_command(
@@ -193,6 +223,10 @@ def run_codex_stop_finalize_hook(
         _append_hook_event(config, plugin_root=plugin_root_path, payload=payload, status="failed", detail=message)
         return _non_blocking_failure(message)
 
+    if CodexWorkspaceMismatch.reported(result.returncode, result.stderr):
+        _append_hook_event(config, plugin_root=plugin_root_path, payload={**payload, "cwd": ""},
+                           status="skipped", detail=str(CodexWorkspaceMismatch()))
+        return {"continue": True}
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
         message = f"ACS Codex finalize hook failed: {detail}"
@@ -239,24 +273,25 @@ def _load_config(plugin_root: Path) -> dict[str, Any]:
     return load_codex_runtime_config(plugin_root)
 
 
+def _stop_thread(decision: CodexStopFinalizeDecision) -> CodexThreadRecord:
+    threads = discover_codex_threads(
+        codex_home=decision.codex_home, include_archived=True, thread_id=decision.thread_id,
+    )
+    if not threads or threads[0].thread_id != decision.thread_id:
+        raise KeyError(f"Codex thread not found: {decision.thread_id}")
+    return threads[0]
+
+
 def _enqueue_codex_stop_job(
     *,
     config: dict[str, Any],
     payload: dict[str, Any],
     decision: CodexStopFinalizeDecision,
+    selected: CodexThreadRecord | None = None,
 ) -> CodexJob:
     if decision.project_root is None or not decision.thread_id:
         raise ValueError("enqueue decision is missing project_root or thread_id")
-    thread = next(
-        (
-            item
-            for item in discover_codex_threads(codex_home=decision.codex_home, include_archived=True)
-            if item.thread_id == decision.thread_id
-        ),
-        None,
-    )
-    if thread is None:
-        raise KeyError(f"Codex thread not found: {decision.thread_id}")
+    thread = selected or _stop_thread(decision)
     queue = CodexJobQueue(default_codex_jobs_path(decision.project_root))
     return queue.enqueue(
         thread_id=decision.thread_id,
@@ -338,6 +373,13 @@ def _append_hook_event(
             else project_root / "data" / "index" / "codex_hook_events.jsonl"
         )
         wiki_root_resolution = resolve_codex_wiki_root(config)
+        # Receipt logging precedes the enqueue decision. Keep anonymous skip
+        # counts without recording identifiers from excluded workspaces.
+        excluded = status in {"received", "skipped", "failed"} and not _workspace_is_allowed(
+            config, cwd=payload.get("cwd"), project_root=project_root
+        )
+        if excluded:
+            payload = {k: payload[k] for k in ("trace_id", "hook_event_name") if k in payload}
         record = {
             **trace_event_fields(payload, status, detail),
             **event_artifacts(config, payload, status),
@@ -353,6 +395,8 @@ def _append_hook_event(
             "wiki_root_effective": str(wiki_root_resolution.path or ""),
             "launcher_python": sys.executable,
         }
+        if excluded:
+            record["workspace_excluded"] = True
         if plugin_root is not None:
             # Launch diagnostics: which installed plugin copy actually ran.
             record["plugin_root"] = str(plugin_root)
@@ -462,7 +506,7 @@ def _allowed_workspace_roots(config: dict[str, Any], *, project_root: Path) -> l
     return _dedupe_paths(roots)
 
 
-def _workspace_is_allowed(config: dict[str, Any], *, cwd: Path, project_root: Path) -> bool:
+def _restricted_workspace_scope(config: dict[str, Any]) -> bool:
     scope = str(config.get("workspace_scope") or "").strip().lower()
     configured = config.get("allowed_workspace_roots")
     has_explicit_roots = (
@@ -470,9 +514,29 @@ def _workspace_is_allowed(config: dict[str, Any], *, cwd: Path, project_root: Pa
         if isinstance(configured, list)
         else isinstance(configured, str) and bool(configured.strip())
     )
-    if scope == "all" or (scope != "restricted" and not has_explicit_roots):
+    return scope != "all" and bool(scope or has_explicit_roots)
+
+
+def _workspace_is_allowed(config: dict[str, Any], *, cwd: object, project_root: Path) -> bool:
+    if not _restricted_workspace_scope(config):
         return True
-    return any(_is_path_relative_to(cwd, root) for root in _allowed_workspace_roots(config, project_root=project_root))
+    # A missing or relative cwd would otherwise resolve against the worker's
+    # project_root, admitting unrelated sessions under a restricted policy.
+    if not isinstance(cwd, (str, Path)) or not Path(cwd).is_absolute():
+        return False
+    if recorded_workspace_path(str(cwd)) is None:
+        return False
+    try:
+        # Resolve junctions/symlinks using the actual path before comparing
+        # its extended and conventional spellings. Never authorize by basename.
+        resolved = recorded_workspace_path(str(_resolve_non_strict(Path(cwd))))
+        roots = _allowed_workspace_roots(config, project_root=project_root)
+        return resolved is not None and any(
+            base is not None and resolved.is_relative_to(base)
+            for base in (recorded_workspace_path(str(root)) for root in roots)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _resolve_template_path(value: str) -> Path | None:
@@ -551,7 +615,9 @@ def _mark_watcher_state_processed(
         from .codex_source import discover_codex_threads
 
         state = CodexWatcherState(default_codex_watcher_state_path(decision.project_root))
-        for thread in discover_codex_threads(codex_home=decision.codex_home, include_archived=True):
+        for thread in discover_codex_threads(
+            codex_home=decision.codex_home, include_archived=True, thread_id=decision.thread_id,
+        ):
             if thread.thread_id == decision.thread_id:
                 state.mark_processed(thread, fingerprint=fingerprint or thread.fingerprint)
                 return
@@ -561,11 +627,3 @@ def _mark_watcher_state_processed(
 
 def _resolve_non_strict(path: Path) -> Path:
     return path.resolve(strict=False)
-
-
-def _is_path_relative_to(path: Path, base: Path) -> bool:
-    try:
-        path.relative_to(base)
-    except ValueError:
-        return False
-    return True

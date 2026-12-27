@@ -215,6 +215,8 @@ def claude_token_usage(payload: dict[str, object]) -> dict[str, int]:
     result: dict[str, int] = {}
     if all(value is not None for value in parts):
         result["input"] = sum(parts)
+    if (creation := count("cache_creation_input_tokens")) is not None:
+        result["cache_creation"] = creation
     if (cached := count("cache_read_input_tokens")) is not None:
         result["cached"] = cached
     if (output := count("output_tokens")) is not None:

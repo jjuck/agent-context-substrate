@@ -42,6 +42,20 @@ def test_idle_summary_creates_no_files(tmp_path):
     assert list(tmp_path.iterdir()) == before
 
 
+def test_missing_codex_thread_is_not_a_retryable_job(tmp_path):
+    detail = "ACS Codex enqueue hook failed: 'Codex thread not found: unknown'"
+    path = write_events(tmp_path, [
+        event("received"),
+        event("failed", detail=detail, failure_reason="processing_failed", recovery_possible=True),
+    ])
+    before = path.read_bytes()
+    report = summarize_hook_traces(tmp_path)
+    assert report["pre_enqueue_failure_count"] == report["unresolved_count"] == 1
+    assert report["traces"][0]["failure_reason"] == "thread_not_found"
+    assert report["traces"][0]["recovery_possible"] is False
+    assert path.read_bytes() == before
+
+
 def test_stop_to_real_finalize_subprocess_with_isolated_project(tmp_path, monkeypatch):
     # Control only the launch timing. The worker runs the real finalize subprocess.
     home, plugin, wiki = tmp_path / "home", tmp_path / "plugin", tmp_path / "wiki"
@@ -268,3 +282,19 @@ def test_zstd_decoder_absence_is_distinct_from_plain_jsonl(tmp_path, monkeypatch
     monkeypatch.setattr(builtins, "__import__", no_decoder)
     with pytest.raises(RolloutUnreadableError, match="install"):
         _open_rollout_text(compressed)
+
+
+def test_legacy_scope_exclusion_distinct_from_failed_or_traced_jobs(tmp_path):
+    excluded = [{"status": "skipped", "detail": "cwd outside configured project_root",
+                 "timestamp": "2026-12-01T00:00:00Z"}] * 20
+    write_events(tmp_path, excluded)
+    report = summarize_hook_traces(tmp_path)
+    assert report["workspace_skip_count"] == report["consecutive_workspace_skips"] == 20
+    assert report["pre_enqueue_failure_count"] == report["received_count"] == 0
+    assert report["diagnostics"][0]["code"] == "legacy_workspace_exclusion"
+    write_events(tmp_path, [*excluded, {"status":"finalized"}])
+    resolved = summarize_hook_traces(tmp_path)
+    assert resolved["consecutive_workspace_skips"] == resolved["warning_count"] == 0
+    write_events(tmp_path, [{"status":"skipped","detail":"cwd outside configured allowed_workspace_roots"}]*20)
+    intentional = summarize_hook_traces(tmp_path)
+    assert intentional["workspace_skip_count"] == 20 and intentional["warning_count"] == 0

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO, Any, Iterable
 import io
 import json
@@ -9,7 +11,7 @@ import os
 import re
 import sqlite3
 
-from .safe_paths import safe_child_path
+from .safe_paths import recorded_workspace_path, safe_child_path
 from .session_bundle import SessionBundle, SessionMessage
 
 
@@ -33,6 +35,7 @@ _INJECTED_USER_CONTEXT_RE = re.compile(
     r"|<environment_context>(?:(?!</environment_context>).)*</environment_context>)",
     re.DOTALL,
 )
+_USER_QUESTION_REPLY_TAG = "send_user_message_question_reply"
 
 
 @dataclass(frozen=True)
@@ -66,17 +69,25 @@ def resolve_codex_home(codex_home: Path | str | None = None) -> Path:
     return home / ".codex"
 
 
-def discover_codex_threads(*, codex_home: Path | str | None = None, include_archived: bool = False) -> list[CodexThreadRecord]:
+def discover_codex_threads(
+    *, codex_home: Path | str | None = None, include_archived: bool = False, thread_id: str | None = None,
+) -> list[CodexThreadRecord]:
     root = resolve_codex_home(codex_home)
-    state_records = _discover_threads_from_state_db(root, include_archived=True)
+    state_records = _discover_threads_from_state_db(root, include_archived=True, thread_id=thread_id)
     if include_archived:
         visible_state_records = state_records
         archived_thread_ids: set[str] = set()
     else:
         archived_thread_ids = {record.thread_id for record in state_records if record.archived}
         visible_state_records = [record for record in state_records if not record.archived]
+    if thread_id is not None and state_records:
+        return visible_state_records
+    # A rotated filename can end in a second UUID. Never surface that suffix
+    # as another session or let it bypass an archived row.
+    known_paths = {record.rollout_path.resolve() for record in state_records}
     rollout_records = [
-        record for record in _discover_threads_from_rollout_glob(root) if record.thread_id not in archived_thread_ids
+        record for record in _discover_threads_from_rollout_glob(root, known_paths, selected=thread_id)
+        if record.thread_id not in archived_thread_ids
     ]
     records = _merge_thread_records(
         rollout_records,
@@ -85,20 +96,48 @@ def discover_codex_threads(*, codex_home: Path | str | None = None, include_arch
     return sorted(records, key=lambda record: record.rollout_path.stat().st_mtime, reverse=True)
 
 
+class CodexWorkspaceMismatch(ValueError):
+    """Do not disclose an excluded session's path or identifiers in diagnostic logs."""
+
+    exit_code = 77
+    marker = "ACS_CODEX_WORKSPACE_EXCLUDED"
+
+    def __init__(self) -> None:
+        super().__init__("Codex rollout ownership or workspace could not be verified")
+
+    @classmethod
+    def reported(cls, returncode: int, stderr: str) -> bool:
+        return returncode == cls.exit_code and stderr.strip() == cls.marker
+
+
+def verified_rollout_workspace(record: CodexThreadRecord, allowed: Callable[[object], bool]) -> str:
+    """Only the selected rollout can vouch for its original workspace."""
+    header = _read_rollout_session_meta(record.rollout_path, require_readable=True)
+    cwd = header.get("cwd")
+    if header.get("id") != record.thread_id or not isinstance(cwd, str) or not allowed(cwd):
+        raise CodexWorkspaceMismatch()
+    return cwd
+
+
 def build_codex_session_bundle(
     *,
     thread_id: str,
     codex_home: Path | str | None = None,
     rollout_path: Path | str | None = None,
     max_tool_output_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    workspace_allowed: Callable[[object], bool] | None = None,
 ) -> SessionBundle:
     record = _resolve_thread_record(thread_id=thread_id, codex_home=codex_home, rollout_path=rollout_path)
+    workspace = verified_rollout_workspace(record, workspace_allowed) if workspace_allowed else _original_workspace(record)
     # Codex also encodes injected workspace instructions with role=user. Explicit
     # user events disambiguate literal requests containing the same envelope.
     authored_user_texts: set[str] = set()
     context_candidates: dict[int, str] = {}
+    reply_candidates: list[tuple[SessionMessage, str]] = []
     messages: list[SessionMessage] = []
-    for line_number, timestamp, payload in _iter_rollout_payloads(record.rollout_path):
+    for line_number, timestamp, payload in _iter_rollout_payloads(
+        record.rollout_path, workspace_allowed=workspace_allowed, thread_id=thread_id,
+    ):
         authored_text = _authored_user_text(payload)
         if authored_text is not None:
             authored_user_texts.add(authored_text)
@@ -113,8 +152,20 @@ def build_codex_session_bundle(
             if (payload.get("type") == "message" and payload.get("role") == "user"
                     and _is_text_only_content(payload.get("content"))):
                 text = _flatten_content(payload.get("content"))
-                if _INJECTED_USER_CONTEXT_RE.fullmatch(text.rstrip()):
+                stripped = text.rstrip()
+                if _INJECTED_USER_CONTEXT_RE.fullmatch(stripped):
                     context_candidates[line_number] = text
+                elif (
+                    stripped.startswith((f"<{_USER_QUESTION_REPLY_TAG}>\n", f"<{_USER_QUESTION_REPLY_TAG}>\r\n"))
+                    and stripped.endswith(f"\n</{_USER_QUESTION_REPLY_TAG}>")
+                ):
+                    reply_candidates.append((message, text))
+
+    # The wrapper alone can appear in model input. A separate user event
+    # corroborates the exact original text before redaction.
+    for message, text in reply_candidates:
+        if text in authored_user_texts:
+            message.metadata["authenticated_user_reply"] = True
 
     context_message_ids = [line for line, text in context_candidates.items() if text not in authored_user_texts]
     excluded = set(context_message_ids)
@@ -127,8 +178,8 @@ def build_codex_session_bundle(
     }
     if context_message_ids:
         metadata["excluded_context_message_ids"] = context_message_ids
-    if record.cwd:
-        metadata["cwd"] = record.cwd
+    if workspace:
+        metadata["cwd"] = workspace
     return SessionBundle(
         session_id=thread_id,
         source="codex",
@@ -208,7 +259,7 @@ def _resolve_thread_record(
 ) -> CodexThreadRecord:
     if rollout_path is not None:
         return CodexThreadRecord(thread_id=thread_id, rollout_path=Path(rollout_path).expanduser())
-    for record in discover_codex_threads(codex_home=codex_home, include_archived=True):
+    for record in discover_codex_threads(codex_home=codex_home, include_archived=True, thread_id=thread_id):
         if record.thread_id == thread_id:
             return record
     fallback = _find_rollout_path_by_thread_id(resolve_codex_home(codex_home), thread_id=thread_id)
@@ -217,13 +268,15 @@ def _resolve_thread_record(
     raise KeyError(f"Codex thread not found: {thread_id}")
 
 
-def _discover_threads_from_state_db(root: Path, *, include_archived: bool) -> list[CodexThreadRecord]:
+def _discover_threads_from_state_db(
+    root: Path, *, include_archived: bool, thread_id: str | None = None,
+) -> list[CodexThreadRecord]:
     state_path = root / "state_5.sqlite"
     if not state_path.exists():
         return []
     try:
         uri = state_path.resolve().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True) as connection:
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
             connection.row_factory = sqlite3.Row
             table = connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='threads'"
@@ -242,8 +295,10 @@ def _discover_threads_from_state_db(root: Path, *, include_archived: bool) -> li
             query_columns = ["id", "rollout_path", *optional]
             order_columns = [column for column in ["updated_at", "created_at", "id"] if column in columns]
             order_sql = ", ".join(order_columns) if order_columns else "id"
+            predicate = " WHERE id=? COLLATE BINARY" if thread_id is not None else ""
             rows = connection.execute(
-                f"SELECT {', '.join(query_columns)} FROM threads ORDER BY {order_sql} DESC"
+                f"SELECT {', '.join(query_columns)} FROM threads{predicate} ORDER BY {order_sql} DESC",
+                (thread_id,) if thread_id is not None else (),
             ).fetchall()
     except sqlite3.Error:
         return []
@@ -256,7 +311,13 @@ def _discover_threads_from_state_db(root: Path, *, include_archived: bool) -> li
         rollout = Path(str(row["rollout_path"])).expanduser()
         if not rollout.is_absolute():
             rollout = root / rollout
-        if not rollout.exists():
+        # Codex can compress a rollout without updating the threads table.
+        # Preserve the row (especially cwd, timestamps and archived flag).
+        if not rollout.is_file() and rollout.name.endswith(".jsonl"):
+            compressed = rollout.with_name(rollout.name + ".zst")
+            if compressed.is_file() and not compressed.is_symlink():
+                rollout = compressed
+        if not rollout.is_file():
             continue
         record = CodexThreadRecord(
             thread_id=str(row["id"]),
@@ -272,14 +333,24 @@ def _discover_threads_from_state_db(root: Path, *, include_archived: bool) -> li
     return records
 
 
-def _discover_threads_from_rollout_glob(root: Path) -> list[CodexThreadRecord]:
+def _discover_threads_from_rollout_glob(
+    root: Path, known_paths: set[Path], *, selected: str | None = None,
+) -> list[CodexThreadRecord]:
     session_root = root / "sessions"
     records: list[CodexThreadRecord] = []
     if not session_root.exists():
         return records
-    for path in sorted(_rollout_files(session_root), key=lambda item: item.stat().st_mtime, reverse=True):
+    files = _rollout_files(session_root)
+    if selected is not None:
+        files = [path for path in files if selected in path.name]
+    for path in sorted(files, key=lambda item: item.stat().st_mtime, reverse=True):
+        if path.resolve() in known_paths:
+            continue
+        thread_id = _thread_id_from_rollout_path(path)
+        if not thread_id or (selected is not None and thread_id != selected):
+            continue
         record = CodexThreadRecord(
-            thread_id=_thread_id_from_rollout_path(path),
+            thread_id=thread_id,
             rollout_path=path,
             updated_at=None,
             title=_rollout_stem(path),
@@ -327,11 +398,59 @@ def _rollout_stem(path: Path) -> str:
     return path.stem
 
 
-def _thread_id_from_rollout_path(path: Path) -> str:
+def _read_rollout_session_meta(path: Path, *, require_readable: bool = False) -> dict[str, Any]:
+    try:
+        with _open_rollout_text(path) as stream:
+            header = json.loads(stream.readline(1024 * 1024))
+    except OSError:
+        if require_readable:
+            raise
+        return {}
+    except ValueError:
+        return {}
+    meta = header.get("payload") if isinstance(header, dict) and header.get("type") == "session_meta" else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def _workspace_components(value: object) -> tuple[str, ...]:
+    path = recorded_workspace_path(value)
+    if path is None:
+        return ()
+    return ("windows" if isinstance(path, PureWindowsPath) else "posix", *path.parts)
+
+
+def _original_workspace(record: CodexThreadRecord) -> str | None:
+    """Keep the spelling from the matching rollout when an index has folded its case."""
+    meta = _read_rollout_session_meta(record.rollout_path)
+    if meta.get("id") != record.thread_id:
+        return record.cwd
+    original = meta.get("cwd")
+    original_parts = _workspace_components(original)
+    if not original_parts:
+        return record.cwd
+    indexed_parts = _workspace_components(record.cwd)
+    # Only repair spelling here. Recovery must still compare POSIX paths
+    # case-sensitively, and a genuinely different indexed cwd retains precedence.
+    if indexed_parts and tuple(part.lower() for part in indexed_parts) != tuple(
+        part.lower() for part in original_parts
+    ):
+        return record.cwd
+    return original
+
+
+def _thread_id_from_rollout_path(path: Path) -> str | None:
     stem = _rollout_stem(path)
     suffix = stem.removeprefix("rollout-")
     match = _UUID_THREAD_ID_SUFFIX_RE.search(suffix)
     if match is not None:
+        earlier = _UUID_THREAD_ID_SUFFIX_RE.search(suffix[:match.start()].removesuffix("-"))
+        if earlier:
+            # Without the DB, only trust one of the filename IDs confirmed
+            # by the session header. Never guess a rotated file's owner.
+            meta = _read_rollout_session_meta(path)
+            if meta.get("id") in (earlier.group(1), match.group(1)):
+                return meta["id"]
+            return None
         return match.group(1)
     return suffix
 
@@ -415,7 +534,9 @@ def _open_zstd_binary(path: Path) -> IO[bytes]:
     return zstandard.ZstdDecompressor().stream_reader(handle, read_across_frames=True, closefd=True)
 
 
-def _iter_rollout_payloads(path: Path) -> Iterable[tuple[int, str | None, dict[str, Any]]]:
+def _iter_rollout_payloads(
+    path: Path, *, workspace_allowed: Callable[[object], bool] | None = None, thread_id: str | None = None,
+) -> Iterable[tuple[int, str | None, dict[str, Any]]]:
     with _open_rollout_text(path) as handle:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
@@ -424,7 +545,21 @@ def _iter_rollout_payloads(path: Path) -> Iterable[tuple[int, str | None, dict[s
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(record, dict):
+                continue
             payload = record.get("payload", record)
+            if workspace_allowed:
+                # A session resumed in a different folder still exports as one
+                # unit. Reject the whole bundle before writing any of its text.
+                if record.get("type") == "session_meta" and (
+                    not isinstance(payload, dict) or payload.get("id") != thread_id
+                    or not workspace_allowed(payload.get("cwd"))
+                ):
+                    raise CodexWorkspaceMismatch()
+                if record.get("type") == "turn_context" and (
+                    not isinstance(payload, dict) or ("cwd" in payload and not workspace_allowed(payload["cwd"]))
+                ):
+                    raise CodexWorkspaceMismatch()
             if not isinstance(payload, dict):
                 continue
             timestamp = record.get("timestamp") if isinstance(record, dict) else None
@@ -476,6 +611,39 @@ def _message_from_payload(
             content=_redact_text(f"function_call name={name} call_id={call_id} arguments={arguments}"),
             metadata=metadata,
         )
+    if event_type == "custom_tool_call_output":
+        # Only import textual process results. Other blocks may contain images,
+        # unrelated snippets or untrusted quoted examples of passing tests.
+        blocks = payload.get("output")
+        outputs = []
+        failed = False
+        for block in blocks if isinstance(blocks, list) else [blocks]:
+            if isinstance(block, dict) and block.get("type") in {"input_text", "text", "output_text"}:
+                if _is_encrypted_payload(block):
+                    continue
+                block = block.get("text")
+            if not isinstance(block, str):
+                continue
+            try:
+                result = json.loads(block)
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(result, dict) or _is_encrypted_payload(result)
+                    or type(result.get("exit_code")) is not int or not isinstance(result.get("output"), str)):
+                continue
+            failed |= result["exit_code"] != 0
+            outputs.append(result["output"])
+        if not outputs:
+            return None
+        # An unsuccessful process (for instance a search with no matches)
+        # cannot by itself establish a blocked task or a passing check.
+        metadata.update(call_id=str(payload.get("call_id") or ""),
+                        tool_name="unsuccessful_process" if failed else "custom_process")
+        return SessionMessage(
+            id=line_number, role="tool",
+            content=_truncate_tool_text(_redact_text("\n".join(outputs)), max_chars=max_tool_output_chars),
+            metadata=metadata,
+        )
     if event_type == "function_call_output":
         call_id = str(payload.get("call_id") or "")
         metadata["call_id"] = call_id
@@ -490,6 +658,9 @@ def _message_from_payload(
         if role in {"system", "developer"}:
             return None
         if role in {"user", "assistant", "tool"}:
+            phase = payload.get("phase")
+            if role == "assistant" and isinstance(phase, str):
+                metadata["phase"] = phase
             return SessionMessage(
                 id=line_number,
                 role=role,

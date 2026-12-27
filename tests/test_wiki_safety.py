@@ -79,6 +79,26 @@ def test_correction_reverse_reference_withholds_until_rebuilt(paths):
     updated.revision_events = [event.event_id]
     publish(paths, topic(), updated)
     assert stale_wiki_pages(paths) == set()
+    assert stale_wiki_pages(paths, as_of="2020-05-01T00:00:00Z") == {(paths.wiki_root / "Sensor.md").resolve()}
+
+
+def test_an_approved_negative_remains_visible_only_in_its_reconciled_page(paths):
+    atoms = paths.data_dir / "atoms" / "claims.jsonl"
+    atoms.parent.mkdir(parents=True)
+    atoms.write_text(json.dumps({"atom_id": "a1", "text": OLD}) + "\n", encoding="utf-8")
+    corrected = f"Disallowed: {OLD}"
+    event, _ = propose_atom_revision(
+        paths=paths, kind="revise", target="a1", new_text=corrected,
+        evidence_refs=["user:review"], event_time="2026-05-01T00:00:00Z", reason="Prohibited setting",
+    )
+    assert review_atom_revision(paths=paths, event_id=event.event_id, decision="approved") == "approved"
+    updated = draft(corrected)
+    updated.revision_events = [event.event_id]
+    publish(paths, topic(), updated)
+    assert not stale_wiki_pages(paths)
+    page = paths.wiki_root / "Sensor.md"
+    page.write_text(page.read_text(encoding="utf-8") + "\n" + OLD + "\n", encoding="utf-8")
+    assert stale_wiki_pages(paths) == {page.resolve()}
 
 
 @pytest.mark.parametrize("kind", ["revise", "retract", "tombstone"])

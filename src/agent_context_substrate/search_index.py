@@ -14,7 +14,8 @@ stale index can never hide new knowledge.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 import contextlib
@@ -48,7 +49,9 @@ class SearchIndexStats:
     fingerprint: str
 
 
+@cache
 def fts5_trigram_available() -> bool:
+    """Probe the SQLite build once per process, independently of any project."""
     try:
         with contextlib.closing(sqlite3.connect(":memory:")) as connection:
             connection.execute("CREATE VIRTUAL TABLE probe USING fts5(body, tokenize='trigram')")
@@ -189,18 +192,21 @@ def index_status(project_root: Path | str, wiki_root: Path | str) -> str:
     return "fresh"
 
 
-def query_search_index(project_root: Path, terms: list[str], *, limit: int = MAX_CANDIDATES) -> list[list[RetrievalHit]]:
-    """Ranked candidate lists, one per FTS table, for reciprocal-rank fusion."""
+def query_search_index(
+    project_root: Path, terms: list[str], *, limit: int = MAX_CANDIDATES, rank_only: bool = False,
+) -> list[list[RetrievalHit]]:
+    """Ranked candidate lists. Project search needs IDs and provenance, never indexed body text."""
 
     path = search_index_path(project_root)
     rankings: list[list[RetrievalHit]] = []
+    columns = "d.payload, NULL, NULL" if rank_only else "d.payload, d.body, d.extra"
     with contextlib.closing(_connect_read_only(path)) as connection:
         for table, match in (("trigram", _trigram_query(terms)), ("word", _word_query(terms))):
             if not match:
                 continue
             rows = connection.execute(
                 f"""
-                SELECT d.payload, d.body, d.extra FROM {table} JOIN documents d ON d.doc_id = {table}.rowid
+                SELECT {columns} FROM {table} JOIN documents d ON d.doc_id = {table}.rowid
                 WHERE {table} MATCH ? ORDER BY bm25({table}, 2.0, 1.0) LIMIT ?
                 """,
                 (match, limit),
@@ -220,21 +226,13 @@ def fuse_rankings(rankings: list[list[RetrievalHit]], *, k: int = RRF_K) -> list
     first: dict[str, RetrievalHit] = {}
     for ranking in rankings:
         for rank, hit in enumerate(ranking, start=1):
-            key = hit.provenance[0] if hit.provenance else hit.hit_id
+            # A one-turn transcript has identical raw pointers for the whole
+            # packet and its extract. They open different evidence, and only
+            # the latter carries the answer's source clock and narrow scope.
+            key = hit.provenance[0] if hit.provenance and not hit.turn_order else hit.hit_id
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
             first.setdefault(key, hit)
-    fused = [
-        RetrievalHit(
-            hit_id=hit.hit_id,
-            source_type=hit.source_type,
-            source_path=hit.source_path,
-            title=hit.title,
-            snippet=hit.snippet,
-            score=round(scores[key], 6),
-            provenance=hit.provenance,
-        )
-        for key, hit in first.items()
-    ]
+    fused = [replace(hit, score=round(scores[key], 6)) for key, hit in first.items()]
     return sorted(fused, key=lambda hit: (-hit.score, hit.title, hit.hit_id))
 
 
@@ -252,10 +250,12 @@ def _documents(project_root: Path, wiki_root: Path):
         yield payload, body, {"text": group.text, "source_refs": group.source_refs, "occurrences": len(group.atom_ids)}
 
 
-def _row_hit(row: tuple[str, str, str], terms: list[str], rank: int) -> RetrievalHit:
+def _row_hit(row: tuple[str, str | None, str | None], terms: list[str], rank: int) -> RetrievalHit:
     payload: dict[str, Any] = json.loads(row[0])
-    extra: dict[str, Any] = json.loads(row[2])
-    if payload["source_type"] == "atom":
+    if row[1] is None or row[2] is None:
+        snippet = ""
+    elif payload["source_type"] == "atom":
+        extra: dict[str, Any] = json.loads(row[2])
         snippet = atom_group_snippet(extra["text"], extra["source_refs"], extra["occurrences"], terms)
     else:
         snippet = make_snippet(row[1], terms)
@@ -267,6 +267,7 @@ def _row_hit(row: tuple[str, str, str], terms: list[str], rank: int) -> Retrieva
         snippet=snippet,
         score=1.0 / rank,
         provenance=[str(item) for item in payload.get("provenance", [])],
+        search_text=row[1],
     )
 
 

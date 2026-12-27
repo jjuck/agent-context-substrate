@@ -198,6 +198,65 @@ def test_stop_hook_skips_when_wiki_root_cannot_be_resolved(tmp_path: Path, monke
     assert decision.skip_reason == "no wiki root resolved"
 
 
+@pytest.mark.parametrize("cwd", [None, "", ".", "child"])
+def test_restricted_stop_requires_absolute_workspace(tmp_path: Path, monkeypatch, cwd) -> None:
+    monkeypatch.chdir(tmp_path)
+    decision = build_codex_stop_finalize_decision(
+        payload={"hook_event_name": "Stop", "session_id": "thread", "cwd": cwd},
+        plugin_root=tmp_path,
+        config={"project_root": str(tmp_path), "wiki_root": str(tmp_path / "wiki"), "workspace_scope": "restricted"},
+    )
+    assert not decision.should_finalize
+    assert decision.skip_reason == "cwd outside configured allowed_workspace_roots"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive and extended-length path resolution")
+@pytest.mark.parametrize("extended_root", [False, True])
+def test_restricted_stop_matches_extended_drive_paths_without_expanding_scope(tmp_path, extended_root):
+    workspace = tmp_path / "approved"
+    workspace.mkdir()
+    prefix = "\\\\?\\"
+    config = {
+        "project_root": str(tmp_path / "legacy"), "wiki_root": str(tmp_path / "wiki"),
+        "workspace_scope": "restricted",
+        "allowed_workspace_roots": [(prefix if extended_root else "") + str(workspace)],
+    }
+
+    def allowed(cwd):
+        return build_codex_stop_finalize_decision(
+            payload={"hook_event_name": "Stop", "session_id": "thread", "cwd": cwd},
+            plugin_root=tmp_path, config=config,
+        ).should_finalize
+
+    for base in ("", prefix):
+        assert allowed(base + str(workspace))
+        assert allowed(base + str(workspace / "sub"))
+        assert allowed(base + str(tmp_path / "legacy"))
+        assert not allowed(base + str(tmp_path))
+        assert not allowed(base + str(tmp_path / "approved-copy"))
+        assert not allowed(base + str(workspace / ".." / "different"))
+        assert not allowed(base + str(workspace) + ".")
+        assert not allowed(base + str(workspace) + ":data")
+
+
+def test_restricted_stop_anonymizes_both_receipt_and_skip(tmp_path: Path) -> None:
+    config = {"project_root": str(tmp_path), "wiki_root": str(tmp_path / "wiki"),
+              "workspace_scope": "restricted", "trigger_strategy": "hook-enqueue"}
+    (tmp_path / "local_config.json").write_text(json.dumps(config), encoding="utf-8")
+    run_codex_stop_finalize_hook(
+        plugin_root=tmp_path,
+        payload={"hook_event_name": "Stop", "cwd": str(tmp_path.parent / "private-work"),
+                 "session_id": "private-session", "turn_id": "private-turn"},
+    )
+    log = (tmp_path / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8")
+    events = [json.loads(line) for line in log.splitlines()]
+    assert [event["status"] for event in events] == ["received", "skipped"]
+    assert events[0]["trace_id"] == events[1]["trace_id"]
+    assert all(event["workspace_excluded"] for event in events)
+    assert all(token not in log for token in ("private-work", "private-session", "private-turn"))
+    assert not (tmp_path / "data/index/codex_jobs.sqlite3").exists()
+
+
 def test_stop_hook_decision_skips_cwd_outside_allowed_workspace_roots(tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     project_root = tmp_path / "project"
@@ -618,7 +677,10 @@ def test_stop_hook_success_marks_timestamp_rollout_suffix_as_processed(tmp_path:
     thread_id = "019ec59d-f820-7cc3-989f-37501a096c4d"
     rollout_path = codex_home / "sessions" / "2026" / "06" / "14" / f"rollout-2026-06-14T201500Z-{thread_id}.jsonl"
     rollout_path.parent.mkdir(parents=True)
-    rollout_path.write_text('{"payload":{"type":"user_message","message":"hello"}}\n', encoding="utf-8")
+    rollout_path.write_text(
+        json.dumps({"type": "session_meta", "payload": {"id": thread_id, "cwd": str(project_root)}})
+        + '\n{"payload":{"type":"user_message","message":"hello"}}\n', encoding="utf-8",
+    )
     plugin_root.mkdir(parents=True)
     (plugin_root / "local_config.json").write_text(
         json.dumps(
@@ -634,6 +696,7 @@ def test_stop_hook_success_marks_timestamp_rollout_suffix_as_processed(tmp_path:
     )
 
     def runner(command: list[str], *, cwd: Path, timeout_seconds: int) -> CodexHookCommandRunnerResult:
+        assert "--expected-config-digest" in command and "--runtime-plugin-root" in command
         return CodexHookCommandRunnerResult(returncode=0, stdout="", stderr="")
 
     output = run_codex_stop_finalize_hook(
@@ -651,6 +714,58 @@ def test_stop_hook_success_marks_timestamp_rollout_suffix_as_processed(tmp_path:
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert output["continue"] is True
     assert state[thread_id]["rollout_path"] == str(rollout_path)
+
+
+@pytest.mark.parametrize("strategy", ["hook-primary", "hook-enqueue"])
+@pytest.mark.parametrize("source", ["outside", "owner", "missing", "legacy", "relative"])
+def test_restricted_stop_cannot_claim_an_unverified_rollout(tmp_path: Path, strategy, source, monkeypatch):
+    root = tmp_path / "approved"
+    home = tmp_path / "codex"
+    config = {
+        "project_root": str(root), "wiki_root": str(tmp_path / "wiki"), "codex_home": str(home),
+        "workspace_scope": "restricted", "trigger_strategy": strategy,
+    }
+    (tmp_path / "local_config.json").write_text(json.dumps(config), encoding="utf-8")
+    meta = {"id": "unrelated" if source == "owner" else "private-thread", "cwd": str(root)}
+    if source == "outside":
+        meta["cwd"] = str(tmp_path / "private-other")
+    elif source == "relative":
+        meta["cwd"] = "."
+    elif source == "missing":
+        meta.pop("cwd")
+    lines = [] if source == "legacy" else [{"type": "session_meta", "payload": meta}]
+    lines.append({"payload": {"type": "user_message", "message": "never save this"}})
+    rollout = home / "sessions" / "rollout-private-thread.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text("".join(json.dumps(row) + "\n" for row in lines), encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_start_codex_worker", lambda **kw: pytest.fail("unverified enqueue"))
+    result = run_codex_stop_finalize_hook(
+        plugin_root=tmp_path, runner=lambda *a, **kw: pytest.fail("unverified finalize"),
+        payload={"hook_event_name": "Stop", "cwd": str(root), "session_id": "private-thread", "turn_id": "turn-x"},
+    )
+    assert result == {"continue": True}
+    log = (root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8")
+    events = [json.loads(row) for row in log.splitlines()]
+    assert [e["status"] for e in events] == ["received", "skipped"]
+    assert all(e["workspace_excluded"] for e in events)
+    assert all(s not in log for s in ("private-thread", "private-other", "turn-x", "never save this"))
+    assert not default_codex_jobs_path(root).exists()
+
+
+def test_restricted_missing_thread_records_anonymous_failure_not_workspace_skip(tmp_path):
+    config = {"project_root": str(tmp_path), "wiki_root": str(tmp_path / "wiki"),
+              "codex_home": str(tmp_path / "codex"), "workspace_scope": "restricted"}
+    (tmp_path / "local_config.json").write_text(json.dumps(config), encoding="utf-8")
+    output = run_codex_stop_finalize_hook(
+        plugin_root=tmp_path,
+        payload={"hook_event_name": "Stop", "cwd": str(tmp_path), "session_id": "missing-secret", "turn_id": "turn-x"},
+    )
+    assert output["continue"] and "systemMessage" in output
+    log = (tmp_path / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8")
+    events = [json.loads(line) for line in log.splitlines()]
+    assert [row["status"] for row in events] == ["received", "failed"]
+    assert events[-1]["failure_reason"] == "thread_not_found"
+    assert not any(s in log + str(output) for s in ("missing-secret", "turn-x"))
 
 
 def test_packaged_stop_hook_script_accepts_utf8_stdin_on_windows_paths(tmp_path: Path) -> None:

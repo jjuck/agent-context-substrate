@@ -6,6 +6,8 @@ an operational queue through CodexJobQueue (which performs schema migrations).
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +66,15 @@ def trace_event_fields(payload: dict[str, Any], status: str, detail: str) -> dic
 
 def classify_failure(detail: str) -> dict[str, Any]:
     text = detail.lower()
+    if "codex thread not found:" in text:
+        return {
+            "failure_reason": "thread_not_found",
+            "recovery_possible": False,
+            "recovery_action": (
+                "No job was queued. Verify the exact session ID and transcript in the configured Codex home "
+                "before recovering that session."
+            ),
+        }
     if "transcript not found" in text or "session not found" in text:
         return {
             "failure_reason": "transcript_missing",
@@ -86,6 +97,17 @@ def classify_failure(detail: str) -> dict[str, Any]:
     }
 
 
+def read_hook_jobs(path: Path, *, immutable: bool = False) -> dict[int, dict[str, Any]]:
+    options = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    connection = sqlite3.connect(path.resolve().as_uri() + options, uri=True)
+    with closing(connection):
+        connection.row_factory = sqlite3.Row
+        available = {row["name"] for row in connection.execute("PRAGMA table_info(codex_jobs)")}
+        optional = ("last_error", "attempt_count", "superseded_by_job_id", "completion_artifacts_json", "thread_id")
+        columns = ", ".join(["id", "status", *(name for name in optional if name in available)])
+        return {row["id"]: dict(row) for row in connection.execute(f"SELECT {columns} FROM codex_jobs")}
+
+
 def summarize_hook_traces(
     project_root: Path | str,
     adapter: str = "codex",
@@ -93,6 +115,8 @@ def summarize_hook_traces(
     event_log_path: Path | str | None = None,
     now: float | None = None,
     grace_seconds: float = 300.0,
+    read_jobs: Callable[[Path], dict[int, dict[str, Any]]] = read_hook_jobs,
+    artifact_exists: Callable[[Path], bool] = Path.is_file,
 ) -> dict[str, Any]:
     if adapter not in {"codex", "claude"}:
         raise ValueError("adapter must be codex or claude")
@@ -123,15 +147,7 @@ def summarize_hook_traces(
     queue_path = index / f"{adapter}_jobs.sqlite3"
     if queue_path.exists():
         try:
-            connection = sqlite3.connect(queue_path.resolve().as_uri() + "?mode=ro", uri=True)
-            try:
-                connection.row_factory = sqlite3.Row
-                available = {row["name"] for row in connection.execute("PRAGMA table_info(codex_jobs)")}
-                optional = ("last_error", "attempt_count", "superseded_by_job_id", "completion_artifacts_json")
-                columns = ", ".join(["id", "status", *(name for name in optional if name in available)])
-                jobs = {row["id"]: dict(row) for row in connection.execute(f"SELECT {columns} FROM codex_jobs")}
-            finally:
-                connection.close()
+            jobs = read_jobs(queue_path)
         except sqlite3.Error:
             diagnostics.append({"code": "unreadable_queue", "detail": "Job queue could not be read."})
 
@@ -176,6 +192,9 @@ def summarize_hook_traces(
             if current and current.get("last_error")
             else {key: last[key] for key in ("failure_reason", "recovery_possible", "recovery_action") if key in last}
         )
+        if failed and not current and failure.get("failure_reason") in {None, "processing_failed"}:
+            # Older launchers recorded a generic retry, even when there was no job to retry.
+            failure = classify_failure(str(last.get("detail") or ""))
         artifacts = last.get("artifacts", {})
         if not isinstance(artifacts, dict):
             artifacts = {}
@@ -192,7 +211,7 @@ def summarize_hook_traces(
         artifacts = filter_artifacts(artifacts)
         try:
             artifact_verified = (
-                bool(artifacts.get("recovery_json_path")) and Path(artifacts["recovery_json_path"]).is_file()
+                bool(artifacts.get("recovery_json_path")) and artifact_exists(Path(artifacts["recovery_json_path"]))
             )
         except OSError:
             artifact_verified = False
@@ -216,6 +235,25 @@ def summarize_hook_traces(
             **failure,
         }
         traces.append(trace)
+    # Older hooks never emitted trace IDs. Distinguish a configured exclusion
+    # from a processing failure, even if no receipt made it as far as the queue.
+    scope_reasons = {"cwd outside configured project_root", "cwd outside configured allowed_workspace_roots"}
+    scope_skips = [
+        e for e in events if e.get("status") == "skipped" and str(e.get("detail")) in scope_reasons
+    ]
+    successive_skips = 0
+    for event in reversed(events):
+        if event.get("status") == "received":
+            continue
+        if event.get("status") != "skipped" or str(event.get("detail")) not in scope_reasons:
+            break
+        successive_skips += 1
+    if successive_skips >= 20 and scope_skips[-1].get("detail") == "cwd outside configured project_root":
+        diagnostics.append({
+            "code": "legacy_workspace_exclusion",
+            "timestamp": scope_skips[-1].get("timestamp"),
+            "detail": "At least 20 consecutive Stops were excluded by the legacy project root guard.",
+        })
     legacy_failures = [
         e
         for e in events
@@ -227,6 +265,7 @@ def summarize_hook_traces(
         diagnostics.append(
             {
                 "code": "legacy_hook_failure",
+                "timestamp": event.get("timestamp"),
                 **classify_failure(str(event.get("detail") or "")),
                 "detail": "Hook failure recorded after the last successful registration.",
             }
@@ -249,6 +288,8 @@ def summarize_hook_traces(
         "last_enqueued_at": last_enqueued,
         "last_success_at": latest({"finalized"}),
         "received_count": len(traces),
+        "workspace_skip_count": len(scope_skips),
+        "consecutive_workspace_skips": successive_skips,
         "pre_enqueue_failure_count": sum(t["pre_enqueue_failure"] for t in traces) + len(legacy_failures),
         "unresolved_count": sum(t["unresolved"] for t in traces),
         "completed_count": sum(t["completed"] for t in traces),

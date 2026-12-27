@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import pytest
 
@@ -11,11 +12,33 @@ from agent_context_substrate.paths import HarnessPaths
 from agent_context_substrate.safe_paths import (
     is_safe_project_artifact_path,
     is_safe_wiki_page_path,
+    recorded_workspace_path,
     safe_artifact_stem,
     safe_child_path,
+    safe_project_artifacts,
     safe_wiki_target_path,
 )
 from agent_context_substrate.topic_map import TopicMap, export_topic_map
+from agent_context_substrate.wiki_evidence import finalized_exports
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (r"\\?\D:\Work\Arbor", r"d:/work/arbor"),
+    (r"\\?\UNC\Server\Share\Design", r"\\server\share\design"),
+    ("//?/unc/server/share/team", r"\\server\share\Team"),
+])
+def test_portable_workspace_identity_ignores_only_windows_spelling(first, second):
+    assert recorded_workspace_path(first) == recorded_workspace_path(second) is not None
+    assert recorded_workspace_path("/work/Team") != recorded_workspace_path("/work/team")
+
+
+@pytest.mark.parametrize("path", [
+    r"\\?\GLOBALROOT\Device\Projects", r"\\?\C:projects", r"\\.\C:\data", r"\\?\relative",
+    r"\\?\C:\data\..\other", r"\\?\C:\data.", "\\\\?\\C:\\data ", r"\\?\C:\data:extra",
+    "D:projects", "data/project", "/data/../other", "C:\\projects\\\x00",
+])
+def test_workspace_identity_rejects_ambiguous_paths(path):
+    assert recorded_workspace_path(path) is None
 
 
 def _symlink_or_skip(link: Path, target: Path, *, target_is_directory: bool = False) -> None:
@@ -39,6 +62,29 @@ def test_safe_child_path_keeps_output_inside_directory(tmp_path: Path) -> None:
         safe_child_path(base, "../escape", ".json")
 
 
+@pytest.mark.parametrize("redirect", ["data", "data/exports", "data/exports/raw", "data/exports/raw/codex"])
+def test_export_directory_link_cannot_admit_an_outside_source(tmp_path: Path, redirect: str) -> None:
+    project = tmp_path / "project"
+    link = project / redirect
+    link.parent.mkdir(parents=True)
+    outside = tmp_path / "other"
+    outside.mkdir()
+    _symlink_or_skip(link, outside, target_is_directory=True)
+    folder = project / "data/exports/raw/codex"
+    folder.mkdir(parents=True, exist_ok=True)
+    sessions = {}
+    for session in ("one", "two"):
+        source = folder / f"{session}.json"
+        source.write_text("{}", encoding="utf-8")
+        sessions[session] = {
+            "status": "completed", "session_id": session, "artifact_paths": {"raw_export_path": str(source)},
+        }
+    ledger = project / "data/index/session_ledger.json"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(json.dumps({"session_finalize": sessions}), encoding="utf-8")
+    assert not finalized_exports(project)
+
+
 def test_safe_project_artifact_path_rejects_symlink_escape(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
     promotions_dir = project_root / "data" / "promotions"
@@ -52,6 +98,8 @@ def test_safe_project_artifact_path_rejects_symlink_escape(tmp_path: Path) -> No
 
     assert is_safe_project_artifact_path(inside, project_root, "data", "promotions") is True
     assert is_safe_project_artifact_path(escaping_link, project_root, "data", "promotions") is False
+    candidates = [inside, escaping_link, outside]
+    assert list(safe_project_artifacts(candidates, project_root, "data", "promotions")) == [inside]
 
 
 def test_safe_project_artifact_path_rejects_symlinked_allowed_directory(tmp_path: Path) -> None:

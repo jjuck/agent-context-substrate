@@ -20,7 +20,9 @@
 | Plugin registry | `codex plugin list`의 `agent-context-substrate@personal` (`Personal` 또는 `Created by you`로 표시될 수 있음) |
 | User hook (명시적 선택) | `<CODEX_HOME>\hooks.json` |
 
-`project_root`는 ACS artifact root이며 workspace 경계가 아닙니다. 새 설치는 `workspace_scope="all"`을 사용하므로 어떤 Codex workspace의 Stop도 처리 대상이고 artifact는 `<PROJECT_ROOT>\data\...` 아래에 남습니다. 허용 목록이 필요할 때만 `workspace_scope="restricted"`와 명시적 `allowed_workspace_roots`를 설정하세요. 이 경우 `cwd`가 해당 root 밖인 Stop은 건너뜁니다. 수동 finalize와 watcher의 세션 선택 방식은 다릅니다.
+`project_root`는 ACS가 결과물을 저장하는 폴더입니다. 새 설치의 기본값 `workspace_scope="all"`은 모든 작업 폴더를 대상으로 합니다. `workspace_scope="restricted"`에서는 `project_root`와 `allowed_workspace_roots`에 지정한 폴더 및 각 하위 폴더만 허용합니다. 수동 내보내기와 별도 감시기는 각각의 세션 선택 규칙을 따릅니다.
+
+제한 모드에서는 종료 이벤트의 `cwd`와 대화 원본 첫 줄의 `session_meta.id`, `session_meta.cwd`를 대조합니다. 원본을 찾지 못하면 `thread_not_found`로 기록합니다. 소속을 확인할 수 없거나 ID가 다르면 건너뜁니다. 처리기는 저장 직전에 원본을 다시 검사합니다. 다른 폴더에서 이어진 대화에 허용 범위 밖의 `turn_context.cwd`가 있으면 대화 전체를 내보내지 않습니다. Windows의 일반 드라이브 경로와 `\\?\` 표기, UNC 공유 경로와 `\\?\UNC\` 표기는 같은 위치로 처리합니다. 경로가 다른 위치로 연결되면 실제 대상으로 허용 범위를 확인합니다.
 
 Wiki root는 `AGENT_CONTEXT_SUBSTRATE_WIKI_ROOT`, `WIKI_PATH`, 설치된 `local_config.json["wiki_root"]`, `%USERPROFILE%\Documents\LLM Wiki` 순서로 결정됩니다. `--wiki-root`를 명시하지 않으면 setup은 사용자 이름이 박힌 절대 경로 대신 template을 저장합니다.
 
@@ -156,6 +158,20 @@ Full Access, sandbox 설정, approval mode는 hook 신뢰와 별개입니다. �
 ```
 
 이후 `codex-jobs retry`가 출력하는 `next_command`로 drain하세요.
+
+### 선택적 Codex SessionStart 복구
+
+Codex 새 세션 시작 시 복구 요약을 추가하려면 설치된 ACS의 `local_config.json`에 `"codex_session_start_enabled": true`를 설정하세요. `true`는 JSON 불리언 값입니다. 플러그인 사본이 기준 설정 파일을 가리키면 그 파일을 수정하세요. `"workspace_scope": "restricted"`를 설정하고 `allowed_workspace_roots`를 확인하세요. 제한 범위에는 `project_root`와 추가로 허용한 폴더 및 각 하위 폴더가 포함됩니다.
+
+`startup` 조건의 `SessionStart` 명령 훅을 등록하세요. ACS가 설치된 전용 Python의 실행 파일과 `local_config.json`이 있는 설치 플러그인 폴더를 지정합니다.
+
+```text
+"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"
+```
+
+설치 과정에서 등록과 신뢰를 자동으로 처리하지 않습니다. **Codex 앱 → Settings → Hooks** 또는 CLI의 `/hooks`에서 이 훅을 별도로 검토하고 신뢰하세요. `"codex_session_start_enabled": false`로 설정하면 이 훅의 복구 기능을 끌 수 있습니다.
+
+훅은 이미 처리된 산출물을 읽어 새 세션의 작업 폴더 또는 하위 폴더에서 가장 최근의 적격 복구 요약을 모델 문맥에 추가합니다. 현재 세션과 기본 14일보다 오래된 작업은 제외합니다. 이전 작업의 종료 시각이 있으면 다시 내보내도 최근 작업으로 간주하지 않습니다. 허용 범위 밖이거나 적격 복구 요약이 없으면 기본 설정에서 복구 문구 없이 시작합니다. 이 훅은 ACS 원장과 위키를 수정하지 않습니다. [격리 CLI 검증 절차](./CODEX_CLI_SMOKE.ko.md)
 
 ## 6. 수동 finalize 및 watcher fallback
 

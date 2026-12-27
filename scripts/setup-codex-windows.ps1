@@ -170,7 +170,8 @@ try {
 
   Write-Step "Installing Agent Context Substrate into the virtual environment"
   & $VenvPython -m pip install --upgrade pip
-  & $VenvPython -m pip install -e .
+  & $VenvPython -m pip install -e ".[codex]"
+  if ($LASTEXITCODE -ne 0) { throw "ACS installation failed. Check pip output before configuring hooks." }
 
   $SetupArgs = @(
     "setup-codex",

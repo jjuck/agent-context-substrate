@@ -18,6 +18,12 @@ ACS는 로컬 Python 패키지와 CLI입니다. Hermes의 `state.db`, Codex thre
 
 ## 하는 일
 
+검색·복구 실험 결과와 재현 방법, 실제 앱과 사람의 검토가 필요한 항목은 [품질 검증 기록](docs/QUALITY_VALIDATION.ko.md)에 정리했습니다.
+
+설치 후 `agent-context-substrate ui`로 [읽기 전용 로컬 화면](docs/LOCAL_UI.ko.md)을 엽니다. 작업 근거, 위키 제안, 수집 오류와 모델별 사용량을 확인할 수 있습니다.
+
+프로젝트별 검색 전환은 [이전·복구 가이드](docs/MIGRATION.ko.md)를 따릅니다. `migration prepare`로 복사본에서 먼저 비교하고, 검토한 실행만 활성화합니다. 전환 상태는 `search-knowledge --rollout-project`에만 적용됩니다.
+
 - 원문 출처를 보존하며 세션을 export하고, 규칙 기반 요약과 `ContextPacket` JSON/Markdown, 복구 브리프를 만듭니다.
 - 위키·packet·복구 자료·topic map을 로컬에서 읽기 전용으로 검색합니다. 원문 메시지 검색은 선택 사항입니다.
 - Codex에서는 비-MCP 플러그인을 사용합니다. Stop hook은 durable job만 enqueue하고(`trigger_strategy=hook-enqueue`, `data/index/`의 SQLite queue), singleton `codex-worker`가 재시도, dead-letter 상태, rollout fingerprint 확인과 함께 finalize합니다. `codex-watch`는 명시적인 복구/backfill 도구로 남아 있습니다.
@@ -69,6 +75,8 @@ agent-context-substrate --help
 ```
 
 Windows에서는 venv를 만든 뒤 `.venv\Scripts\python.exe -m pip install -e .`와 `.venv\Scripts\agent-context-substrate.exe --help`를 사용합니다.
+
+Python 3.11~3.13에서 Codex의 압축 기록(`.jsonl.zst`)을 읽으려면 저장소에서 `python -m pip install -e ".[codex]"`를 사용합니다. [격리 검증 결과와 재수집 주의사항](docs/LIVE_VALIDATION.ko.md)을 확인하세요.
 
 이후 [사용자 가이드](docs/USER_GUIDE.md)에서 Hermes 설치·활성화, 일반 Codex 설치 또는 수동 수집을 진행하세요. 패키지 설치만으로 에이전트 연동이 활성화되지는 않습니다.
 

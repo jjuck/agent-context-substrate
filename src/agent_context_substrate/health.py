@@ -60,6 +60,7 @@ def hook_summary(project_root: Path, adapter: str, event_log_path: str | None = 
 
 def hook_summary_line(summary: dict[str, Any]) -> str:
     fields = ("state", "last_received_at", "last_enqueued_at", "last_success_at",
+              "workspace_skip_count", "consecutive_workspace_skips",
               "pre_enqueue_failure_count", "unresolved_count", "warning_count")
     return f"{summary['adapter']} Stop " + " ".join(
         f"{key}={summary[key] if summary[key] is not None else '-'}" for key in fields

@@ -6,8 +6,9 @@ import json
 import pytest
 
 from agent_context_substrate.atom_lifecycle import propose_atom_revision, review_atom_revision
+from agent_context_substrate.atoms import atom_content_key
 from agent_context_substrate.cli import main
-from agent_context_substrate.memory_pointers import import_memory, memory_index
+from agent_context_substrate.memory_pointers import expand_memory, import_memory, memory_index
 from agent_context_substrate.memory_search import route
 from agent_context_substrate.paths import HarnessPaths
 from agent_context_substrate.retrieval import expand_hit, search_knowledge
@@ -76,6 +77,51 @@ def query(root, text="LeaseLost", **args):
 
 def keys(hits):
     return {h.provenance[0] for h in hits}
+
+
+@pytest.mark.parametrize("stage", ["tree", "relations", "episodes"])
+def test_dated_validation_cannot_supply_a_production_approval_date(tmp_path, stage):
+    spec = seed(tmp_path)
+    import_memory(tmp_path, spec)
+    assert not query(
+        tmp_path, "What is the approved production launch date for Engine after validation?", memory_stage=stage,
+    )
+
+
+@pytest.mark.parametrize("persist_key", [False, True])
+def test_lookup_rechecks_ownership_and_evidence_after_an_earlier_success(tmp_path, persist_key):
+    spec = seed(tmp_path)
+    atoms = tmp_path / "data/atoms/claims.jsonl"
+    if persist_key:
+        rows = [json.loads(line) for line in atoms.read_text(encoding="utf-8").splitlines()]
+        rows[0]["content_key"] = atom_content_key("claim", rows[0]["text"])
+        atoms.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    import_memory(tmp_path, spec)
+    rebuild_search_index(tmp_path, tmp_path / "wiki")
+    path = tmp_path / "data/exports/raw/codex/a.json"
+    original = path.read_text(encoding="utf-8")
+
+    def lookup():
+        return query(tmp_path, memory_stage="episodes", backend="hybrid")
+
+    assert "episode:a" in keys(lookup())
+    changed = json.loads(original)
+    changed["session"]["cwd"] = str(tmp_path / "other")
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    assert not lookup()
+    path.write_text(original, encoding="utf-8")
+    assert "episode:a" in keys(lookup())
+    path.write_text(original.replace("LeaseLost failure", "LeaseLost unverified"), encoding="utf-8")
+    assert not lookup()
+    path.write_text(original, encoding="utf-8")
+    assert "episode:a" in keys(lookup())
+    assert expand_memory(tmp_path, "p", "claim:a").content
+    atoms.write_text(atoms.read_text(encoding="utf-8").replace("LeaseLost failure", "LeaseLost revised"), encoding="utf-8")
+    assert not lookup()
+    assert not expand_memory(tmp_path, "p", "claim:a").content
+    if persist_key:
+        with pytest.raises(ValueError, match="content key"):
+            import_memory(tmp_path, spec)
 
 
 def test_one_hop_and_filters(tmp_path):

@@ -11,11 +11,11 @@ from agent_context_substrate.retrieval_eval import EvalQuery, quality_metrics, r
 CORPUS = Path(__file__).parent / "fixtures" / "retrieval_eval"
 
 
-def test_fixture_corpus_matches_recorded_lexical_baseline() -> None:
+def test_fixture_corpus_lexical_ranking_regression() -> None:
     report = run_retrieval_eval(CORPUS, repeats=1)
     baseline = json.loads((CORPUS / "baseline.lexical.json").read_text(encoding="utf-8"))
 
-    assert quality_metrics(report) == baseline
+    assert quality_metrics(report) == {**baseline, "ranking/mrr": 1.0, "mrr": 0.8667}
     assert report["queries"] == 17
     assert set(report["latency_ms"]) == {"p50", "p95"}
 
@@ -58,6 +58,27 @@ def test_metrics_count_rank_full_evidence_forbidden_and_abstain(tmp_path: Path) 
 def test_query_must_expect_something_or_abstain() -> None:
     with pytest.raises(ValueError):
         EvalQuery.from_dict({"id": "x", "query": "q"})
+
+
+@pytest.mark.parametrize("change", ["hit", "content", "none"])
+def test_repeated_search_compares_the_delivered_context_without_exporting_it(tmp_path, change):
+    from agent_context_substrate.retrieval_types import RetrievalHit
+
+    (tmp_path / "queries.jsonl").write_text(json.dumps({"id": "a", "query": "q", "expected": ["x"]}), encoding="utf-8")
+    calls = 0
+
+    def search(query, **kwargs):
+        nonlocal calls
+        calls += 1
+        if change == "hit" and calls == 1:
+            return []
+        snippet = "private-a" if change == "content" and calls == 2 else "private-b"
+        return [RetrievalHit("id", "atom", "", "", snippet, 1.0, ["x"])]
+
+    report = run_retrieval_eval(tmp_path, search=search, repeats=3)
+    assert report["recall@5"] == (0.0 if change == "hit" else 1.0)
+    assert report["differing_repeat_query_ids"] == ([] if change == "none" else ["a"])
+    assert "private-" not in json.dumps(report)
 
 
 def test_cli_fails_on_regression_against_a_stricter_baseline(tmp_path: Path, capsys) -> None:

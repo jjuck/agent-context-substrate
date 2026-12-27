@@ -57,6 +57,13 @@ def read_artifact_text(path: Path | str) -> str:
         return handle.read().decode("utf-8")
 
 
+def read_resolved_artifact_text(path: Path) -> str:
+    """Read only the exact file authorized by the caller, without fallback."""
+    opener = gzip.open if path.name.endswith(ARCHIVE_SUFFIX) else open
+    with opener(path, "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
 @dataclass
 class PrunePlan:
     cutoff: datetime

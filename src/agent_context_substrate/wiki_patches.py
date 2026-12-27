@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .promotions import PromotionCandidate
+from .promotions import PromotionCandidate, read_evidence_atom_keys
 from .safe_paths import safe_wiki_target_path
 from .wiki_config import load_wiki_config
 from .wiki_placement import WikiPlacement, safe_resolved_wiki_placement
@@ -63,9 +63,10 @@ class WikiPatchOperation:
     status: str
     candidate_ids: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    evidence_atom_keys: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "patch_id": self.patch_id,
             "candidate_id": self.candidate_id,
             "candidate_ids": list(self.candidate_ids or [self.candidate_id]),
@@ -78,6 +79,9 @@ class WikiPatchOperation:
             "status": self.status,
             "metadata": dict(self.metadata),
         }
+        if self.evidence_atom_keys:
+            payload["evidence_atom_keys"] = self.evidence_atom_keys
+        return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "WikiPatchOperation":
@@ -96,6 +100,7 @@ class WikiPatchOperation:
             status=str(payload["status"]),
             candidate_ids=candidate_ids,
             metadata=dict(payload.get("metadata", {})),
+            evidence_atom_keys=read_evidence_atom_keys(payload),
         )
 
 
@@ -197,6 +202,7 @@ def plan_wiki_patch_proposal(
                 operation=operation,
                 rationale=candidate.reason,
                 evidence=list(candidate.evidence),
+                evidence_atom_keys=candidate.evidence_atom_keys,
                 risk=_risk_for_operation(operation),
                 diff=diff,
                 status="proposed",
@@ -263,6 +269,7 @@ def _plan_flexible_wiki_patch_operations(
                 operation=operation,
                 rationale="; ".join(_dedupe([candidate.reason for candidate in target_candidates])),
                 evidence=_candidate_evidence(target_candidates),
+                evidence_atom_keys=_candidate_evidence_atom_keys(target_candidates),
                 risk=_risk_for_operation(operation),
                 diff={
                     "before": existing_text,
@@ -564,6 +571,14 @@ def _candidate_evidence(candidates: list[PromotionCandidate]) -> list[str]:
     for candidate in candidates:
         evidence.extend(candidate.evidence)
     return _dedupe(evidence)
+
+
+def _candidate_evidence_atom_keys(candidates: list[PromotionCandidate]) -> dict[str, list[str]]:
+    keys: dict[str, list[str]] = {}
+    for candidate in candidates:
+        for ref, content_keys in candidate.evidence_atom_keys.items():
+            keys.setdefault(ref, []).extend(content_keys)
+    return {ref: _dedupe(content_keys) for ref, content_keys in keys.items()}
 
 
 def _existing_wiki_page_stems(wiki_root: Path) -> set[str]:

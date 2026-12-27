@@ -4,6 +4,8 @@ from pathlib import Path
 import argparse
 import json
 
+import pytest
+
 from agent_context_substrate.query_expansion import (
     CachedQueryExpander,
     add_expansion_arguments,
@@ -56,6 +58,49 @@ def test_search_with_expansions_fuses_rewrites_and_still_abstains() -> None:
 
     assert search_with_expansions("unanswerable question", expansions=["paraphrase of it"], limit=3, search=search) == []
     assert [hit.hit_id for hit in search_with_expansions("SessionStart recovery brief", expansions=[], limit=1, search=search)] == ["brief"]
+
+
+def test_rewrite_cannot_reintroduce_measurements_for_another_environment(tmp_path):
+    wiki = tmp_path / "wiki"
+    pages = wiki / "20 지식"
+    pages.mkdir(parents=True)
+    (pages / "values.md").write_text(
+        "# Vega latency\nVega CLI p95 latency 59 ms. Vega desktop p95 latency 35 ms.", encoding="utf-8",
+    )
+    (pages / "cli.md").write_text("# Vega CLI\nVega CLI p95 latency 87 ms.", encoding="utf-8")
+    hits = search_with_expansions(
+        "What is the current Vega desktop p95 latency in ms?",
+        expansions=["Vega CLI p95 latency", "Vega latency"],
+        project_root=tmp_path, wiki_root=wiki,
+    )
+    assert [h.source_path for h in hits] == ["20 지식/values.md"]
+    assert "35 ms" in hits[0].snippet and "59 ms" not in hits[0].snippet
+
+
+@pytest.mark.parametrize(("query", "rewrite"), [
+    ("Orion 5번 장비의 주기는 몇 분?", "Orion 6번 장비의 주기는 몇 분?"),
+    ("Orion 4채널 전송 속도", "Orion 2채널 전송 속도"),
+    ("Orion 3층 현장 기록", "Orion 5층 현장 기록"),
+    ("Orion 시운전에서 몇 명이 참석했고 지연은 몇 초?", "Orion 시운전 참석자는 몇 명?"),
+    ("What is the Orion model number?", "What is the Orion serial number?"),
+    ("What is the Orion initial wait in minutes?", "What is the Orion wait in minutes?"),
+    ("Orion Delta 장비 가격은 몇 달러?", "Orion Delta와 Orion Nova의 장비 가격은 몇 달러?"),
+])
+def test_rewrite_preserves_explicit_constraints_and_cannot_replace_the_preview(query, rewrite):
+    def search(text, **kwargs):
+        return [_hit("primary")] if text == query else [_hit("wrong-subject"), _hit("primary")]
+
+    hits = search_with_expansions(query, expansions=[rewrite], limit=2, search=search)
+    assert [hit.hit_id for hit in hits] == ["primary"]
+
+
+def test_matching_scope_can_still_introduce_a_synonym_hit():
+    def search(text, **kwargs):
+        return [_hit("primary")] if "주기" in text else [_hit("alternate")]
+
+    hits = search_with_expansions("Orion 3호 작동 주기는 몇 분?", expansions=["Orion 3호 작동 간격 몇 분"],
+                                  limit=2, search=search)
+    assert [hit.hit_id for hit in hits] == ["primary", "alternate"]
 
 
 def test_cached_query_expander_caches_and_skips_failures(tmp_path: Path) -> None:

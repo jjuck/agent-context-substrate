@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import json
 
@@ -12,6 +12,8 @@ from .paths import HarnessPaths
 from .session_bundle import SessionBundle
 from .summarizer import build_micro_summary, build_unit_summary
 from .summary_pipeline import SummaryArtifactResult, SummaryOptions, build_v2_summary_artifacts
+from .turn_summaries import summarize_turns
+from .workspace_evidence import workspace_key
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,8 @@ def build_finalize_artifacts(
         unit_summary=unit_summary,
         micro_summaries=[micro_summary],
     )
+    packet = replace(packet, turn_summaries=summarize_turns(session_bundle, options.packet_id),
+                     workspace_key=workspace_key(session_bundle.metadata.get("cwd")))
     packet_json_path, packet_markdown_path = export_context_packet(packet=packet, paths=paths)
     summary_artifacts = None
     if options.summary_mode:

@@ -177,6 +177,8 @@ Claude Code follows the same Stop hook, durable queue, and worker flow (`data/in
 
 ## 5. Search and recover context
 
+Codex can optionally read a brief at session start. Set `"codex_session_start_enabled": true` as a JSON boolean in the effective ACS `local_config.json`. Register a `SessionStart` hook for `startup` with `"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"`, using the dedicated Python with ACS installed. ACS setup leaves registration and trust to you. In restricted scope the hook reads the newest eligible finalized brief from the new session’s working directory or a subfolder, skipping the current session and work older than 14 days by default. The brief is added to the model context and the ledger and wiki stay intact. [Windows setup details](./WINDOWS_CODEX_APP_SETUP.md#optional-codex-sessionstart-recovery) · [Isolated CLI verification (Korean)](./CODEX_CLI_SMOKE.ko.md)
+
 Use the installed CLI in either shell (these examples use POSIX continuation):
 
 ```bash
@@ -190,6 +192,18 @@ agent-context-substrate expand-hit \
 Copy `hit_id` from search output. Choose `--mode recovery` for recovery briefs or `--mode graph` for relationships; `--limit` and `--json` control results. `--include-raw` opts into raw Hermes messages, not arbitrary Codex-home scanning. Raw-message hits support snippets/provenance; full expansion is disabled.
 
 Retrieval reads wiki pages, exported packets, recovery, and other supported artifacts. Codex evidence becomes available through exports. Search and expansion do not edit Obsidian. Default excluded wiki folders include `.obsidian/`, `_system/`, and `90 보관/`.
+
+For a handoff, include the project name and the task in the question, for example “Which Zephyr check should I resume?” The search can use a shortened name or recurring Korean title when the original session headers point to a single workspace. Use `--include-history` to inspect earlier conclusions, including retractions.
+
+When two checkouts share a name, use the exact working directory recorded in the session. Child directories count separately. The filter compares recorded paths locally, respects the original platform's case rules, and leaves collection settings unchanged.
+
+```bash
+agent-context-substrate recall "last decision" --workspace "$PWD"
+agent-context-substrate search-knowledge --query "collection status" --workspace "$PWD" --json
+agent-context-substrate expand-hit --workspace "$PWD" --hit-id '<HIT_ID>'
+```
+
+With `--workspace`, conversation searches use finalized passages. Knowledge searches verify saved request summaries by extracting them from the source again. Both skip wiki pages and global aggregates. Results can be empty for missing headers or older summaries. Use conversation mode for older turns. Repeat the directory on `recall --open` and `expand-hit`. History also respects this filter. For multiple directory aliases, use [project memory](MEMORY_POINTERS.ko.md).
 
 ## 6. Optional V2 summaries → claims → reviewed wiki patches
 

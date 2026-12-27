@@ -97,13 +97,24 @@ def _truncate_text(text: str, limit: int = 140) -> str:
     return f"{cutoff}..."
 
 
+_INLINE_MARKUP = re.compile(
+    r"`(?P<code>[^`\n]+)`"
+    r"|(?<![\w.*/\\])(?P<stars>\*{1,2})(?![\s*])(?P<star_text>[^*\n]+)(?<!\s)(?P=stars)(?![*/\\])"
+    r"|(?<![\w._/\\])(?P<bars>_{1,2})(?![\s_])(?P<bar_text>[^_\n]+)(?<!\s)(?P=bars)(?![\w/\\]|\.\w)"
+)
+
+
 def _strip_markdown(text: str) -> str:
-    cleaned = re.sub(r"`([^`]*)`", r"\1", text)
-    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
-    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
-    cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
-    cleaned = re.sub(r"_([^_]+)_", r"\1", cleaned)
-    return _normalize_text(cleaned)
+    # Strip paired prose delimiters once. Reprocessing inline code, or pairing
+    # underscores in separate words, changes setting names and file paths.
+    def unwrap(match: re.Match[str]) -> str:
+        if match["code"] is not None:
+            return match["code"]
+        if match["bars"] == "__" and match["bar_text"].isidentifier():
+            return match[0]  # Preserve bare Python names such as __init__.
+        return (match["star_text"] or match["bar_text"]).replace("`", "")
+
+    return _normalize_text(_INLINE_MARKUP.sub(unwrap, text))
 
 
 def _dedupe_preserve_order(values: list[str]) -> list[str]:

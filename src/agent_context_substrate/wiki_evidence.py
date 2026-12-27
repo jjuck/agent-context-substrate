@@ -13,10 +13,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
+import stat
 import threading
 
-from .artifact_archive import ARCHIVE_READ_ERRORS, artifact_exists, read_artifact_text
+from .artifact_archive import ARCHIVE_READ_ERRORS, archive_path_for, read_artifact_text
 from .llm_runtime import LLMInputSafetyOptions, sanitize_llm_text
 from .session_start import read_session_cwd
 from .wiki_topics import WikiTopic
@@ -42,6 +44,14 @@ class Message:
     role: str
     text: str
     evidence_ref: str = ""
+    commentary: bool = False
+    timestamp: str = ""
+    message_id: int | None = None
+
+    @property
+    def rendering(self) -> str:
+        """Original display key, independent of timestamp and message ID."""
+        return self.role + ":" + _squash(self.text)
 
     @property
     def key(self) -> str:
@@ -175,10 +185,33 @@ def plan_reading(
 def read_talk(raw_path: Path, *, session: str, fallback_date: str = "") -> list[Message]:
     """What the person and the agent said: no tool output, injected context or compaction summaries."""
 
+    return read_talk_with_header(raw_path, session=session, fallback_date=fallback_date)[1]
+
+
+def read_talk_with_header(
+    raw_path: Path, *, session: str, fallback_date: str = "", keep_repeats: bool = False,
+) -> tuple[dict, list[Message]]:
+    """Derive the header, source clocks and text from one read of the same export."""
     try:
-        payload = json.loads(read_artifact_text(raw_path))
+        source = read_artifact_text(raw_path)
     except (*ARCHIVE_READ_ERRORS, ValueError):
-        return []
+        return {}, []
+    return parse_talk(source, session=session, fallback_date=fallback_date, keep_repeats=keep_repeats)
+
+
+def parse_talk(
+    source: str, *, session: str, fallback_date: str, keep_repeats: bool,
+) -> tuple[dict, list[Message]]:
+    """Parse exactly the export that was read and fingerprinted by the caller."""
+    try:
+        payload = json.loads(source)
+    except ValueError:
+        return {}, []
+    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+        return {}, []
+    header = payload.get("session") or {}
+    if not isinstance(header, dict) or ("id" in header and header["id"] != session):
+        return {}, []
     talk: list[Message] = []
     seen: set[str] = set()
     for number, item in enumerate(payload.get("messages") or [], start=1):
@@ -193,14 +226,19 @@ def read_talk(raw_path: Path, *, session: str, fallback_date: str = "") -> list[
             date=str(item.get("timestamp") or "")[:10] or fallback_date,
             role=str(item["role"]),
             text=text,
+            commentary=item["role"] == "assistant" and item.get("phase") == "commentary",
+            timestamp=str(item.get("timestamp") or ""),
+            message_id=item["id"] if type(item.get("id")) is int else None,
             evidence_ref=f"session:{session}#message={item['id']}" if type(item.get("id")) is int else "",
         )
-        # Duplicate Codex renderings can differ in timestamp or source position.
-        duplicate_key = message.role + ":" + _squash(message.text)
-        if duplicate_key not in seen:
-            seen.add(duplicate_key)
-            talk.append(message)
-    return talk
+        # Wiki reading suppresses repeated renderings. Conversation search
+        # needs each occurrence to preserve its question and source IDs.
+        if not keep_repeats:
+            if (key := message.rendering) in seen:
+                continue
+            seen.add(key)
+        talk.append(message)
+    return header, talk
 
 
 def is_talk(role: str, text: str) -> bool:
@@ -320,18 +358,113 @@ def _context(text: str, quote: str) -> str:
 
 
 def finalized_sessions(project_root: Path) -> Iterable[tuple[str, Path, str]]:
+    return [(session, path, date) for session, path, date, _ in finalized_exports(project_root)]
+
+
+_EXPORT_FILE = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.json")
+_PROVIDER_DIR = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
+
+
+def _export_directory(parent: Path, name: str) -> Path:
+    """Check a single fixed component below an already canonical parent."""
+    child = parent / name
+    try:
+        info = child.lstat()
+    except FileNotFoundError:
+        # Direct Hermes exports need not have a raw/ sibling.
+        return child
+    # Resolve all links and Windows reparse points, including junctions.
+    # For an ordinary directory its canonical parent needn't be walked again.
+    if stat.S_ISDIR(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return child
+    return child.resolve()
+
+
+def export_stamp(path: Path | str) -> str | None:
+    """Detect replacements and size changes even when the mtime was preserved."""
+    try:
+        try:
+            info = os.stat(path, follow_symlinks=False)
+            form = "plain"
+        except FileNotFoundError:
+            info = archive_path_for(path).stat(follow_symlinks=False)
+            form = "archive"
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return f"{path}:{form}:{info.st_mtime_ns}:{info.st_size}:{info.st_ino}:{info.st_ctime_ns}"
+
+
+def finalized_exports(project_root: Path, *, only_session: str | None = None) -> list[tuple[str, Path, str, str]]:
+    """Get existence and the change stamp in one filesystem lookup per plain export."""
     ledger_path = project_root / "data" / "index" / "session_ledger.json"
     try:
         records = json.loads(ledger_path.read_text(encoding="utf-8")).get("session_finalize") or {}
     except (OSError, ValueError, AttributeError):
         return []
-    sessions: list[tuple[str, Path, str]] = []
-    for record in records.values():
-        if not isinstance(record, dict) or record.get("status") != "completed":
+    if not isinstance(records, dict) or not records:
+        return []
+    try:
+        root = project_root.resolve()
+        exports = _export_directory(_export_directory(root, "data"), "exports")
+        allowed = _export_directory(exports, "raw")
+    except (OSError, RuntimeError, ValueError):
+        return []
+    if not exports.is_relative_to(root) or not allowed.is_relative_to(exports):
+        return []
+    # Both canonical parents have already passed the boundary checks.
+    # For any different spelling (including Windows junctions), resolve
+    # the source parent separately before accepting its first file.
+    raw_dir, export_dir = str(allowed), str(exports)
+    raw_prefix = raw_dir + os.sep
+    parents = {raw_dir: (True, allowed == exports), export_dir: (exports == allowed, True)}
+    sessions = []
+    selected = records.items() if only_session is None else [(only_session, records.get(only_session))]
+    for session, record in selected:
+        if (not isinstance(record, dict) or record.get("status") != "completed"
+                or not session or record.get("session_id") != session):
             continue
-        value = str((record.get("artifact_paths") or {}).get("raw_export_path") or "")
-        if value and artifact_exists(value):
-            sessions.append((str(record.get("session_id") or ""), Path(value), str(record.get("updated_at") or "")[:10]))
+        artifacts = record.get("artifact_paths")
+        value = artifacts.get("raw_export_path") if isinstance(artifacts, dict) else None
+        if not isinstance(value, str) or not value:
+            continue
+        # The common ledger form is one simple filename under the exact
+        # canonical directory. Check the file itself even on this fast path.
+        directory, _, name = value.rpartition(os.sep)
+        # Reuse a nested parent (e.g. raw/codex) only after this scan has
+        # resolved that exact spelling and verified its location below raw.
+        direct = (directory == raw_dir or (directory == export_dir and name == f"{session}.json")
+                  or (directory.startswith(raw_prefix) and parents.get(directory, (False, False))[0]))
+        if direct and _EXPORT_FILE.fullmatch(name):
+            if stamp := export_stamp(value):
+                sessions.append((session, Path(value), str(record.get("updated_at") or "")[:10], stamp))
+            continue
+        path = Path(value)
+        # Resolve each parent only once per refresh, including Windows junctions.
+        # File symlinks are rejected by lstat above for plain and archived exports.
+        parent = path.parent
+        key = str(parent)
+        if key not in parents:
+            try:
+                # A single ordinary provider folder has a canonical parent
+                # already. Junctions and all other spellings still resolve.
+                provider = key.removeprefix(raw_prefix)
+                if key != provider and _PROVIDER_DIR.fullmatch(provider):
+                    actual = _export_directory(allowed, provider)
+                else:
+                    actual = parent.resolve()
+                parents[key] = (actual.is_relative_to(allowed), actual == exports)
+            except (OSError, ValueError, RuntimeError):
+                parents[key] = (False, False)
+        under_raw, at_exports = parents[key]
+        # Hermes stores its raw session directly in exports/<session>.json.
+        if not path.name or not (under_raw or (at_exports and path.name == f"{session}.json")):
+            continue
+        # Keep the ledger path so a newly finalized plain file takes precedence.
+        stamp = export_stamp(path)
+        if stamp:
+            sessions.append((session, path, str(record.get("updated_at") or "")[:10], stamp))
     return sorted(sessions, key=lambda item: (item[2], item[0]))
 
 
@@ -428,4 +561,4 @@ def _language_name(language: str) -> str:
 
 
 def _squash(text: str) -> str:
-    return re.sub(r"[\s*`]+", "", text).casefold()
+    return "".join(text.split()).replace("*", "").replace("`", "").casefold()

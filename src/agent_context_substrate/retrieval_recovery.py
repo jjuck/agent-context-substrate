@@ -3,21 +3,59 @@ from __future__ import annotations
 from pathlib import Path
 
 from .models import ContextPacket
+from .paths import HarnessPaths
 from .retrieval_ids import encode_hit_id
+from .retrieval_packets import packet_address, packet_is_current
 from .retrieval_scoring import make_snippet, score_text
 from .retrieval_sources import load_context_packet, load_json_object
 from .retrieval_types import RetrievalHit
 from .safe_paths import is_safe_project_artifact_path
+from .withdrawals import WithdrawnSession, withdrawn_sources
 
 
 _RECOVERY_BRIEF_PREFIX = ("data", "exports", "recovery")
 _RECOVERY_PACKET_PREFIX = ("data", "exports", "context_packets")
 
 
-def search_recovery_briefs(terms: list[str], project_root: Path) -> list[RetrievalHit]:
+def brief_address(brief: dict, source_path: str, episode: dict | None = None) -> dict:
+    """Use the same source fields for discovery and for opening a saved result."""
+    session_id = str(brief.get("session_id") or Path(source_path).stem)
+    address = {"source_type": "recovery_brief", "source_path": source_path, "session_id": session_id}
+    if episode is not None:
+        return {
+            **address,
+            "episode_id": episode["id"],
+            "input_hash": episode["input_hash"],
+            "title": f"{brief['task_title']} · {episode['start']}–{episode['end']}",
+            "provenance": [f"episode:{episode['id']}", episode["pointer"]],
+        }
+    return {
+        **address,
+        "packet_id": str(brief.get("packet_id", "")),
+        "title": str(brief.get("task_title") or session_id),
+        "provenance": [f"recovery:{session_id}", *(str(item) for item in brief.get("provenance", []) if item)],
+    }
+
+
+def replaced_by_episodes(project_root: Path, packet_path: Path) -> bool:
+    """An old packet may contain decisions omitted from the newer episode brief."""
+    updated = project_root / "data/exports/recovery" / packet_path.name
+    return (
+        is_safe_project_artifact_path(updated, project_root, *_RECOVERY_BRIEF_PREFIX)
+        and updated.is_file()
+        and bool((load_json_object(updated) or {}).get("episode_recovery"))
+    )
+
+
+def search_recovery_briefs(
+    terms: list[str], project_root: Path, *, retired: dict[str, WithdrawnSession] | None = None,
+    include_history: bool = False,
+) -> list[RetrievalHit]:
     recovery_dir = project_root / "data" / "exports" / "recovery"
     if not recovery_dir.exists():
         return []
+    if retired is None:
+        retired = withdrawn_sources(HarnessPaths(project_root=project_root))
     hits: list[RetrievalHit] = []
     for path in sorted(recovery_dir.glob("*.json")):
         if not is_safe_project_artifact_path(path, project_root, *_RECOVERY_BRIEF_PREFIX):
@@ -25,11 +63,12 @@ def search_recovery_briefs(terms: list[str], project_root: Path) -> list[Retriev
         payload = load_json_object(path)
         if payload is None:
             continue
-        if payload.get("episode_recovery"):
+        if not include_history and (payload.get("episode_recovery") or payload.get("session_id", path.stem) in retired):
             from .episode_recovery import outdated
 
-            if outdated(project_root, payload):
+            if outdated(project_root, {"session_id": path.stem, **payload}, retired=retired):
                 continue
+        if payload.get("episode_recovery"):
             for episode in payload["episode_recovery"].get("episodes", []):
                 if episode["superseded"] or episode.get("withdrawn"):
                     continue
@@ -38,26 +77,16 @@ def search_recovery_briefs(terms: list[str], project_root: Path) -> list[Retriev
                 if relevance <= 0:
                     continue
                 rel = path.relative_to(project_root).as_posix()
-                refs = [f"episode:{episode['id']}", episode["pointer"]]
-                title = f"{payload['task_title']} · {episode['start']}–{episode['end']}"
-                address = {
-                    "source_type": "recovery_brief",
-                    "source_path": rel,
-                    "session_id": payload["session_id"],
-                    "episode_id": episode["id"],
-                    "input_hash": episode["input_hash"],
-                    "title": title,
-                    "provenance": refs,
-                }
+                address = brief_address(payload, rel, episode)
                 hits.append(
                     RetrievalHit(
                         encode_hit_id(address),
                         "recovery_brief",
                         rel,
-                        title,
+                        address["title"],
                         make_snippet(excerpt, terms),
                         relevance,
-                        refs,
+                        address["provenance"],
                     )
                 )
         content = recovery_brief_search_text(payload)
@@ -65,62 +94,44 @@ def search_recovery_briefs(terms: list[str], project_root: Path) -> list[Retriev
         if score <= 0:
             continue
         rel_path = path.relative_to(project_root).as_posix()
-        session_id = str(payload.get("session_id") or path.stem)
-        packet_id = str(payload.get("packet_id", ""))
-        title = str(payload.get("task_title") or session_id)
-        provenance = [f"recovery:{session_id}"]
-        provenance.extend(str(item) for item in payload.get("provenance", []) if item)
-        hit_payload = {
-            "source_type": "recovery_brief",
-            "source_path": rel_path,
-            "session_id": session_id,
-            "packet_id": packet_id,
-            "title": title,
-            "provenance": provenance,
-        }
+        hit_payload = brief_address(payload, rel_path)
         hits.append(
             RetrievalHit(
                 hit_id=encode_hit_id(hit_payload),
                 source_type="recovery_brief",
                 source_path=rel_path,
-                title=title,
+                title=hit_payload["title"],
                 snippet=make_snippet(content, terms),
                 score=score,
-                provenance=provenance,
+                provenance=hit_payload["provenance"],
             )
         )
     return hits
 
 
-def search_recovery_packets(terms: list[str], project_root: Path) -> list[RetrievalHit]:
+def search_recovery_packets(
+    terms: list[str], project_root: Path, *, retired: dict[str, WithdrawnSession] | None = None,
+) -> list[RetrievalHit]:
     packet_dir = project_root / "data" / "exports" / "context_packets"
     if not packet_dir.exists():
         return []
+    if retired is None:
+        retired = withdrawn_sources(HarnessPaths(project_root=project_root))
     hits: list[RetrievalHit] = []
     for path in sorted(packet_dir.glob("*.json")):
         if not is_safe_project_artifact_path(path, project_root, *_RECOVERY_PACKET_PREFIX):
             continue
         packet = load_context_packet(path)
-        if packet is None:
+        if packet is None or not packet_is_current(packet, retired):
             continue
-        # A legacy packet can still contain decisions that the episode brief has retired.
-        updated = project_root / "data/exports/recovery" / path.name
-        if is_safe_project_artifact_path(updated, project_root, *_RECOVERY_BRIEF_PREFIX) and updated.is_file():
-            if (load_json_object(updated) or {}).get("episode_recovery"):
-                continue
+        if replaced_by_episodes(project_root, path):
+            continue
         content = packet_recovery_search_text(packet)
         score = score_text(content, terms)
         if score <= 0:
             continue
         rel_path = path.relative_to(project_root).as_posix()
-        provenance = [_format_pointer(pointer) for pointer in packet.raw_pointers]
-        hit_payload = {
-            "source_type": "recovery_packet",
-            "source_path": rel_path,
-            "packet_id": packet.packet_id,
-            "title": packet.task_title,
-            "provenance": provenance,
-        }
+        hit_payload = packet_address(packet, rel_path, recovery=True)
         hits.append(
             RetrievalHit(
                 hit_id=encode_hit_id(hit_payload),
@@ -129,7 +140,7 @@ def search_recovery_packets(terms: list[str], project_root: Path) -> list[Retrie
                 title=packet.task_title,
                 snippet=make_snippet(content, terms),
                 score=score,
-                provenance=provenance,
+                provenance=hit_payload["provenance"],
             )
         )
     return hits
@@ -195,14 +206,3 @@ def _flatten_text_value(value: object) -> list[str]:
             pieces.extend(_flatten_text_value(item))
         return pieces
     return [str(value)]
-
-
-def _format_pointer(pointer: object) -> str:
-    if pointer is None:
-        return ""
-    source_ref = getattr(pointer, "source_ref", None)
-    if callable(source_ref):
-        return str(source_ref())
-    session_id = getattr(pointer, "session_id")
-    message_ids = ",".join(str(message_id) for message_id in getattr(pointer, "message_ids"))
-    return f"hermes-session:{session_id}#messages={message_ids}"

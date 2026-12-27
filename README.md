@@ -18,6 +18,12 @@ ACS is a local Python package and CLI. It reads Hermes `state.db`, Codex thread 
 
 ## What it does
 
+See the [quality report (Korean)](docs/QUALITY_VALIDATION.ko.md) for retrieval and recovery results, how to reproduce them, and the remaining live and human checks.
+
+Run `agent-context-substrate ui` after installation to open the read-only local console. Inspect task evidence, wiki proposals, collection failures and model usage. See the [console guide (Korean)](docs/LOCAL_UI.ko.md).
+
+Use `migration prepare` to compare project search on an isolated copy before cutover. Only `search-knowledge --rollout-project` follows the switch. See the [migration and rollback guide (Korean)](docs/MIGRATION.ko.md) and [release checks](docs/RELEASE_CHECKLIST.md).
+
 - Exports sessions with provenance and builds rule-based summaries, `ContextPacket` JSON/Markdown, and recovery briefs.
 - Provides read-only lexical retrieval over wiki pages, packets, recovery artifacts, and topic maps. Raw-message retrieval is optional.
 - Integrates with Codex through a non-MCP plugin. The Stop hook only enqueues a durable job (`trigger_strategy=hook-enqueue`, SQLite queue under `data/index/`); a singleton `codex-worker` finalizes it with retries, dead-letter state, and rollout-fingerprint checks. `codex-watch` remains an explicit recovery/backfill tool.
@@ -69,6 +75,8 @@ agent-context-substrate --help
 ```
 
 On Windows, use `.venv\Scripts\python.exe -m pip install -e .` and `.venv\Scripts\agent-context-substrate.exe --help` after creating the venv.
+
+For compressed Codex transcripts (`.jsonl.zst`) on Python 3.11–3.13, run `python -m pip install -e ".[codex]"` from the checkout. Check existing evidence on a copy before re-exporting sessions with newly supported process outputs.
 
 Then follow the [user guide](docs/USER_GUIDE.en.md) for Hermes asset installation and activation, portable Codex setup, or manual capture. Installing the package alone does not activate an agent integration.
 

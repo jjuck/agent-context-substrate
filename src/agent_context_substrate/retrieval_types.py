@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -12,6 +12,13 @@ class RetrievalHit:
     snippet: str
     score: float
     provenance: list[str]
+    # Internal evidence for the final relevance pass. Never included in to_dict.
+    search_text: str | None = field(default=None, repr=False, compare=False)
+    evidence_time: float | None = field(default=None, repr=False, compare=False)
+    turn_order: int = field(default=0, repr=False, compare=False)
+    subject_hint: str = field(default="", repr=False, compare=False)
+    workspace_hint: str = field(default="", repr=False, compare=False)
+    setting_target: str = field(default="", repr=False, compare=False)
 
     def to_dict(self) -> dict[str, object]:
         return {

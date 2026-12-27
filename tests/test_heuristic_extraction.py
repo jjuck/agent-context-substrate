@@ -16,6 +16,64 @@ from agent_context_substrate.heuristic_extraction import (  # noqa: E402
 )
 
 
+def test_progress_report_does_not_answer_an_open_question() -> None:
+    messages = [
+        {"role": "user", "content": "배포가 끝났나요?"},
+        {"role": "assistant", "phase": "commentary", "content": "확인하겠습니다.\n- 임시 가설"},
+    ]
+    pending = analyze_heuristic_messages(messages)
+    assert pending.outcome is None and not pending.key_points
+    assert pending.follow_up_questions == ["배포가 끝났나요?"]
+    messages.append({"role": "assistant", "phase": "final_answer", "content": "아직 배포하지 않았습니다."})
+    final = analyze_heuristic_messages(messages)
+    assert final.outcome == "아직 배포하지 않았습니다."
+    assert not final.follow_up_questions and not final.key_points
+
+
+def test_recovery_keeps_code_identifiers_separate_from_prose_emphasis() -> None:
+    answer = (
+        "**Applied** _locally_ for ACS_TOKEN_TELEMETRY_PATH in `local_config.json`.\n"
+        "- Keep `__init__` and __main__ in src/job_queue/__init__.py.\n"
+        "- Compare read_only with write_only and the pattern `src/**/*.py`."
+    )
+    analysis = analyze_heuristic_messages([{"role": "assistant", "content": answer}])
+    assert analysis.outcome == "Applied locally for ACS_TOKEN_TELEMETRY_PATH in local_config.json."
+    assert analysis.key_points == [
+        "Keep __init__ and __main__ in src/job_queue/__init__.py.",
+        "Compare read_only with write_only and the pattern src/**/*.py.",
+    ]
+
+
+def test_assistant_decision_labels_respect_turns_and_qualifications() -> None:
+    messages = [
+        {"role": "user", "content": "Record the decision."},
+        {"role": "assistant", "content": "Decision: Use old_mode_id.\nTests:\n- passed"},
+        {"role": "user", "content": "정정할게. 로컬 전용으로 해줘."},
+        {"role": "assistant", "phase": "commentary", "content": "결정: 보조 작업도 실행."},
+    ]
+    assert not analyze_heuristic_messages(messages).key_points
+    answer = "**결정:** `ACS_LOCAL_ONLY`를 사용합니다."
+    messages.append({"role": "assistant", "phase": "final_answer", "content": answer})
+    assert analyze_heuristic_messages(messages).key_points == ["결정: ACS_LOCAL_ONLY를 사용합니다."]
+
+    for excluded in (
+        "Decision: Should we use temp_mode?",
+        "Decision: maybe use temp_mode.",
+        "Decision: adoption pending review.",
+        "- 결정: 임시 적용을 검토 중입니다.",
+        "결정: 적용할까요？",
+        "결정: 제안이 철회됐습니다.",
+        "Decision: use one.\nCorrection: disregard the previous choice.",
+        "> Decision: an earlier choice.",
+        "Examples:\nDecision: a sample only.",
+        "```text\n- Decision: sample\n```",
+        "- `Decision: quoted text`",
+        "Decision: " + "option " * 30 + "provided approval arrives.",
+    ):
+        messages[-1]["content"] = excluded
+        assert not analyze_heuristic_messages(messages).key_points, excluded
+
+
 def test_analyze_heuristic_messages_pins_recovery_extraction_outputs() -> None:
     messages = [
         {

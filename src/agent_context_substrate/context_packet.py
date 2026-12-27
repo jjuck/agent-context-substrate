@@ -81,6 +81,12 @@ def render_context_packet_markdown(packet: ContextPacket) -> str:
             ]
         )
 
+    if packet.turn_summaries:
+        lines.extend(["", "## Turn summaries"])
+        for turn in reversed(packet.turn_summaries):
+            lines.extend(["", f"### {turn.request}", "", turn.summary])
+            if turn.provenance:
+                lines.append(f"Source: {turn.provenance.source_ref()}")
     lines.extend(["", "## Critical Files"])
     for file_path in packet.critical_files:
         lines.append(f"- `{file_path}`")

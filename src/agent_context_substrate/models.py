@@ -448,10 +448,14 @@ class ContextPacket:
     raw_pointers: list[RawSessionReference] = field(default_factory=list)
     critical_files: list[str] = field(default_factory=list)
     open_questions: list[str] = field(default_factory=list)
+    turn_summaries: list[MicroSummary] = field(default_factory=list)
+    workspace_key: str | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "packet_id": self.packet_id,
+            **({"workspace_key": self.workspace_key} if self.workspace_key is not None else {}),
+            **({"turn_summaries": [item.to_dict() for item in self.turn_summaries]} if self.turn_summaries else {}),
             "task_title": self.task_title,
             "macro_context": self.macro_context,
             "unit_summaries": [summary.to_dict() for summary in self.unit_summaries],
@@ -465,6 +469,8 @@ class ContextPacket:
     def from_dict(cls, payload: dict[str, Any]) -> "ContextPacket":
         return cls(
             packet_id=payload["packet_id"],
+            workspace_key=payload.get("workspace_key") if isinstance(payload.get("workspace_key"), str) else None,
+            turn_summaries=[MicroSummary.from_dict(item) for item in payload.get("turn_summaries", [])],
             task_title=payload["task_title"],
             macro_context=payload["macro_context"],
             unit_summaries=[

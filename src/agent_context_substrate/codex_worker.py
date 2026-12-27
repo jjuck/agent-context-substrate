@@ -18,7 +18,9 @@ from .codex_hook import (
     CodexStopFinalizeDecision,
     _append_hook_event,
     _mark_watcher_state_processed,
+    _restricted_workspace_scope,
     _subprocess_environment,
+    _workspace_is_allowed,
     build_codex_stop_finalize_decision,
 )
 from .codex_jobs import (
@@ -29,7 +31,7 @@ from .codex_jobs import (
     encode_rollout_fingerprint,
 )
 from .codex_runtime_config import codex_config_digest, load_codex_runtime_config
-from .codex_source import CodexThreadRecord, discover_codex_threads
+from .codex_source import CodexThreadRecord, CodexWorkspaceMismatch, discover_codex_threads, verified_rollout_workspace
 from .ledger import SessionLedger
 from .hook_trace import filter_artifacts
 from .process_lock import InterProcessFileLock, LockTimeoutError
@@ -375,6 +377,8 @@ def _process_job(
                 payload=payload,
                 result=result,
             )
+        if adapter.label == "Codex" and CodexWorkspaceMismatch.reported(result.returncode, result.stderr):
+            raise CodexWorkspaceMismatch()
         if result.returncode != 0:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
             raise RuntimeError(detail)
@@ -409,6 +413,11 @@ def _process_job(
             status="finalized",
             detail=f"worker completed durable job; job_id={job.id}",
         )
+        return "completed"
+    except CodexWorkspaceMismatch as exc:
+        if not queue.complete(job.id, lease_token):
+            raise RuntimeError(f"lost lease while skipping job {job.id}") from exc
+        adapter.append_event(current_config, payload={**payload, "cwd": ""}, status="skipped", detail=str(exc))
         return "completed"
     except Exception as exc:
         if isinstance(exc, (KeyError, FileNotFoundError)) and codex_config_digest(adapter.load_config()) == job.config_digest and _has_durable_completion_receipt(project_root=project_root, job=job):
@@ -632,13 +641,18 @@ def _find_thread(thread_id: str, config: dict[str, Any]) -> CodexThreadRecord:
     thread = next(
         (
             item
-            for item in discover_codex_threads(codex_home=config.get("codex_home"), include_archived=True)
+            for item in discover_codex_threads(
+                codex_home=config.get("codex_home"), include_archived=True, thread_id=thread_id,
+            )
             if item.thread_id == thread_id
         ),
         None,
     )
     if thread is None:
         raise KeyError(f"Codex thread not found: {thread_id}")
+    if _restricted_workspace_scope(config):
+        root = Path(config["project_root"]).expanduser().resolve()
+        verified_rollout_workspace(thread, lambda cwd: _workspace_is_allowed(config, cwd=cwd, project_root=root))
     return thread
 
 

@@ -81,7 +81,7 @@ Claude Code는 Codex와 같은 enqueue/worker 모델을 `data/index/claude_jobs.
 
 ### Codex control gates와 한계
 
-[`codex_hook.py`](../src/agent_context_substrate/codex_hook.py)는 `Stop`, `session_id`, 유효한 plugin `local_config.json`, `project_root`와 `wiki_root`를 요구합니다. `project_root`는 artifact root이며 workspace 경계가 아닙니다. 기본 `workspace_scope=all`은 모든 `cwd`를 허용하고, `workspace_scope=restricted`는 `allowed_workspace_roots` 밖의 `cwd`를 건너뜁니다. 설치와 hook trust는 host의 별도 조건입니다(**Codex app -> Settings -> Hooks**가 우선, CLI /hooks는 대체). Stop trigger는 하나만 활성입니다. 기본은 bundled plugin hook이고 `--install-user-hook`은 `~/.codex/hooks.json`으로 전환하며 bundled hook을 끕니다. `codex-status`의 hook 파일 확인만으로 실제 Stop 실행을 검증할 수 없습니다.
+[`codex_hook.py`](../src/agent_context_substrate/codex_hook.py)는 `Stop`, `session_id`, 유효한 plugin `local_config.json`, `project_root`와 `wiki_root`를 요구합니다. 새 설치의 기본값 `workspace_scope=all`은 모든 작업 폴더를 허용합니다. `restricted`에서는 `project_root`, `allowed_workspace_roots`와 각 하위 폴더만 허용합니다. Stop 작업 폴더와 선택한 원본의 세션 ID·작업 폴더를 확인하고, 대화에 기록된 턴의 작업 폴더가 범위를 벗어나면 원문 내보내기를 건너뜁니다. 설치와 hook trust는 host의 별도 조건입니다(**Codex app -> Settings -> Hooks**가 우선, CLI /hooks는 대체). Stop trigger는 하나만 활성입니다. 기본은 bundled plugin hook이고 `--install-user-hook`은 `~/.codex/hooks.json`으로 전환하며 bundled hook을 끕니다. `codex-status`의 hook 파일 확인만으로 실제 Stop 실행을 검증할 수 없습니다.
 
 `hook-enqueue`에서 hook은 rollout fingerprint와 config digest를 `data/index/codex_jobs.sqlite3`에 commit하고 singleton worker를 시작한 뒤 반환합니다. Worker는 newest runnable job을 lease하고 global finalize/wiki lock 아래에서 pipeline을 실행하며, wiki 쓰기 직전 fingerprint가 바뀌었으면 stale apply 대신 최신 generation을 다시 enqueue합니다. 실패는 backoff `retry`, 소진되면 `dead_letter`이며 설치는 과거 rollout을 backfill하지 않습니다. Worker는 read-only sandbox, `approval_policy=never`, hook 비활성 상태의 `codex exec`를 사용합니다. 오류/timeout도 hook은 `continue: true`로 반환합니다.
 
@@ -220,27 +220,71 @@ Wiki 검색은 `_system/`, `90 보관/`, dot folders를 제외합니다. `includ
 - `search-knowledge --mode graph`의 필터: `--edge-type`(반복 가능), `--direction both|out|in`, `--hub-limit`(edge가 이보다 많은 노드는 반환하되 그 너머로 확장하지 않음, 기본 50), `--graph-budget`(이웃 확장으로 추가하는 hit 상한, 기본 200). `historical` edge는 `--include-history`일 때만 따라갑니다. 경로는 이미 지난 노드를 다시 방문하지 않아 순환하지 않습니다.
 - 호환성: `topic_map_v1` 파일(edge `metadata` 없음)도 그대로 검색되며, `basis`가 없으면 `evidence`, `status`가 없으면 `active`로 읽습니다. `build-topic-map`을 다시 실행하면 v2로 갱신됩니다.
 
-### SQLite FTS5 인덱스 (`rebuild-search-index`)
-
 ### 원본 대화 검색 (`recall`)
 
 요약에는 대화의 일부만 남으므로, 원본 대화도 바로 검색합니다.
 
 ```powershell
 agent-context-substrate recall "핵심 단어"
+agent-context-substrate recall "운영 CLI 최신 지연은 몇 ms?"
+agent-context-substrate recall "운영 CLI 지연" --include-history --per-session 5 --limit 10
 agent-context-substrate recall --open REF
 ```
 
 - 어느 폴더에서든 동작합니다. 현재 폴더에 ACS 자료가 없으면 `setup-claude`/`setup-codex` 설정의 `project_root`와 `wiki_root`를 씁니다. `search-knowledge`와 `expand-hit`도 같습니다.
 - 대상은 finalize를 마친 Codex, Claude Code, Hermes 대화에서 사람과 에이전트가 쓴 글입니다. 도구 출력과 자동 주입된 글은 뺍니다. 결과에서 비밀번호·토큰 같은 값과 이메일은 가립니다.
-- `data/index/conversations.sqlite`에 약 1,200자 단위로 색인합니다. 검색할 때마다 바뀐 대화만 다시 읽습니다. 원본의 사본이므로 지워도 다음 검색 때 다시 만들어집니다.
+- `data/index/conversations.sqlite`에 약 1,200자 단위로 색인합니다. v17 첫 검색에서는 이전 파생 색인을 다시 만들고 이후에는 바뀐 대화만 갱신합니다. 원문 메시지와 요청의 번호를 따로 저장합니다. 시각은 원문의 시간대와 초·밀리초 단위를 반영하며 가져온 날짜를 최신성 판단에 쓰지 않습니다. 수치가 없는 명시적 폐기 기록도 후보에 남겨 과거 수치만 반환하는 경우를 줄입니다.
+- 파일이 교체되거나 시각·크기·식별 정보가 바뀌면 압축 해제한 원문의 지문을 대조합니다. 압축 형태만 바뀌었으면 구절을 다시 쓰지 않습니다. 파일의 모든 상태 정보까지 동일하게 복원한 편집은 빠른 검사로 판별하지 못할 수 있습니다.
+- 색인 잠금으로 최신 자료를 확인할 수 없거나 조회 도중 선택된 원문이나 원장이 바뀌면 이번 결과를 비웁니다. 수집이 끝난 뒤 다시 검색하세요. 원문·원장·색인 세 파일에 하나의 트랜잭션을 걸 수 없으므로 검색과 동시에 진행된 모든 변경을 검출한다고 보장할 수는 없습니다.
+- 같은 요청이 다시 오거나 서로 다른 요청의 답변이 같아도 각 원문과 요청의 연결을 보존합니다. 이전 색인에서 보이던 구절은 기존 번호를 씁니다. 중복 제거로 생략됐던 구절은 2³² 이상의 별도 번호를 씁니다. 번호 차이로 앞뒤 순서를 계산하지 않고 실제 대화 순서로 이웃을 찾습니다. 위키용 자료의 중복 제거는 유지합니다.
+- 같은 세션에서 역할·요청·본문이 모두 같으면 검색 후보 한 자리만 씁니다. 현재 값과 최초 값을 물으면 각각 마지막·첫 기록을 구분하고, 특정 원문이 철회된 경우 같은 답변의 다른 유효한 출처를 확인합니다.
+- 시각이 같거나 누락된 경우에는 같은 대화의 발화 순서로 명시적 정정을 판단합니다. 다른 세션의 결론을 대체하려면 기록 시각이 필요합니다. 시각이 없는 원문을 정렬할 때는 앞서 확인한 시각을 참고하되 해당 발화의 작성 시각으로 표시하지 않습니다.
+- 대화 제목에 프로젝트명이 없어도 질문의 명칭과 수집 당시 작업 폴더의 마지막 이름을 대조합니다. 새 패킷과 대화 색인에는 대조용 해시를 저장합니다. 이름을 추측해 대조할 수 있으므로 이 값도 공개하지 마세요. 이전 패킷은 원장과 세션 ID가 일치할 때만 원문 머리말에서 폴더를 확인합니다.
+- 세션 내보내기가 64개 이하인 작은 자료에서는 원문 머리말을 확인해 추가 단서를 찾습니다. 구분자로 나뉜 영문 폴더명의 첫 단어는 같은 경로의 활성 세션 둘 이상에서 확인하고, 작업 폴더가 여럿이거나 다른 폴더에서 직접 언급한 근거가 있으면 약칭으로 한 곳을 선택하지 않습니다. 한글 이름은 같은 폴더의 서로 다른 제목 두 개 이상이 그 이름으로 시작할 때만 사용합니다. 이 확인은 검색 한 번에만 적용하며 별칭을 등록하지 않습니다.
+- 한영 표현이 다른 질문에서는 요청과 답변에서 주제 단서를 대조합니다. 한글 제목을 통해 서류의 위치를 찾을 때는 실제로 놓인 곳과 작성 상태까지, 오류 기호를 찾을 때는 오류가 발생한 문맥까지 확인합니다. 숫자나 장비, 환경이 다른 기록은 합치지 않습니다.
+- 설정 변경과 이전 가설의 명시적인 철회는 같은 대상과 환경의 원문 시간으로 판별합니다. 자료에 있는 옛 가설을 알고 싶으면 `--include-history`를 사용합니다. 본문에 답이 있는 경우 세션 ID, 자동 안내, 복사된 질문에만 남은 단어로 묶음 요약을 추가하지 않습니다. 최근 요청별 요약에 없는 과거 사실과 ID를 직접 지정한 검색은 별도로 유지합니다.
+- 같은 이름의 폴더가 여럿이면 이름만으로 프로젝트를 구별할 수 없습니다. 세션 간 정정은 원장과 ID를 확인한 뒤 원문 머리말의 전체 작업 경로를 해당 검색 중에만 대조합니다. 작업 경로가 없는 구형 원문의 수치는 본문에 같은 대상이 명시된 경우에 한해 비교합니다. 특정 프로젝트로 제한해야 할 때는 [프로젝트별 검색](MEMORY_POINTERS.ko.md)을 사용하세요. 폴더 이름을 대조해도 훅 수집 범위는 변경되지 않습니다.
+- 요약과 모델 입력은 기본적으로 로컬 절대 경로와 네트워크 공유 경로를 가립니다. 로컬 대화 검색은 원문에 적힌 경로를 보여 줄 수 있습니다. 외부에 전달하기 전에 경로와 개인정보를 확인하세요.
+- 수량 표지는 수치 단위와 작은 수의 한영 표기를 기준으로 검색 후보를 좁힙니다. 결과를 보여 주기 전에 해당 문장의 기기·환경·시점과 정정 여부를 확인합니다. 저장된 링크를 열 때 요청과 답변의 지문이 달라졌으면 다시 검색해야 합니다. [검색 검증 결과](QUALITY_VALIDATION.ko.md)에서 문항별 분모와 한계를 확인할 수 있습니다.
+- 기본값은 전체 5개 중 세션당 최대 2개입니다. 질문 하나에 비슷한 점수의 답변이 여러 개면 서로 다른 요청을 우선합니다. 긴 세션은 `--per-session 5`로 더 살펴볼 수 있습니다. 전체 결과 수는 `--limit`을 따릅니다. 범위를 넓히면 덜 관련된 구절도 함께 나올 수 있습니다.
+- `--include-history`는 대화 검색에서 같은 대상의 이전 측정값도 남깁니다. `--open`에서 `<- match`가 붙은 구절과 해당 요청을 먼저 확인하세요. 주변의 다른 요청에는 `other request` 표시가 붙습니다.
 - `search-knowledge --mode conversation`은 같은 검색을 JSON 등 기존 형식으로 돌려줍니다.
-- SessionStart hook은 과거 작업이 언급되면 먼저 `recall`을 쓰라는 짧은 안내를 새 세션에 넣습니다(`startup`, `/clear`, 압축 후). `"session_start_search_hint": false`로 끕니다.
+- Claude Code의 SessionStart 훅은 과거 작업이 언급되면 먼저 `recall`을 쓰라는 짧은 안내를 넣습니다. `"session_start_search_hint": false`로 끕니다. [Codex 시작 훅](CODEX_CLI_SMOKE.ko.md)은 별도 등록과 명시적 활성화가 필요하고 검색 안내는 기본으로 꺼져 있습니다.
+
+### 같은 이름의 작업 폴더 구분
+
+`--project-root`는 ACS가 자료를 보관하는 위치입니다. `--workspace`에는 **대화 당시 실제 작업한 절대 경로**를 지정합니다. 폴더를 열거나 새 대화를 수집하지 않습니다. 현재 폴더에서 실행하는 예입니다.
+
+```powershell
+$workspace = (Get-Location).Path
+agent-context-substrate recall "지난번 훅 오류 해결됐어?" --workspace $workspace
+agent-context-substrate recall --open "SESSION#NUMBER" --workspace $workspace
+agent-context-substrate search-knowledge --query "실제 앱 수집 상태" --workspace $workspace --json
+agent-context-substrate expand-hit --hit-id "HIT_ID" --workspace $workspace --json
+```
+
+- 폴더 이름이 같아도 전체 경로가 다르거나 하위 폴더라면 제외합니다. Windows 드라이브 및 UNC 공유 경로는 대소문자와 확장 경로 표기를 정규화합니다. POSIX 경로는 대소문자를 구분합니다. 저장된 위치가 없거나 확인할 수 없으면 다른 폴더로 검색을 넓히지 않습니다.
+- `recall`과 `search-knowledge --mode conversation`은 완료된 세션의 원문 헤더와 세션 ID를 검사하고 검색 후보 수를 제한하기 전에 해당 세션만 추립니다. 선택된 세션의 원문 지문도 색인과 대조합니다. 공용 색인은 유지됩니다. 다른 폴더의 결과를 제한하는 기능이며 OS 접근 권한이나 훅 설정을 바꾸지 않습니다.
+- `search-knowledge`의 기본 지식 모드에서는 요청별 요약을 원문에서 다시 추출해 저장본과 일치하는지 확인합니다. 이 과정은 로컬에서 실행하며 데이터와 모델 설정은 바꾸지 않습니다. 재검증 비용이 추가됩니다. 요약에 없는 초기 대화나 최근 48개 요청 구간을 벗어난 근거는 대화 모드에서 찾으세요.
+- 범위를 지정하면 위키, 여러 요청을 합친 요약, 전체 지식 색인, 모델·파일을 이용한 질의 확장은 사용하지 않습니다. 검색 백엔드에 관계없이 지식 모드는 검증된 요청별 자료만 사용합니다. `--include-raw`, 그래프·복구 모드, `--memory-project`, `--rollout-project`와 함께 사용할 수 없습니다.
+- `--workspace` 검색에서 받은 `hit_id`는 열 때도 작업 폴더를 지정합니다. 숫자 위치를 사용하는 기존 `recall --open` 참조는 폴더를 내장하지 않으므로 같은 옵션을 다시 전달하세요. `--include-history`를 붙여도 작업 폴더 확인은 유지됩니다. 여러 경로를 한 프로젝트로 다루려면 [작업 명세](MEMORY_POINTERS.ko.md)에 별칭을 등록합니다.
+
+### 측정값과 시점 구분
+
+상태를 물으면 같은 작업 폴더와 대상, 같은 환경의 구체적인 단계 보고를 대조합니다. 임시 큐 등록 성공만으로 실제 앱 검증을 완료한 것으로 간주하지 않습니다. 나중에 같은 단계의 성공이나 실패가 명시되면 과거 미확인 상태를 현재 결과에서 제외합니다. 성공과 실패가 뒤바뀔 때는 반대 결과를 명시한 증거가 필요합니다. 요청문에만 기기명이 있거나 같은 답변 안에 다른 확인 사항이 남아 있으면 각각 대조합니다. 이력, 원인, 수정 커밋을 묻는 경우에는 이전 판단도 찾을 수 있습니다.
+
+설정값을 검색할 때는 [설정 지시와 적용 답변](../src/agent_context_substrate/setting_revisions.py)을 대조합니다. 같은 작업 공간·대상·항목·단위에 대한 확정 보고가 있어야 과거 설정을 현재 결과에서 제외합니다. 이전 대화 차례에서 사용자가 장치 전환을 요청하고 답변도 같은 장치를 가리키면 바로 다음 설정을 그 장치와 연결합니다. 실패하거나 원복한 시도는 마지막 적용값을 대체하지 않습니다. 과거 기록을 보려면 이력을 명시하거나 `--include-history`를 사용하세요.
+
+일반 지식 검색과 대화 검색은 검색어에 지정한 실행 방식(예: CLI, 데스크톱)과 배포 환경(예: 운영, 스테이징)을 구분합니다. 명시한 단위나 백분위에 해당하는 문장을 찾고, 답변에 생략된 환경은 해당 소제목과 요청에서 보완합니다. 질문 속 추정치와 측정 목표만으로는 실측값을 제시하지 않습니다. 명시적인 최신값 질문에서는 같은 대상·환경·단위로 식별된 측정끼리 원본 시각을 비교합니다. 과거 질문과 환경 간 비교는 구분합니다.
+
+이 판정은 한국어와 영어의 일부 표현을 인식하는 규칙입니다. 긴 문장이나 생략된 명칭, 다른 단위는 놓칠 수 있습니다. 미리보기는 필요한 구절을 고르는 용도입니다. 빈 결과도 자료가 없다는 확정 판정은 아닙니다. 비교하거나 값을 인용할 때 원문에서 조건을 확인하세요.
+
+### SQLite FTS5 인덱스 (`rebuild-search-index`)
 
 `rebuild-search-index`는 wiki 페이지와 atom 그룹을 `data/index/search.sqlite`에 색인합니다. FTS5(SQLite 내장 전문 검색)의 두 tokenizer를 씁니다. `trigram`은 3글자 부분 문자열 단위라 한국어 조사·어미가 붙은 단어나 식별자 일부도 찾고, `unicode61`은 단어·접두어 단위로 BM25(문서 길이를 보정한 단어 빈도 점수) 순위를 냅니다.
 
 - 임시 파일에 만든 뒤 `os.replace`로 교체하므로 검색 중 반쯤 만들어진 인덱스를 읽지 않습니다. `meta` 테이블에 `schema_version`과 원본(wiki 페이지·atom 파일의 경로/mtime/크기) fingerprint를 기록합니다.
-- `search-knowledge --backend auto`(기본)는 인덱스가 `fresh`일 때만 lexical 순위와 두 FTS 순위를 RRF(Reciprocal Rank Fusion: 각 목록 순위 r마다 1/(60+r)을 더하는 병합)로 합칩니다. 인덱스가 없거나(`missing`), 스키마가 다르거나(`incompatible`), 원본이 바뀌었으면(`stale`) lexical만 씁니다. 그래서 오래된 인덱스가 새 지식을 가리지 않습니다. `--backend lexical`은 인덱스를 무시합니다. hybrid의 `score`는 RRF 값이라 lexical 점수와 크기가 다릅니다.
+- `search-knowledge --backend auto`(기본)는 인덱스가 `fresh`일 때만 어휘 검색 순위와 두 전문 검색 순위를 합칩니다. 각 목록에서 순위가 r인 후보에 1/(60+r)을 더하는 RRF 방식입니다. 인덱스가 없거나 스키마가 다르거나 원본이 바뀌었으면 어휘 검색만 씁니다. `--backend lexical`도 인덱스를 무시합니다. 일반 지식 검색에서 두 방식 모두 마지막에 질문과 근거의 관련성을 평가합니다. 최종 `score`는 정답일 확률을 뜻하지 않습니다.
 - 상태 확인: `rebuild-search-index --status`.
 - 자동 갱신(`refresh_derived_indexes`): 검색 인덱스와 기본 TopicMap(`data/index/topic_map.json`, `.md`)을 함께 갱신합니다. 둘 다 원본에서 다시 만들 수 있는 파생물이라, 실패해도 파이프라인을 멈추지 않고 상태만 남깁니다. 검색은 원본 파일 기준으로 계속 맞게 동작합니다.
   - 검색 인덱스는 `fresh`가 아닐 때만 다시 만듭니다. TopicMap은 변경 fingerprint가 없어 호출될 때마다 다시 만들며, 임시 파일에 쓴 뒤 교체합니다. `--report-id`로 만든 다른 `topic_map*.json`은 건드리지 않습니다.

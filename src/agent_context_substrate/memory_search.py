@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
 import time
 
 from .artifact_archive import ARCHIVE_READ_ERRORS
-from .atom_lifecycle import inactive_atom_refs
-from .memory_pointers import _atom_key, _fingerprint, _hit, _range, _reverse, _version
+from .knowledge_relevance import KnowledgeQuery
+from .memory_pointers import _atom_key, _fingerprint, _hit, _parts, _range, _reverse, _task_title, _version
 from .paths import HarnessPaths
-from .retrieval_atoms import find_atom_rows
+from .retrieval_atoms import load_atom_rows
 from .retrieval_graph import GraphFilter, GRAPH_DIRECTIONS
 from .retrieval_scoring import tokenize_query, make_snippet
 from .retrieval_types import RetrievalHit
 from .search_index import index_status, query_search_index, fuse_rankings
+from .withdrawals import reviewed_evidence
 
 STAGES = ("tree", "relations", "episodes")
 CANDIDATES = 50
@@ -63,13 +65,15 @@ def _coverage(text, terms):
     return sum(1 for term in terms if term and term in lower)
 
 
-def _neighbors(version, filters, read):
+def _neighbors(version, filters, read, excluded):
     links = defaultdict(list)
     for edge in version.get("relations", []):
         meta = edge["metadata"]
         if meta["status"] != "active" or not filters.allows(edge):
             continue
         a, b = edge["source"], edge["target"]
+        if meta["evidence"] in excluded or (b.startswith("episode:") and b[8:] in excluded):
+            continue
         if filters.direction in ("both", "out"):
             links[a].append((b, edge))
         if filters.direction in ("both", "in"):
@@ -120,11 +124,12 @@ def search_memory(
         return []
     reverse = _reverse(version)
     tasks, episodes = version["tasks"], version["episodes"]
-    intent = route(query)
+    request = KnowledgeQuery.parse(query, include_history=as_of is not None)
+    intent = "date" if request.asks_for_date else route(query)
     symbols = {s.casefold() for s in SYMBOL.findall(query)}
     stats = diagnostics if diagnostics is not None else {}
     stats.update(graph_load_ms=(time.perf_counter() - started) * 1000, route=intent, unavailable={}, candidates=0)
-    blocked = inactive_atom_refs(HarnessPaths(project_root=root), as_of=as_of)
+    project_paths = HarnessPaths(project_root=root)
     # Keep the project allowlist ahead of lexical scoring. An Atom can have
     # matching text outside this workspace, even in a merged FTS document.
     wanted = defaultdict(set)
@@ -132,11 +137,19 @@ def search_memory(
         for ref in e["atoms"]:
             kind, atom_id = ref.split(":", 1)
             wanted[kind].add(atom_id)
+    # Use the same statement rows for withdrawal checks and ranking.
+    sources = {kind: load_atom_rows(root, kind) for kind in wanted}
+    withdrawals, blocked = reviewed_evidence(project_paths, as_of=as_of, sources=sources)
     catalog = defaultdict(list)
     for kind, ids in wanted.items():
-        for row in find_atom_rows(root, kind, list(ids)):
-            catalog[f"{kind}:{row['atom_id']}"].append(row)
+        for row in sources[kind] or ():
+            if str(row.get("atom_id") or "") in ids:
+                catalog[f"{kind}:{row['atom_id']}"].append(row)
+    # Workspace normalization is lexical. Never memoize file resolutions,
+    # session contents or authorization across independent searches.
+    workspace_parts = lru_cache(maxsize=128)(_parts)
     cache = {}
+    directories = {}
 
     def read(key):
         if key in cache:
@@ -146,15 +159,20 @@ def search_memory(
         reason = "withdrawn"
         if not blocked.intersection(episode["atoms"]):
             try:
-                reason, rows = _range(root, episode, version["aliases"])
+                reason, rows = _range(
+                    root, episode, version["aliases"], withdrawal=withdrawals.get(episode["session_id"]),
+                    directories=directories, workspace_parts=workspace_parts,
+                )
                 if rows:
                     if _fingerprint(episode, rows) == episode["fingerprint"] and all(
                         _atom_key(root, ref, episode, rows, catalog=catalog) == fingerprint
                         for ref, fingerprint in episode["atoms"].items()
                     ):
-                        cache[key] = " ".join(str(r["content"] or "") for r in rows)
+                        cache[key] = "\n".join(str(r["content"] or "") for r in rows)
                         return cache[key]
                     reason = "changed"
+            except PermissionError:
+                reason = "restricted"
             except (KeyError, ValueError, TypeError, *ARCHIVE_READ_ERRORS):
                 reason = "unavailable"
         stats["unavailable"][key] = reason
@@ -162,7 +180,7 @@ def search_memory(
 
     ranks = {}
     if backend != "lexical" and index_status(root, wiki) == "fresh":
-        lists = query_search_index(root, terms, limit=CANDIDATES)
+        lists = query_search_index(root, terms, limit=CANDIDATES, rank_only=True)
         scoped = [
             [hit for hit in hits if hit.source_type == "atom" and any(r in catalog for r in hit.provenance)]
             for hits in lists
@@ -174,14 +192,21 @@ def search_memory(
 
     scores = {}
     paths = {}
+    titles = {task: _task_title(version, task, withdrawals) for task in tasks}
 
     def task_score(t):
-        return _coverage(tasks[t]["title"] + " " + (tasks[t]["topic"] or ""), terms)
+        return _coverage(titles[t] + " " + (tasks[t]["topic"] or ""), terms)
 
+    excluded = set()
+    raw_seeded = 0
     for key, episode in episodes.items():
         refs = episode["atoms"]
         if blocked.intersection(refs):
             stats["unavailable"][key] = "withdrawn"
+            excluded.add(key)
+            continue
+        if episode["session_id"] in withdrawals and not read(key):
+            excluded.add(key)
             continue
         parents = reverse["episode:" + key]
 
@@ -190,8 +215,9 @@ def search_memory(
         body = " ".join(str(row.get("text") or row.get("name") or "") for ref in refs for row in catalog[ref])
         # Unlinked passages have no Atom index. Only the last experimental stage
         # can seed a result from their raw message text.
-        if stage == "episodes" and not refs and len(cache) < CANDIDATES:
+        if stage == "episodes" and not refs and raw_seeded < CANDIDATES:
             body = read(key)
+            raw_seeded += 1
         match = _coverage(body, terms)
         fts = max((ranks.get(ref, 0) for ref in refs), default=0)
         if not (title_score or match or fts) or (intent == "date" and not DATE_VALUE.search(body) and not title_score):
@@ -208,7 +234,7 @@ def search_memory(
         return sorted(scores, key=lambda k: (-scores[k], k))[:CANDIDATES]
 
     if stage != "tree":
-        visit = _neighbors(version, filters, read)
+        visit = _neighbors(version, filters, read, excluded)
         remaining = min(CANDIDATES, max(0, filters.budget))
         visited = set()
         seeds = [(k, scores[k]) for k in ordered()[:5]]
@@ -228,7 +254,7 @@ def search_memory(
                     for target in targets[:CANDIDATES]:
                         if not remaining:
                             break
-                        if target == seed:
+                        if target == seed or target in excluded:
                             continue
                         value = seed_score * 0.85
                         if value > scores.get(target, 0):
@@ -255,8 +281,14 @@ def search_memory(
             ),
             reverse["episode:" + key][0],
         )
-        title = tasks[task]["title"]
-        snippet = make_snippet(raw, terms)
+        title = titles[task]
+        # Related tasks and matching titles can suggest candidates, but
+        # can't supply a requested observation, code or approval date.
+        evidence = request.focus(raw, title=title, topic=title)
+        if not evidence:
+            continue
+        snippet = make_snippet(evidence, terms)
+        title = request.scope.preview_title(title, snippet)
         cost = len(title) + len(snippet)
         if cost > context_chars:
             continue

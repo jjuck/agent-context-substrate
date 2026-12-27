@@ -22,6 +22,7 @@ from .codex_cli import (
     resolve_codex_command,
 )
 from .codex_exec import CodexExecRuntime
+from .codex_hook import _workspace_is_allowed
 from .codex_jobs import default_codex_jobs_path
 from .codex_source import (
     codex_hook_support_status,
@@ -383,7 +384,10 @@ def doctor_codex(
     checks["project_src_exists"] = _exists_status(project_root_path / "src" / "agent_context_substrate", warn_if_missing=True)
     checks["codex_home_exists"] = _exists_status(codex_home_path)
     checks["codex_state_sqlite_exists"] = _exists_status(paths["codex_sqlite"], warn_if_missing=True)
-    checks["codex_rollout_jsonl_exists"] = STATUS_OK if list(paths["codex_rollouts"].rglob("rollout-*.jsonl")) else STATUS_WARN
+    checks["codex_rollout_jsonl_exists"] = STATUS_OK if any(
+        path.is_file() and path.name.endswith((".jsonl", ".jsonl.zst"))
+        for path in paths["codex_rollouts"].rglob("rollout-*.jsonl*")
+    ) else STATUS_WARN
     checks["wiki_root_exists"] = _exists_status(wiki_root_path)
     checks["wiki_config_exists"] = _exists_status(wiki_root_path / "_system" / "config.yaml")
     checks["codex_plugin_installed"] = _exists_status(plugin_dir / "skills" / "agent-context-substrate" / "SKILL.md")
@@ -443,10 +447,14 @@ def doctor_codex(
     effective_codex_cli = resolve_codex_command(configured_codex_cli or None) or ""
     selected_codex_cli = effective_codex_cli or configured_codex_cli
     selected_codex_cli_kind = _selected_codex_cli_kind(selected_codex_cli)
-    plugin_registry = _inspect_codex_plugin_registry(
-        selected_codex_cli=effective_codex_cli or detected_codex_cli,
-        codex_home=codex_home_path,
-    )
+    if checks["codex_user_hook_installed"] == STATUS_OK and not bundled_hook_installed:
+        # Direct user hooks do not depend on the marketplace registry.
+        plugin_registry = CodexPluginRegistryCheck(status="not-required")
+    else:
+        plugin_registry = _inspect_codex_plugin_registry(
+            selected_codex_cli=effective_codex_cli or detected_codex_cli,
+            codex_home=codex_home_path,
+        )
     checks["codex_plugin_registered"] = plugin_registry.status
     workspace_skips = _inspect_recent_workspace_guard_skips(
         project_root=project_root_path,
@@ -903,8 +911,6 @@ def _inspect_recent_workspace_guard_skips(
     project_root: Path,
     local_config: dict[str, Any] | None = None,
 ) -> CodexHookWorkspaceSkipCheck:
-    if _workspace_scope_is_all(local_config or {}):
-        return CodexHookWorkspaceSkipCheck(status=STATUS_OK)
     event_log_path = project_root / "data" / "index" / "codex_hook_events.jsonl"
     if not event_log_path.exists():
         return CodexHookWorkspaceSkipCheck(status=STATUS_OK)
@@ -923,10 +929,19 @@ def _inspect_recent_workspace_guard_skips(
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or record.get("hook_event_name", "Stop") != "Stop":
             continue
         detail = str(record.get("detail") or "")
-        if str(record.get("status") or "") == "skipped" and "cwd outside configured" in detail:
+        if record.get("status") == "enqueued":
+            # An enqueue proves the legacy synchronous guard was replaced.
+            matching_records = [r for r in matching_records if r.get("detail") != "cwd outside configured project_root"]
+        if record.get("status") != "skipped" or "cwd outside configured" not in detail:
+            continue
+        if record.get("workspace_excluded") is True:
+            continue
+        cwd = record.get("cwd")
+        if (detail == "cwd outside configured project_root" or not cwd
+                or _workspace_is_allowed(local_config or {}, cwd=cwd, project_root=project_root)):
             matching_records.append(record)
     if not matching_records:
         return CodexHookWorkspaceSkipCheck(status=STATUS_OK)
@@ -941,18 +956,6 @@ def _inspect_recent_workspace_guard_skips(
             )
         ],
     )
-
-
-def _workspace_scope_is_all(config: dict[str, Any]) -> bool:
-    scope = str(config.get("workspace_scope") or "").strip().lower()
-    if scope == "all":
-        return True
-    if scope == "restricted":
-        return False
-    configured = config.get("allowed_workspace_roots")
-    if isinstance(configured, list):
-        return not any(str(value).strip() for value in configured)
-    return not (isinstance(configured, str) and configured.strip())
 
 
 def _command_exists(command: str) -> bool:

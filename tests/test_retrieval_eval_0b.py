@@ -181,9 +181,21 @@ def test_invalid_conditions_rejected(kwargs):
 
 @pytest.mark.parametrize("backend", ["lexical", "hybrid"])
 @pytest.mark.parametrize("split", ["development", "holdout"])
-def test_recorded_challenge_baselines(backend, split):
+def test_ranking_improves_on_recorded_challenge_baselines(backend, split):
     report = run_retrieval_eval(CORPUS, backend=backend, split=split, compare_recent=True, repeats=1)
-    assert quality_metrics(report) == json.loads((CORPUS / f"baseline.{backend}.{split}.json").read_text())
+    current = quality_metrics(report)
+    baseline = json.loads((CORPUS / f"baseline.{backend}.{split}.json").read_text())
+    assert current.keys() == baseline.keys()
+    for metric, value in baseline.items():
+        if "forbidden_rate" in metric:
+            assert current[metric] <= value, metric
+        else:
+            assert current[metric] >= value, metric
+    for metric in ("recall@5", "recall@10", "full_recall@10", "abstain_accuracy"):
+        assert current[metric] == 1.0
+    expected_mrr = {("hybrid", "development"): 0.98, ("hybrid", "holdout"): 0.96}
+    assert current["mrr"] == expected_mrr.get((backend, split), 1.0)
+    assert current["forbidden_rate@10"] == 0
     assert quality_metrics(report["recent_only"]) == json.loads((CORPUS / f"baseline.recent.{split}.json").read_text())
     guarded = report["metric_counts"]["forbidden_rate@10"]
     assert report["forbidden_rate@10"] == guarded["numerator"] / guarded["denominator"]

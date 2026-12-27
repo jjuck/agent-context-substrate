@@ -34,6 +34,7 @@ import hashlib
 import json
 import math
 import platform
+import sqlite3
 import tempfile
 import time
 
@@ -46,6 +47,7 @@ from .search_index import rebuild_search_index
 from .topic_map import build_topic_map, export_topic_map
 
 SearchFn = Callable[..., list[RetrievalHit]]
+RepeatHook = Callable[[str, str, str, int], None]
 DEFAULT_KS = (5, 10)
 
 
@@ -98,8 +100,12 @@ class EvalQuery:
 
 
 def load_eval_queries(path: Path) -> list[EvalQuery]:
+    return _parse_eval_queries(path.read_bytes())
+
+
+def _parse_eval_queries(data: bytes) -> list[EvalQuery]:
     queries = [
-        EvalQuery.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+        EvalQuery.from_dict(json.loads(line)) for line in data.decode("utf-8").splitlines() if line.strip()
     ]
     ids = [query.query_id for query in queries]
     if len(ids) != len(set(ids)):
@@ -139,18 +145,23 @@ def run_retrieval_eval(
     compare_recent: bool = False,
     recent_sessions: int = 3,
     context_chars: int = 12000,
+    repeat_hook: RepeatHook | None = None,
 ) -> dict[str, Any]:
     """Evaluate isolated copies of a corpus, or live read-only project sources.
 
     ``expander`` turns on query expansion: each query's rewrites are searched too and
     fused with RRF (the rewrite itself is not timed).
+
+    A repeat hook receives phase, route, query ID and zero-based repeat index.
+    Both callbacks run outside the timer, including on the first search.
     """
 
     if repeats < 1 or not ks or min(ks) < 1 or recent_sessions < 1 or context_chars < 1:
         raise ValueError("repeats, ks, recent_sessions and context_chars must be positive")
     corpus = Path(corpus_dir)
     query_file = Path(queries_path) if queries_path else corpus / "queries.jsonl"
-    queries = load_eval_queries(query_file)
+    query_bytes = query_file.read_bytes()
+    queries = _parse_eval_queries(query_bytes)
     if split not in {None, "development", "holdout"}:
         raise ValueError("split must be development or holdout")
     if split:
@@ -204,6 +215,7 @@ def run_retrieval_eval(
                         expansions=expansions,
                         session_starts=starts,
                         context_chars=context_chars,
+                        repeat_hook=repeat_hook,
                     )
                 )
                 if compare_recent:
@@ -228,6 +240,8 @@ def run_retrieval_eval(
                             extra={},
                             session_starts=starts,
                             context_chars=context_chars,
+                            repeat_hook=repeat_hook,
+                            route="recent_only",
                         )
                     )
     report = _report(results, ks=ks)
@@ -235,8 +249,9 @@ def run_retrieval_eval(
         "backend": backend or "auto",
         "split": split or "all",
         "repeats": repeats,
-        "query_sha256": hashlib.sha256(query_file.read_bytes()).hexdigest(),
+        "query_sha256": hashlib.sha256(query_bytes).hexdigest(),
         "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
         "machine": platform.machine(),
         "system": platform.platform(),
         "processor": platform.processor(),
@@ -279,9 +294,10 @@ def _run_query(
     expansions: list[str] | None = None,
     session_starts: dict[str, Any] | None = None,
     context_chars: int = 12000,
+    repeat_hook: RepeatHook | None = None,
+    route: str = "search",
 ) -> dict[str, Any]:
     timings: list[float] = []
-    hits: list[RetrievalHit] = []
     cutoff = _parse_before(query.before)
     # Hits from later sessions are dropped after the search, so ask for more of them.
     fetch = limit * 3 if cutoff is not None and session_starts else limit
@@ -294,20 +310,45 @@ def _run_query(
         as_of=query.as_of,
         **extra,
     )
-    for _ in range(max(1, repeats)):
+    first = None
+    differed = False
+    for repeat in range(max(1, repeats)):
+        if repeat_hook:
+            repeat_hook("before", route, query.query_id, repeat)
         started = time.perf_counter()
         if expansions:
             hits = search_with_expansions(query.query, expansions=expansions, limit=fetch, search=search, **kwargs)
         else:
             hits = search(query.query, limit=fetch, **kwargs)
         timings.append((time.perf_counter() - started) * 1000)
+        if repeat_hook:
+            repeat_hook("after", route, query.query_id, repeat)
+        # Compare only the evidence which would reach the consumer. A cold
+        # miss must not disappear just because the final warm search hit.
+        selected = _selected(hits, cutoff, session_starts or {}, context_chars, limit)
+        if first is None:
+            first = selected
+        elif first != selected:
+            differed = True
+    ranked_ids, supplied_chars, _ = first
+    return {
+        "query": query,
+        "ranked_ids": ranked_ids,
+        "latency_ms": median(timings),
+        "context_chars": supplied_chars,
+        "differing_repeats": differed,
+    }
+
+
+def _selected(hits: list[RetrievalHit], cutoff, session_starts: dict[str, Any], context_chars: int, limit: int):
     ranked_ids: list[set[str]] = []
     supplied_chars = 0
+    visible = []
     for hit in hits:
         ids = hit_ids(hit)
         sessions = session_ids_in([getattr(hit, "hit_id", ""), getattr(hit, "source_path", ""), *ids])
         if cutoff is not None and any(
-            (start := (session_starts or {}).get(session)) is not None and start >= cutoff for session in sessions
+            (start := session_starts.get(session)) is not None and start >= cutoff for session in sessions
         ):
             continue
         size = len(getattr(hit, "title", "")) + len(getattr(hit, "snippet", ""))
@@ -315,14 +356,11 @@ def _run_query(
             continue
         supplied_chars += size
         ranked_ids.append(ids | {f"session:{session}" for session in sessions})
+        visible.append((getattr(hit, "hit_id", ""), getattr(hit, "title", ""), getattr(hit, "snippet", "")))
         if len(ranked_ids) >= limit:
             break
-    return {
-        "query": query,
-        "ranked_ids": ranked_ids[:limit],
-        "latency_ms": median(timings),
-        "context_chars": supplied_chars,
-    }
+    # Keep the compared text local, especially when replaying private sources.
+    return ranked_ids, supplied_chars, visible
 
 
 def _parse_before(value: str | None):
@@ -378,6 +416,7 @@ def _report(results: list[dict[str, Any]], *, ks: tuple[int, ...]) -> dict[str, 
         return out
 
     report: dict[str, Any] = {"queries": len(results), "answerable": len(answerable), **metrics(answerable)}
+    report["differing_repeat_query_ids"] = [row["query"].query_id for row in results if row.get("differing_repeats")]
     if abstaining:
         report["abstain_accuracy"] = _mean(1.0 if not item["ranked_ids"] else 0.0 for item in abstaining)
     latencies = sorted(result["latency_ms"] for result in results)

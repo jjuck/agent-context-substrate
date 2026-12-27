@@ -687,6 +687,10 @@ def install_codex_plugin(
     if previous_config:
         generated_config = _read_json_object(local_config_path)
         merged_config = {**generated_config, **previous_config}
+        # A legacy install guarded project_root implicitly. Never let the
+        # fresh-install default override that guard or an existing allowlist.
+        if not str(previous_config.get("workspace_scope") or "").strip():
+            merged_config["workspace_scope"] = "restricted"
         for key in {
             "project_root",
             "wiki_root",

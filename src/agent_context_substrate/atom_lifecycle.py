@@ -14,7 +14,8 @@ Rules (issue #10):
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from .atoms import (
     SOURCE_KIND_TOOL,
     SOURCE_KIND_USER,
     atom_content_key,
+    normalize_atom_text,
 )
 from .paths import HarnessPaths
 from .process_lock import InterProcessFileLock
@@ -40,6 +42,58 @@ ATOM_STATUSES = ("active", "superseded", "retracted", "tombstoned")
 INACTIVE_ATOM_STATUSES = frozenset({"superseded", "retracted", "tombstoned"})
 REVISABLE_ATOM_FILES = {"claim": "claims.jsonl", "decision": "decisions.jsonl"}
 STATE_SCHEMA_VERSION = 1
+_RAW_REF_PREFIXES = frozenset({"codex-thread", "claude-session", "hermes-session"})
+
+
+@dataclass(frozen=True, order=True)
+class AtomSource:
+    session_id: str
+    message_ids: tuple[int, ...]
+
+
+def _message_ids(values: object) -> tuple[int, ...]:
+    if not isinstance(values, (list, tuple)):
+        return ()
+    ids: set[int] = set()
+    for value in values:
+        if type(value) is int:
+            ids.add(value)
+        elif isinstance(value, str):
+            try:
+                ids.add(int(value))
+            except ValueError:
+                continue
+    return tuple(sorted(ids))
+
+
+def sources_from_refs(refs: Iterable[str]) -> dict[str, set[int]]:
+    """Read session-scoped message IDs from raw adapter references."""
+    sources: dict[str, set[int]] = {}
+    for ref in refs:
+        prefix, _, rest = ref.partition(":")
+        session_id, _, fragment = rest.partition("#")
+        if prefix in _RAW_REF_PREFIXES and session_id:
+            ids = sources.setdefault(session_id, set())
+            if fragment.startswith("messages="):
+                ids.update(_message_ids(fragment.removeprefix("messages=").split(",")))
+    return sources
+
+
+def atom_row_sources(row: dict[str, Any]) -> list[AtomSource]:
+    refs = row.get("source_refs")
+    sources = sources_from_refs(ref for ref in refs if isinstance(ref, str)) if isinstance(refs, list) else {}
+    session_id = str(row.get("session_id") or "")
+    if not session_id and len(sources) == 1:
+        session_id = next(iter(sources))
+    if session_id:
+        ids = _message_ids(row.get("evidence_message_ids"))
+        # The raw pointer usually spans the whole Micro summary; the atom's own
+        # evidence IDs can narrow that range only for its originating session.
+        if ids:
+            sources[session_id] = set(ids)
+        else:
+            sources.setdefault(session_id, set())
+    return [AtomSource(session, tuple(sorted(ids))) for session, ids in sorted(sources.items())]
 
 
 @dataclass(frozen=True)
@@ -60,12 +114,14 @@ class AtomRevisionEvent:
     # after re-extraction drops or rewords the original atom rows.
     target_text: str = ""
     target_atom_ids: list[str] = field(default_factory=list)
+    target_sources: list[AtomSource] | None = None
 
     def to_record(self) -> dict[str, Any]:
         return {"record": "proposal", **asdict(self)}
 
     @classmethod
     def from_record(cls, payload: dict[str, Any]) -> "AtomRevisionEvent":
+        sources = payload.get("target_sources")
         return cls(
             event_id=str(payload["event_id"]),
             kind=str(payload["kind"]),
@@ -81,6 +137,11 @@ class AtomRevisionEvent:
             new_text=str(payload.get("new_text") or ""),
             target_text=str(payload.get("target_text") or ""),
             target_atom_ids=[str(item) for item in payload.get("target_atom_ids", []) or []],
+            target_sources=None if "target_sources" not in payload else [
+                AtomSource(str(source["session_id"]), _message_ids(source.get("message_ids")))
+                for source in (sources if isinstance(sources, list) else ())
+                if isinstance(source, dict) and source.get("session_id")
+            ],
         )
 
 
@@ -162,23 +223,44 @@ def _lock(paths: HarnessPaths) -> InterProcessFileLock:
     return InterProcessFileLock(paths.project_root / "data" / "atoms" / ".lifecycle.lock", timeout_seconds=30)
 
 
-def load_revisable_atoms(paths: HarnessPaths) -> dict[str, AtomStateEntry]:
-    """Current extracted claim/decision atoms keyed by content_key (one entry per meaning)."""
+def load_revisable_atom_rows(paths: HarnessPaths) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Current extracted rows grouped by atom kind and stable content identity."""
 
-    entries: dict[str, AtomStateEntry] = {}
     atom_dir = paths.project_root / "data" / "atoms"
-    for kind, filename in REVISABLE_ATOM_FILES.items():
-        for payload in _read_jsonl(atom_dir / filename):
+    return revisable_rows_by_key({kind: _read_jsonl(atom_dir / name) for kind, name in REVISABLE_ATOM_FILES.items()})
+
+
+def revisable_rows_by_key(
+    sources: Mapping[str, list[dict[str, Any]] | None],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Group a single search's already loaded, path-checked atom sources."""
+    rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for kind in REVISABLE_ATOM_FILES:
+        for payload in sources.get(kind) or ():
             text = str(payload.get("text") or "")
             atom_id = str(payload.get("atom_id") or "")
             if not text or not atom_id:
                 continue
             # Legacy rows predate content_key; derive it the same way extraction does.
             key = str(payload.get("content_key") or atom_content_key(kind, text))
-            entry = entries.setdefault(key, AtomStateEntry(content_key=key, kind=kind, text=text))
+            rows.setdefault((kind, key), []).append(payload)
+    return rows
+
+
+def group_revisable_atoms(rows: dict[tuple[str, str], list[dict[str, Any]]]) -> dict[str, AtomStateEntry]:
+    entries: dict[str, AtomStateEntry] = {}
+    for (kind, key), group in rows.items():
+        entry = entries.setdefault(key, AtomStateEntry(content_key=key, kind=kind, text=str(group[0]["text"])))
+        for payload in group:
+            atom_id = str(payload["atom_id"])
             if atom_id not in entry.atom_ids:
                 entry.atom_ids.append(atom_id)
     return entries
+
+
+def load_revisable_atoms(paths: HarnessPaths) -> dict[str, AtomStateEntry]:
+    """Current extracted claim/decision atoms keyed by content_key (one entry per meaning)."""
+    return group_revisable_atoms(load_revisable_atom_rows(paths))
 
 
 def load_lifecycle_records(paths: HarnessPaths) -> list[dict[str, Any]]:
@@ -198,8 +280,11 @@ def fold_lifecycle(
 
     cutoff = _parse_time(_normalize_time(as_of)) if as_of else None
 
+    # Only the three list fields are mutable. Replaying a review must never
+    # mutate the caller's baseline or a second fold at a different cutoff.
     atoms = {
-        key: AtomStateEntry(**{**asdict(entry), "atom_ids": list(entry.atom_ids)}) for key, entry in base_atoms.items()
+        key: replace(entry, atom_ids=entry.atom_ids.copy(), supersedes=entry.supersedes.copy(), events=entry.events.copy())
+        for key, entry in base_atoms.items()
     }
     events: dict[str, AtomRevisionEvent] = {}
     event_status: dict[str, str] = {}
@@ -221,6 +306,8 @@ def fold_lifecycle(
             continue  # unknown event or already final
         if record.get("decision") == "rejected":
             event_status[event_id] = "rejected"
+            continue
+        if record.get("decision") != "approved":
             continue
         event = events[event_id]
         if event.target_key not in atoms:
@@ -302,16 +389,20 @@ def inactive_atom_refs(paths: HarnessPaths, *, as_of: str | None = None) -> set[
     if not lifecycle_ledger_path(paths).exists():
         return set()
     state = compute_atom_state(paths, as_of=as_of)
+    return inactive_refs_from_state(state, current=compute_atom_state(paths) if as_of else None)
+
+
+def inactive_refs_from_state(state: AtomLifecycleState, *, current: AtomLifecycleState | None = None) -> set[str]:
+    """Use the same approval view for source withdrawals and atom visibility."""
     refs = {
         node_id
         for entry in state.atoms.values()
         if entry.status in INACTIVE_ATOM_STATUSES
         for node_id in entry.ref_ids()
     }
-    if as_of:
+    if current is not None:
         # Statements introduced by revisions approved after the cutoff did not exist yet.
         existing = {node_id for entry in state.atoms.values() for node_id in entry.ref_ids()}
-        current = compute_atom_state(paths)
         refs |= {
             node_id
             for entry in current.atoms.values()
@@ -360,7 +451,8 @@ def propose_atom_revision(
     if not reason.strip():
         raise ValueError("a revision needs a reason")
     with _locked(paths):
-        state = compute_atom_state(paths)
+        atom_rows = load_revisable_atom_rows(paths)
+        state = fold_lifecycle(group_revisable_atoms(atom_rows), load_lifecycle_records(paths))
         target_key = _resolve_target(state, target)
         target_entry = state.atoms[target_key]
         new_key = ""
@@ -384,6 +476,7 @@ def propose_atom_revision(
         ).hexdigest()[:20]
         if event_id in state.events:
             return state.events[event_id], False
+        target_text = normalize_atom_text(target_entry.text)
         event = AtomRevisionEvent(
             event_id=event_id,
             kind=kind,
@@ -399,6 +492,12 @@ def propose_atom_revision(
             new_text=clean_text,
             target_text=target_entry.text,
             target_atom_ids=list(target_entry.atom_ids),
+            target_sources=sorted({
+                source
+                for row in atom_rows.get((target_entry.kind, target_key), ())
+                if normalize_atom_text(str(row["text"])) == target_text
+                for source in atom_row_sources(row)
+            }),
         )
         _append_record(paths, event.to_record())
         return event, True

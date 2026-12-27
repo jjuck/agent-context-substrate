@@ -7,19 +7,23 @@ import json
 from pathlib import Path
 import re
 
+from . import episode_signals as signals
 from .artifact_archive import archive_path_for, read_artifact_text
-from .atoms import atom_content_key
-from .atom_lifecycle import compute_atom_state, INACTIVE_ATOM_STATUSES, lifecycle_ledger_path, REVISABLE_ATOM_FILES
-from .retrieval_atoms import load_jsonl_dicts
 from .evidence import build_micro_evidence_bundle
 from .llm_runtime import LLMInputSafetyOptions, sanitize_llm_text
 from .long_conversation import cached_notes
 from .models import RawSessionReference, UnitSummaryV2
+from .observed_step import confirmed_step, noncurrent_step_failure, reports_step_failure
 from .paths import HarnessPaths
 from .safe_paths import is_safe_project_artifact_path, safe_child_path
+from .setting_revisions import (
+    confirmed_assignment, failed_assignment, is_historical_setting_mention, parse_setting_assignment,
+)
+from .verification_evidence import verification_result as _verification
 from .wiki_evidence import is_talk
+from .withdrawals import withdrawn_sources
 
-VERSION = "episode-extract-v1"
+VERSION = "episode-extract-v9"
 
 
 class NoUsableMessages(ValueError):
@@ -27,37 +31,6 @@ class NoUsableMessages(ValueError):
 
 
 SAFETY = LLMInputSafetyOptions()
-CORRECTION = re.compile(r"^(?:정정|수정할게|아니[,. ]|바로잡|correction\b|actually[, ]|instead\b|i meant\b)", re.I)
-SWITCH = re.compile(
-    r"^(?:다른 작업|다음 작업|새로운? 주제|이제 |별개로|new (?:task|topic)|switch to|separately|moving on)", re.I
-)
-STOP = re.compile(r"^(?:중단해|중단$|멈춰|여기까지|보류|pause\b|stop(?!\s+hook)\b|hold off\b)", re.I)
-DECISION = re.compile(r"결정|채택|선택|쓰기로|사용하기로|하기로|because\b|decided\b|we chose\b|decision\s*:", re.I)
-REASON = re.compile(r"이유|때문|because\b|reason\s*:|so that\b", re.I)
-REPORT = re.compile(
-    r"완료했|완료됐|구현했|적용했|수정했|통과했|\b(?:done|completed|implemented|fixed|verified|finished)\b", re.I
-)
-UNVERIFIED = re.compile(
-    r"미확인|미검증|확인하지 못|하지 않았|아직|불확실|일부만|미완료|하지 못|남아 있|"
-    r"\b(?:not|never|cannot|unable|partial(?:ly)?|incomplete|unverified|pending|failed)\b|remains? to",
-    re.I,
-)
-PROPOSAL = re.compile(
-    r"제안|예정|하겠습니다|할게요|추천|\b(?:propose|suggest|recommend|plan to|will|would|could|should)\b", re.I
-)
-ACTION = re.compile(
-    r"^(?:[-*]\s*)?(?:next(?: steps?| actions?)?|todo|후속 작업|다음 단계|남은 작업|다음 작업)\s*[:：-]\s*(.+)", re.I
-)
-CONFIRM = re.compile(
-    r"^(?:작업 완료|완료 확인|해결됐어|해결됐습니다|확인 완료|confirmed (?:done|complete|fixed)|task complete|it works now)[.!\s]*$",
-    re.I,
-)
-FAIL = re.compile(
-    r"\b[1-9]\d*\s+(?:failed|errors?)\b|(?:exit[_ ]code|exited with code)\s*[:= ]\s*-?[1-9]\d*|traceback \(most recent|^error:|^failed\b|실패했",
-    re.I,
-)
-PASS = re.compile(r"\b[1-9]\d*\s+passed\b|^all checks passed!?\s*$|^tests? passed[.!]?\s*$", re.I | re.M)
-BLOCK = re.compile(r"중단했|진행할 수 없|\bblocked\b|cannot proceed|unable to proceed", re.I)
 
 
 def _hash(value):
@@ -68,14 +41,161 @@ def _clean(text):
     return " ".join(sanitize_llm_text(str(text), safety=SAFETY).split())[:320]
 
 
-def _verification(row):
-    if row["role"] != "tool" or row.get("tool_name") or row["content"].startswith("function_call "):
+def _user_choices(row):
+    if row["role"] != "user" or row.get("authenticated_user_reply") is not True:
+        return []
+    match = signals.USER_REPLY.fullmatch(row["content"].strip())
+    if not match:
+        return []
+    try:
+        answers = json.loads(match[1])
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(answers, list):
+        return []
+    return [
+        f"{_clean(item['question'])[:100].rstrip()} {item['answer'].strip()}"
+        for item in answers
+        if isinstance(item, dict)
+        and isinstance(item.get("question"), str)
+        and item["question"].strip()
+        and isinstance(item.get("answer"), str)
+        and item["answer"].strip()
+    ]
+
+
+def _sentences(text):
+    return re.split(r"(?<=[.!?。！？])\s+", text)
+
+
+def _user_prose(text):
+    for line in signals.unquoted_lines(text):
+        if line:
+            yield from _sentences(line)
+
+
+def _user_decision(sentence, *, correction=False):
+    if (sentence.endswith(("?", "？")) or signals.RETENTION_REFERENCE.search(sentence)
+            or signals.OPTIONAL.search(sentence) or signals.TENTATIVE_DECISION.search(sentence)
+            or is_historical_setting_mention(sentence)):
+        return False
+    if signals.CONTINUATION.fullmatch(sentence) or signals.REFERENCE_ONLY.search(sentence):
+        return False
+    if signals.DECISION.search(sentence) or signals.USER_SETTING.search(sentence) or (
+        signals.SCOPED_CONSTRAINT_KO.search(sentence)
+        and (signals.ACTION_REQUEST.search(sentence) or signals.NORMATIVE_ENDING_KO.search(sentence))
+    ):
+        return True
+    if not correction or signals.UNVERIFIED.search(sentence) or signals.STOP.search(sentence):
+        return False
+    return bool(signals.RESTATE_CHOICE.search(sentence) or re.search(
+        r"^(?:quick\s+)?correction\s*[:：]\s*\S|(?:으?로)\s*(?:바꿔|변경해)", sentence, re.I
+    ))
+
+
+def _scope_aside(sentences):
+    return bool(sentences) and all(
+        signals.OUT_OF_SCOPE.search(sentence) and not signals.ACTION_REQUEST.search(sentence)
+        and not _user_decision(sentence)
+        for sentence in sentences
+    )
+
+
+def _acknowledgment_only(sentences):
+    return bool(sentences) and all(signals.ACKNOWLEDGMENT.fullmatch(sentence) for sentence in sentences)
+
+
+def _hold_acknowledgment(sentences, rows):
+    if not sentences or not all(signals.is_interruption(sentence) or signals.HOLD_ACK.fullmatch(sentence)
+                                for sentence in sentences):
+        return False
+    last_assistant = next((row for row in reversed(rows)
+                           if row["role"] == "assistant" and row.get("phase") != "commentary"), None)
+    return last_assistant is not None and any(
+        signals.is_blocked(sentence) for sentence in _sentences(last_assistant["content"].strip())
+    )
+
+
+def _artifact_subject(text):
+    words = tuple(re.findall(r"\w+(?:[./-]\w+)*", text.casefold()))
+    return words[1:] if words[:1] in {("a",), ("an",), ("the",)} else words
+
+
+def _preservation_status(sentence, items):
+    """True for required preservation, False for an explicit change left undone."""
+    if not (report := signals.PRESERVATION_REPORT.fullmatch(sentence)):
         return None
-    if row.get("is_error") or FAIL.search(row["content"]):
-        return "failed"
-    if PASS.search(row["content"]):
-        return "passed"
-    return None
+    subject = _artifact_subject(report[1])
+    if not subject:
+        return None
+    preserve = False
+    for item in items:
+        if item["basis"] != "user":
+            continue
+        if item["kind"] == "request":
+            for clause in _user_prose(item["text"]):
+                if any(_artifact_subject(clause[target.end():])[:len(subject)] == subject
+                       for target in signals.CHANGE_START.finditer(clause)):
+                    return False
+        elif item["kind"] == "decision" and (directive := signals.PRESERVATION_DIRECTIVE.search(item["text"])):
+            expected = _artifact_subject(directive[1])
+            # A bare category can include the narrower subject named in the report.
+            # A qualified subject must match as a whole, retaining every qualifier.
+            preserve |= expected == subject or (len(expected) == 1 and subject[-1:] == expected)
+    return True if preserve else None
+
+
+def _assistant_parts(text):
+    """Separate stated follow-up, settings, and prose before assigning work state."""
+    action_section = action_list_started = example_section = settings_table = False
+    for line in signals.unquoted_lines(text):
+        if line is None or not line:
+            settings_table = False
+            if line is None or action_list_started:
+                action_section = action_list_started = False
+            continue
+        heading = line.startswith("#") or (line.startswith("**") and line.endswith("**"))
+        line = line.lstrip("#").strip().strip("*").strip()
+        if signals.EXAMPLE.match(line):
+            example_section = heading or line.endswith((":", "："))
+            action_section = action_list_started = False
+            continue
+        if heading:
+            example_section = action_section = action_list_started = False
+        if example_section:
+            continue
+        if signals.SETTINGS_TABLE.fullmatch(line):
+            settings_table = True
+            continue
+        if settings_table and line.startswith("|") and line.endswith("|"):
+            if not signals.TABLE_SEPARATOR.fullmatch(line):
+                yield "setting", line
+            continue
+        settings_table = False
+        if (action := signals.ACTION.match(line)) or signals.ACTION_HEADING.fullmatch(line) or (
+            heading and signals.REMAINING_HEADING.match(line)
+        ):
+            action_section = not (action and action[1])
+            action_list_started = False
+            if action and action[1] and signals.real_action(action[1]):
+                yield "action", action[1]
+            continue
+        if action_section:
+            bullet = signals.LIST_ITEM.match(line)
+            action_text = bullet[1] if bullet else line
+            action_section = action_list_started = bool(bullet)
+            if signals.real_action(action_text):
+                yield "action", action_text
+            continue
+        for sentence in _sentences(line):
+            if signals.REFERENCE_ONLY.search(sentence) or sentence.startswith(("\"", "'", "`")):
+                continue
+            if action := signals.explicit_action(sentence):
+                if signals.is_blocked(sentence):
+                    yield "prose", sentence
+                yield "action", action
+            else:
+                yield "prose", sentence
 
 
 def segments(messages):
@@ -85,24 +205,34 @@ def segments(messages):
     for row in messages:
         role = row["role"]
         text = str(row.get("content") or "").strip()
-        if role not in ("user", "assistant", "tool") or not text or (role != "tool" and not is_talk(role, text)):
+        choices = _user_choices(row) if text else []
+        if (
+            role not in ("user", "assistant", "tool")
+            or not text
+            or (role != "tool" and not choices and not is_talk(role, text))
+        ):
             continue
         if row["id"] in seen:
             raise ValueError("ambiguous source message ID")
         seen.add(row["id"])
         reason = None
-        if role == "user":
-            if CORRECTION.search(text):
+        neutral_ack = False
+        if role == "user" and not choices:
+            user_prose = list(_user_prose(text))
+            neutral_ack = _acknowledgment_only(user_prose)
+            if neutral_ack or _scope_aside(user_prose) or _hold_acknowledgment(user_prose, group):
+                pass
+            elif any(signals.CORRECTION.search(sentence) for sentence in user_prose):
                 reason = "correction"
-            elif STOP.search(text):
+            elif any(signals.is_interruption(sentence) for sentence in user_prose):
                 reason = "interruption"
-            elif SWITCH.search(text):
+            elif signals.SWITCH.search(text):
                 reason = "goal"
             elif any(_verification(m) for m in group):
                 reason = "verification"
             elif any(m["role"] == "assistant" for m in group):
                 reason = "turn"
-        if group and (reason or (role == "user" and size + len(text) > 24000)):
+        if group and (reason or (role == "user" and not choices and not neutral_ack and size + len(text) > 24000)):
             yield boundary, group
             group, boundary, size = [], reason or "length", 0
         group.append(row)
@@ -121,24 +251,72 @@ def _extract(rows, notes):
 
     state, proof = "unknown", []
     report_id = pass_id = None
-    questions, pending = [], []
-    uncertain = False
+    setting = None
+    questions, pending, delegated = [], [], []
+    uncertain = interrupted = reference_only = dependency = False
+    terminal_row = next((row for row in reversed(rows) if row["role"] != "user"
+                         or not _acknowledgment_only(list(_user_prose(row["content"])))), None)
     for row in rows:
         mid, role, text = row["id"], row["role"], row["content"].strip()
         if role == "user":
-            if STOP.search(text):
-                state, proof = "blocked", [mid]
-                add("interruption", text, [mid], "user")
-            elif CONFIRM.fullmatch(text):
-                state, proof = "completed", [mid]
+            choices = _user_choices(row)
+            setting = parse_setting_assignment(text) if not choices else None
+            sentences = list(_user_prose(text)) if not choices else []
+            if _acknowledgment_only(sentences) or _scope_aside(sentences):
+                continue
+            substantive = [sentence for sentence in sentences
+                           if not (signals.REFERENCE_ONLY.search(sentence) or signals.HISTORICAL_RESULT.search(sentence))]
+            confirmations = [sentence for sentence in substantive if signals.is_confirmed(sentence)]
+            corrected = any(signals.CORRECTION.search(sentence) for sentence in substantive)
+            fresh_requests = [sentence for sentence in substantive if sentence not in confirmations and (
+                signals.ACTION_REQUEST.search(sentence) or signals.USER_SETTING.search(sentence) and _user_decision(sentence)
+            )]
+            current_actions = [action for sentence in substantive if (action := signals.explicit_action(sentence))]
+            delegated.extend((match[0].lstrip(",; ").removeprefix("and "), mid) for sentence in substantive
+                             if not sentence.endswith(("?", "？")) and (match := signals.DELEGATE.search(sentence)))
+            user_is_asking = any(sentence.endswith(("?", "？")) for sentence in substantive)
+            reference_only = any(signals.REFERENCE_ONLY.search(sentence) for sentence in sentences)
+            user_has_request = any(not signals.ACTION.match(sentence) for sentence in substantive) and not reference_only and (
+                not user_is_asking
+                or any(signals.ACTION_REQUEST.search(sentence) or _user_decision(sentence) for sentence in substantive)
+            )
+            if choices:
+                state, proof = "active", [mid]
+                for choice in choices:
+                    add("decision", choice, [mid], "user")
+            elif any(signals.is_interruption(sentence) for sentence in substantive):
+                proof = [*proof, mid] if state == "blocked" and dependency else [mid]
+                state = "blocked"
+                interrupted = True
+                for sentence in substantive:
+                    if signals.is_interruption(sentence):
+                        add("interruption", sentence, [mid], "user")
+            elif confirmations:
+                has_remaining_work = fresh_requests or current_actions or any(
+                    signals.UNVERIFIED.search(sentence) for sentence in substantive
+                )
+                state, proof = ("active" if has_remaining_work else "completed"), [mid]
+                uncertain, interrupted, dependency = bool(has_remaining_work), False, False
                 pending.clear()
                 questions.clear()
-                add("result", text, [mid], "user")
-            else:
+                for sentence in confirmations:
+                    add("result", sentence, [mid], "user")
+            elif any(signals.UNKNOWN_EVIDENCE.search(sentence) for sentence in sentences):
+                state, proof = "unknown", [mid]
+            elif reference_only:
+                state, proof = "unknown", []
+            elif (user_has_request or current_actions) and not interrupted:
                 state, proof = "active", [mid]
-                add("decision" if CORRECTION.search(text) or DECISION.search(text) else "request", text, [mid], "user")
-                if text.endswith(("?", "？")):
-                    questions.append((text, mid))
+            if state != "completed" and not choices:
+                if fresh_requests and confirmations:
+                    add("request", " ".join(fresh_requests), [mid], "user")
+                elif (user_has_request or user_is_asking) and not confirmations:
+                    add("request", text, [mid], "user")
+                for sentence in substantive:
+                    if _user_decision(sentence, correction=corrected):
+                        add("decision", sentence, [mid], "user")
+                questions.extend((sentence, mid) for sentence in substantive if sentence.endswith(("?", "？")))
+                pending.extend((action, mid) for action in current_actions)
             report_id = pass_id = None
         elif role == "tool":
             outcome = _verification(row)
@@ -149,46 +327,89 @@ def _extract(rows, notes):
             elif outcome == "passed":
                 add("verified", "Tool reported passing checks", [mid], "tool")
                 pass_id = mid
-                state, proof = "active", [mid]
+                if not interrupted and (state == "active" or (state == "blocked" and not dependency)):
+                    state, proof = "active", [mid]
         else:
             if row.get("phase") == "commentary":
+                if row is terminal_row and state in {"active", "blocked"}:
+                    pending.extend((sentence, mid) for kind, sentence in _assistant_parts(text) if kind == "action")
                 continue
-            if not PROPOSAL.search(text[:140]) and not UNVERIFIED.search(text[:140]) and not text.endswith("?"):
+            if not signals.PROPOSAL.search(text[:140]) and not signals.UNVERIFIED.search(text[:140]) and not text.endswith("?"):
                 questions.clear()
-            for line in text.splitlines():
-                line = line.strip().strip("*").strip()
-                if not line:
+            # Record the agent's actual report without treating it as tool
+            # verification or using it to mark the entire task complete.
+            if setting and confirmed_assignment(text, setting):
+                add("result", text, [mid], "assistant")
+                continue
+            if setting and failed_assignment(text, setting):
+                # Keep the trailing failure clause after masking the whole report.
+                add("unverified", sanitize_llm_text(text, safety=SAFETY)[-320:], [mid], "assistant")
+                uncertain = True
+                report_id = None
+                if state in {"active", "completed"}:
+                    state, proof = "active", [mid]
+                continue
+            for kind, sentence in _assistant_parts(text):
+                if kind == "setting":
+                    add("decision", sentence, [mid], "assistant")
                     continue
-                if action := ACTION.match(line):
-                    pending.append((action[1], mid))
-                elif UNVERIFIED.search(line) or BLOCK.search(line):
-                    add("unverified", line, [mid], "assistant")
+                if kind == "action":
+                    pending.append((sentence, mid))
+                    continue
+                optional = signals.OPTIONAL.search(sentence) or sentence.endswith(("?", "？"))
+                preservation = _preservation_status(sentence, items)
+                unresolved = preservation is False or (preservation is not True and (
+                    (signals.UNVERIFIED.search(sentence) and not noncurrent_step_failure(sentence))
+                    or reports_step_failure(sentence)
+                ))
+                proposed = signals.PROPOSAL.search(sentence)
+                if signals.is_blocked(sentence) and not optional:
+                    add("unverified", sentence, [mid], "assistant")
+                    state, proof = "blocked", [mid]
+                    uncertain = dependency = True
+                elif signals.BLOCKER_RESOLVED.search(sentence) and not unresolved and not optional:
+                    add("result", sentence, [mid], "assistant")
+                    if state == "blocked" and dependency and not interrupted:
+                        state, proof = "active", [mid]
+                        dependency = False
+                elif optional:
+                    add("proposal", sentence, [mid], "assistant")
+                elif signals.UNKNOWN_EVIDENCE.search(sentence) and state != "completed" and not pending:
+                    add("unverified", sentence, [mid], "assistant")
+                    state, proof = "unknown", [mid]
                     uncertain = True
-                    if BLOCK.search(line):
-                        state, proof = "blocked", [mid]
-                elif PROPOSAL.search(line):
-                    add("proposal", line, [mid], "assistant")
-                elif REPORT.search(line):
+                elif unresolved:
+                    add("unverified", sentence, [mid], "assistant")
+                    if state in {"active", "completed"}:
+                        state, proof = "active", [mid]
+                    uncertain = True
+                elif proposed:
+                    add("proposal", sentence, [mid], "assistant")
+                elif signals.REPORT.search(sentence):
                     report_id = mid
-                    add("result", line, [mid], "assistant")
-                elif DECISION.search(line):
-                    add("decision", line, [mid], "assistant")
-                if REASON.search(line):
-                    add("reason", line, [mid], "assistant")
-        if role == "user" and (action := ACTION.match(text)):
-            pending.append((action[1], mid))
-    pending = [
-        (text, mid)
-        for text, mid in pending
-        if text.strip().lower().rstrip(".") not in {"none", "nothing", "없음", "없습니다"}
-    ]
+                    add("result", sentence, [mid], "assistant")
+                elif confirmed_step(sentence):
+                    # A named step is useful progress, but not proof that the entire task finished.
+                    add("result", sentence, [mid], "assistant")
+                if signals.DECISION.search(sentence) and not (optional or unresolved or proposed):
+                    add("decision", sentence, [mid], "assistant")
+                    if signals.REASON.search(sentence):
+                        add("reason", sentence, [mid], "assistant")
+    pending = [(text, mid) for text, mid in pending if signals.real_action(text)]
+    if state == "blocked" and not pending:
+        pending = [(text, mid) for text, mid in delegated if signals.real_action(text)]
+    if pending and (state in {"active", "completed"} or (state == "blocked" and not dependency and not interrupted)):
+        state, proof = "active", [pending[-1][1]]
+    answered_with_decision = state == "unknown" and not reference_only and any(
+        item["kind"] == "decision" and item["basis"] == "assistant" for item in items
+    )
     if (
         pass_id is not None
         and report_id is not None
         and not uncertain
         and not pending
         and not questions
-        and state != "blocked"
+        and (state == "active" or answered_with_decision)
         and any(r["role"] == "user" for r in rows)
         and not any(i["kind"] == "interruption" for i in items)
     ):
@@ -205,6 +426,10 @@ def _extract(rows, notes):
     by_kind = {}
     for item in items:
         by_kind.setdefault(item["kind"], []).append(item)
+    if decisions := by_kind.get("decision"):
+        user_decisions = [item for item in decisions if item["basis"] == "user"][-6:]
+        other_decisions = [item for item in decisions if item["basis"] != "user"][-6:]
+        by_kind["decision"] = [*user_decisions, *other_decisions][:6]
     return {
         "state": state,
         "state_evidence": proof,
@@ -212,45 +437,85 @@ def _extract(rows, notes):
     }
 
 
-def _withdrawals(paths, session_id):
-    """Only effective, approved changes to this session invalidate its projection."""
-    if not lifecycle_ledger_path(paths).is_file():
-        return []
-    state = compute_atom_state(paths)
-    removed = []
-    for kind, filename in REVISABLE_ATOM_FILES.items():
-        path = paths.data_dir / "atoms" / filename
-        if not path.is_file():
+def _decision_terms(text):
+    tokens = re.findall(r"[a-z0-9]+|[가-힣]+", text.casefold())
+    ignored = {"the", "for", "and", "a", "an", "to", "use", "set", "keep", "retain", "same"}
+    return {
+        re.sub(r"(?<=[가-힣])[은는을를이가]$", "", token) if len(token) > 2 else token
+        for token in tokens
+        if len(token) > 1 and token not in ignored
+    }
+
+
+def _retained_user_decisions(groups, episodes):
+    """Resolve an explicit keep instruction to one earlier, authored decision."""
+    candidates, retained, history = [], [], []
+    for (boundary, rows), episode in zip(groups, episodes):
+        if boundary == "goal":
+            history.extend(retained)
+            candidates, retained = [], []
+        if boundary == "correction":
+            sentences = list(_user_prose(rows[0]["content"])) if not episode["withdrawn"] else []
+            changed_terms = set().union(*(
+                _decision_terms(sentence) for sentence in sentences if _user_decision(sentence, correction=True)
+            ))
+            retained = []
+            for sentence in sentences:
+                if not (match := signals.RETAIN.match(sentence)) or sentence.endswith(("?", "？")):
+                    continue
+                terms = _decision_terms(next(group for group in match.groups() if group))
+                if terms & changed_terms:
+                    continue
+                matches = [candidate for candidate in candidates if terms & _decision_terms(candidate["text"])]
+                if len(matches) == 1 and matches[0] not in retained:
+                    retained.append(matches[0])
+            candidates = list(retained)
+        if episode["withdrawn"]:
             continue
-        for atom in load_jsonl_dicts(path):
-            if atom.get("session_id") != session_id and not any(
-                ref.partition(":")[2].partition("#")[0] == session_id for ref in atom.get("source_refs", [])
-            ):
+        for row in rows:
+            if row["role"] != "user":
                 continue
-            key = atom.get("content_key") or atom_content_key(kind, atom.get("text", ""))
-            entry = state.atoms.get(key)
-            if entry and entry.status in INACTIVE_ATOM_STATUSES:
-                removed.append((entry.text.casefold(), sorted(atom.get("evidence_message_ids") or [])))
-    # The original extraction can have been replaced since review.
-    for event_id, event in state.events.items():
-        if state.event_status[event_id] != "approved" or not event.target_text:
-            continue
-        if any(ref.partition(":")[2].partition("#")[0] == session_id for ref in event.evidence_refs) or any(
-            key.startswith(session_id + "-") for key in event.target_atom_ids
-        ):
-            if state.status_of(event.target_key) in INACTIVE_ATOM_STATUSES:
-                removed.append((event.target_text.casefold(), []))
-    return sorted(removed)
+            parts = _user_choices(row) or [
+                sentence for sentence in _user_prose(row["content"])
+                if _user_decision(sentence, correction=boundary == "correction")
+            ]
+            candidates.extend(
+                {"text": _clean(text), "message_ids": [row["id"]], "episodes": [episode["id"]]} for text in parts
+            )
+    return [*history, *retained]
+
+
+def _session_state(groups, episodes):
+    """An action to resolve a blocker does not itself resolve the blocker."""
+    state, evidence = "unknown", []
+    for (boundary, rows), episode in zip(groups, episodes):
+        summary = episode["summary"]
+        if state == "blocked" and boundary in {"turn", "verification"} and summary["state"] == "active":
+            user_prose = [
+                sentence for row in rows if row["role"] == "user" for sentence in _user_prose(row["content"])
+            ]
+            restored = any(item["kind"] == "result" and signals.BLOCKER_RESOLVED.search(item["text"])
+                           for item in summary["items"])
+            contingent = any(item["kind"] == "next" and signals.HANDOFF.search(item["text"])
+                             for item in summary["items"])
+            if not restored and (contingent or user_prose and all(signals.explicit_action(s) for s in user_prose)):
+                continue
+        state, evidence = summary["state"], summary["state_evidence"]
+    return state, evidence
 
 
 def ledger_stamp(paths, session_id):
-    removed = _withdrawals(paths, session_id)
-    return _hash(removed) if removed else "none"
+    removed = withdrawn_sources(paths).get(session_id)
+    return _hash(removed.stamp_payload()) if removed else "none"
 
 
-def outdated(root, brief):
+def outdated(root, brief, *, retired=None):
+    """A legacy aggregate has no way to prove it incorporated a withdrawal."""
     stamp = (brief.get("episode_recovery") or {}).get("ledger_stamp")
-    return bool(stamp and stamp != ledger_stamp(HarnessPaths(project_root=root), brief["session_id"]))
+    if retired is None:
+        retired = withdrawn_sources(HarnessPaths(project_root=root))
+    source = retired.get(brief.get("session_id"))
+    return (stamp or "none") != (_hash(source.stamp_payload()) if source else "none")
 
 
 def _raw(paths, artifacts, session_id):
@@ -296,14 +561,16 @@ def build_episodes(paths: HarnessPaths, raw: dict, unit: UnitSummaryV2 | None = 
     header = raw["session"]
     session = header["id"]
     source = header["source"]
-    notes = _notes(paths, raw, unit)
-    prior = {e["id"]: e for e in (previous or {}).get("episodes", [])}
-    removed = _withdrawals(paths, session)
-    stamp = _hash(removed) if removed else "none"
-    retired_ids = {mid for _, ids in removed for mid in ids}
-    inactive = [text for text, _ in removed if text]
-    episodes = []
     groups = list(segments(raw["messages"]))
+    note_ids = {row["id"] for _, rows in groups for row in rows if row.get("phase") != "commentary"}
+    notes = [note for note in _notes(paths, raw, unit) if set(note["message_ids"]) <= note_ids]
+    prior = {e["id"]: e for e in (previous or {}).get("episodes", [])}
+    removed = withdrawn_sources(paths).get(session)
+    stamp = _hash(removed.stamp_payload()) if removed else "none"
+    retired_ids = removed.hidden_ids(
+        (row["id"], str(row.get("content") or "")) for row in raw["messages"]
+    ) if removed else frozenset()
+    episodes = []
     superseded = set()
     current_task = 0
     for index, (boundary, _) in enumerate(groups):
@@ -357,13 +624,12 @@ def build_episodes(paths: HarnessPaths, raw: dict, unit: UnitSummaryV2 | None = 
         )
     # Apply invalidation after cache lookup so a newly approved revision takes effect immediately.
     for e, (_, rows) in zip(episodes, groups):
-        if inactive:
+        if removed:
             items = e["summary"]["items"]
             kept = [
                 i
                 for i in items
-                if not retired_ids.intersection(i["message_ids"])
-                and not any(text in i["text"].casefold() for text in inactive)
+                if retired_ids.isdisjoint(i["message_ids"]) and not removed.blocks(i["message_ids"], i["text"])
             ]
             if len(kept) != len(items) or any(row["id"] in retired_ids for row in rows):
                 e["withdrawn"] = True
@@ -372,17 +638,21 @@ def build_episodes(paths: HarnessPaths, raw: dict, unit: UnitSummaryV2 | None = 
     # Session-wide evidence must never be attributed to just one Micro. Preserve
     # the full address list, rejecting unknown, entirely injected or retired spans.
     raw_ids = {row["id"] for row in raw["messages"]}
-    decisions = []
+    decisions = [
+        decision for decision in (_retained_user_decisions(groups, episodes) if superseded else [])
+        if decision["text"] and retired_ids.isdisjoint(decision["message_ids"])
+        and not (removed and removed.blocks(decision["message_ids"], decision["text"]))
+    ]
     for note in notes:
         ids = set(note["message_ids"])
         if note["kind"] != "decision" or not ids or not ids <= raw_ids or ids & retired_ids:
             continue
         targets = {linked[mid] for mid in ids if mid in linked}
-        if not targets or None in targets or any(t in note["text"].casefold() for t in inactive):
+        if not targets or None in targets or (removed and removed.blocks(ids, note["text"])):
             continue
         decisions.append({"text": _clean(note["text"]), "message_ids": sorted(ids), "episodes": sorted(targets)})
     meta = unit.metadata if unit else None
-    last = episodes[-1]["summary"] if episodes else {"state": "unknown", "state_evidence": []}
+    state, evidence = _session_state(groups, episodes)
     return {
         "version": VERSION,
         "model": "local-extractive",
@@ -391,11 +661,70 @@ def build_episodes(paths: HarnessPaths, raw: dict, unit: UnitSummaryV2 | None = 
         "unit_prompt_version": meta.prompt_version if meta else None,
         "input_hash": _hash([[e["input_hash"] for e in episodes], decisions, stamp]),
         "ledger_stamp": stamp,
-        "state": last["state"],
-        "state_evidence": last["state_evidence"],
+        "state": state,
+        "state_evidence": evidence,
         "episodes": episodes,
         "decisions": decisions,
     }
+
+
+def _replaced_setting_assignments(rows, episodes):
+    """Hide a superseded value in the active brief, keeping the episode evidence."""
+    direct_decisions = {
+        (item["message_ids"][0], item["text"])
+        for episode in episodes if not episode["withdrawn"] and not episode["superseded"]
+        for item in episode["summary"]["items"]
+        if item["kind"] == "decision" and item["basis"] == "user" and len(item["message_ids"]) == 1
+    }
+    if len(direct_decisions) < 2:
+        return set()
+    reports = {
+        (item["message_ids"][0], item["text"])
+        for episode in episodes if not episode["withdrawn"] and not episode["superseded"]
+        for item in episode["summary"]["items"]
+        if item["kind"] == "result" and item["basis"] == "assistant" and len(item["message_ids"]) == 1
+    }
+    boundaries = {
+        episode["start"] for episode in episodes if episode["boundary"] in {"goal", "correction", "interruption"}
+    }
+    previous = last_report = None
+    replaced = set()
+    for row in rows:
+        content = str(row.get("content") or "")
+        if row["id"] in boundaries:
+            previous = last_report = None
+        if row["role"] == "assistant":
+            if (previous and (row["id"], _clean(content)) in reports
+                    and confirmed_assignment(content, previous[1])):
+                # A later *request* changes the goal, but only a later
+                # successful application can replace the last reported value.
+                if last_report and previous[1].supersedes(last_report[1]):
+                    replaced.add(last_report)
+                last_report = (row["id"], previous[1])
+            elif previous and any(signals.SETTING_CONTEXT_CHANGE.search(clause) or signals.is_interruption(clause)
+                                  for clause in _user_prose(content)):
+                previous = last_report = None
+            continue
+        if row["role"] != "user":
+            continue
+        if _acknowledgment_only(list(_user_prose(content))):
+            continue
+        assignment = parse_setting_assignment(content)
+        if assignment is None or (row["id"], _clean(content)) not in direct_decisions:
+            previous = last_report = None
+            continue
+        if previous is not None and assignment.supersedes(previous[1]):
+            replaced.add(previous)
+        elif previous and assignment.identity != previous[1].identity:
+            last_report = None
+        previous = (row["id"], assignment)
+    return replaced
+
+
+def _replaced_assignment_item(item, replaced):
+    if not replaced or len(item["message_ids"]) != 1:
+        return False
+    return (item["message_ids"][0], parse_setting_assignment(item["text"], allow_report=True)) in replaced
 
 
 def project_brief(paths, artifacts, brief, unit, limit):
@@ -407,12 +736,15 @@ def project_brief(paths, artifacts, brief, unit, limit):
         pass
     projection = build_episodes(paths, raw, unit, previous)
     current = [e for e in projection["episodes"] if not e["superseded"]]
+    replaced = _replaced_setting_assignments(raw["messages"], current)
 
     def texts(*kinds, latest=False):
         result = []
         for e in reversed(current[-1:] if latest else current):
-            for item in reversed(e["summary"]["items"]):
+            for item in e["summary"]["items"]:
                 if item["kind"] in kinds and item["text"] not in result:
+                    if item["kind"] in {"decision", "result"} and _replaced_assignment_item(item, replaced):
+                        continue
                     result.append(item["text"])
         return result[:limit]
 
@@ -422,19 +754,30 @@ def project_brief(paths, artifacts, brief, unit, limit):
     actions = texts("next", latest=True)
     if projection["state"] == "completed":
         actions = []
-    elif (
-        unit
-        and unit.session_id == brief.session_id
-        and not actions
-        and not any(e["superseded"] for e in projection["episodes"])
-        and projection["ledger_stamp"] == "none"
-    ):
-        # Preserve the V2 action list as suggestions only. Do not turn old questions into actions.
-        actions = ["[Unit V2 · unverified] " + _clean(item) for item in unit.next_actions[:limit] if item.strip()]
+    recent_task = next(
+        (
+            item
+            for e in reversed(current)
+            for item in e["summary"]["items"]
+            if item["basis"] == "user"
+            and item["kind"] in {"request", "decision"}
+            and not signals.CONTINUATION.fullmatch(item["text"])
+            and not _replaced_assignment_item(item, replaced)
+        ),
+        None,
+    )
+    if recent_task:
+        projection["current_task"] = recent_task
+    title = recent_task["text"] if recent_task else ""
+    if not title and len(current) == 1 and not current[0]["withdrawn"]:
+        title = brief.task_title
     return dict(
         episode_recovery=projection,
         summary_source="episodes",
-        decisions=list(dict.fromkeys([d["text"] for d in projection["decisions"]] + texts("decision", "reason")))[
+        task_title=title,
+        decisions=list(dict.fromkeys(texts("decision") + [
+            d["text"] for d in projection["decisions"] if not _replaced_assignment_item(d, replaced)
+        ] + texts("reason")))[
             :limit
         ],
         progress=texts("verified", "result", "failure"),

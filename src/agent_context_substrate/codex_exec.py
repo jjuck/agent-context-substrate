@@ -171,7 +171,8 @@ class CodexExecRuntime:
                 shell=False,
                 env=codex_exec_environment(),
             )
-            attempt.usage(codex_token_usage(result.stdout))
+            usage, complete = _codex_token_usage(result.stdout)
+            attempt.usage(usage, complete=complete)
             if result.returncode != 0:
                 attempt.event["status"] = "error"
             elif schema_path is not None:
@@ -200,19 +201,48 @@ class CodexExecRuntime:
 
 def codex_token_usage(stdout: str) -> dict[str, int]:
     """Tokens of a ``--json`` run; ``cached`` is the part of ``input`` read from the prompt cache."""
+    usage, complete = _codex_token_usage(stdout)
+    return usage if complete else {}
 
+
+def _codex_token_usage(stdout: str) -> tuple[dict[str, int], bool]:
     usages: list[dict[str, object]] = []
+    turn_open = False
+    incomplete = False
     for line in (stdout or "").splitlines():
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(event, dict) and event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
-            usages.append(event["usage"])
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "turn.started":
+            # An earlier started turn has no recorded terminal event.
+            incomplete = incomplete or turn_open
+            turn_open = True
+            continue
+        if kind == "turn.failed":
+            incomplete = True
+            turn_open = False
+            continue
+        if kind != "turn.completed":
+            continue
+        turn_open = False
+        raw_usage = event.get("usage")
+        usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
+        total, cached = usage.get("input_tokens"), usage.get("cached_input_tokens")
+        if type(total) is int and total >= 0 and type(cached) is int and cached > total:
+            usage.pop("cached_input_tokens")
+        usages.append(usage)
     keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
     # Turn usage is incremental. If any turn lacks a field, its aggregate is unknown.
-    return {name: sum(usage[key] for usage in usages) for name, key in keys.items()
-            if usages and all(type(usage.get(key)) is int and usage[key] >= 0 for usage in usages)}
+    totals = {
+        name: sum(usage[key] for usage in usages)
+        for name, key in keys.items()
+        if usages and all(type(usage.get(key)) is int and usage[key] >= 0 for usage in usages)
+    }
+    return totals, not (incomplete or turn_open)
 
 
 

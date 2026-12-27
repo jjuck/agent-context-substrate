@@ -1,0 +1,1076 @@
+{
+  "sessions": [
+    {
+      "id": "marrow-queue",
+      "workspace": "marrow-ferry",
+      "title": "Marrow Ferry 반입 접수 영수증과 선석 큐",
+      "at": "2026-10-05T09:20:00+09:00",
+      "turns": [
+        [
+          "Marrow Ferry 수하물 반입 스테이션에서 receipt 발급을 늦추자는 안 정리해 줘. 장비 버튼이 두 번 눌렸을 때도 같이 봐.",
+          "반입 영수증은 턴테이블 큐가 접수 순번을 확정한 다음 발급합니다. 먼저 발급하면 영수증은 있는데 선적 목록에는 가방이 없는 상태가 생깁니다. 연타로 들어오는 같은 스캔 키는 큐가 기존 순번을 돌려주게 합니다."
+        ],
+        [
+          "야간에 날짜 넘어갈 때 영수증에서 운항일이 어제인 건 이상해?",
+          "Marrow Ferry 야간 편에는 출항지 운항일을 표시합니다. 자정을 넘겼어도 동일 항차면 영수증 운항일은 유지합니다."
+        ],
+        [
+          "프린터 꺼져 있으면 반입 자체도 멈추는 쪽으로 했어?",
+          "대기열이 접수한 건은 접수 상태를 유지하고 프린터가 복구되면 같은 순번을 재인쇄합니다. 항차별 인쇄 실패 카운터를 남깁니다."
+        ]
+      ]
+    },
+    {
+      "id": "marrow-receipt",
+      "workspace": "marrow-ferry",
+      "title": "수하물 반입 키오스크 E_WINDOW_EXPIRED 재현",
+      "at": "2026-10-09T09:20:00+09:00",
+      "turns": [
+        [
+          "Marrow Ferry 키오스크 운항 로그에 `E_WINDOW_EXPIRED`가 반복돼. 큐 길이보다는 자정 전후에 몰려 있어.",
+          "키오스크의 `E_WINDOW_EXPIRED`는 출항지 영업일 경계가 UTC로 해석된 경우에 재현했습니다. `resolveSailingDay`에서 항차의 출항지 시간대를 적용하면 같은 라벨이 접수됩니다."
+        ],
+        [
+          "시간대 못 받았을 때 운영자에게 어떤 화면을 보여줘?",
+          "출항지 시간대가 없으면 현재 시각 선택 대화상자를 띄웁니다. 운영자가 항차를 확인한 뒤 시간을 선택할 때까지 출력 패널을 비워 둡니다."
+        ],
+        [
+          "canary 구간에 출력 장치도 교체하는데 그 목록은 어디에 적어?",
+          "프린터 교체 목록은 `dock-printers.yaml`에 따로 둡니다. 반입 키오스크의 시간대 변경 건과 배포 시간을 분리했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "marrow-resume",
+      "workspace": "marrow-ferry",
+      "title": "Marrow Ferry 선석 키오스크 정비 중단점",
+      "at": "2026-10-14T09:20:00+09:00",
+      "turns": [
+        [
+          "Marrow Ferry 키오스크 점검 중간인데 도크 전원 내려간대. 지금까지 한 거랑 전원 올라오면 할 거 적어 줘.",
+          "출항지 시간대 적용 뒤 단일 태그 재인쇄까지 확인했습니다. 재개 첫 작업은 부두 B에서 연속 스캔 세 건을 넣고 반입 영수증의 순번이 선적 목록과 일치하는지 대조하는 것입니다."
+        ],
+        [
+          "이전 항차 영수증은 따로 빼놨지?",
+          "완료 항차의 영수증 표본은 `closed-run/samples` 아래 보관했습니다. 다음 번에는 항차 번호가 다른 라벨을 들고 가면 됩니다."
+        ],
+        [
+          "승객 대기열 옆에서 재현하면 운영 로그에 실제 탑승 기록이 섞이지 않을까?",
+          "점검용 항차를 골라 키오스크 연습 화면에서 세 건을 확인합니다. 작업자 번호 `practice-b`로 발생한 접수만 별도 로그에 남게 했습니다."
+        ],
+        [
+          "현장 전원이 아직 안 들어왔는데 오늘 스테이징에서 다른 거 더 볼 수 있어?",
+          "스테이징에서 프린터 끊김 후 재인쇄만 한 번 더 확인했습니다. 부두 B 점검 때 육안으로 비교할 반입 영수증은 아직 현장에서 뽑지 않았습니다."
+        ]
+      ]
+    },
+    {
+      "id": "marrow-limit-old",
+      "workspace": "marrow-ferry",
+      "title": "Marrow Ferry 오프라인 영수증 보관 수 초안",
+      "at": "2026-10-17T09:20:00+09:00",
+      "turns": [
+        [
+          "내일 매뉴얼 담당이 물어볼 수 있어서. 반입 태블릿의 오프라인 사본 최대 몇 건인지 남겨 줘.",
+          "Marrow Ferry 오프라인 반입 영수증 사본 한도는 장치당 180건으로 확정했습니다. 181번째부터 끝난 항차의 가장 오래된 사본을 제거합니다."
+        ],
+        [
+          "선적 목록도 같은 한도인가?",
+          "180건은 태블릿 영수증 사본에만 적용합니다. 서버가 관리하는 선적 목록의 보존 기간은 운항기록 정책을 따릅니다."
+        ],
+        [
+          "운항일 지나서도 오프라인이면 어떻게 표시해?",
+          "반입 화면에 동기화 보류 시각을 표시합니다. 태블릿의 오프라인 사본은 항차가 닫혀도 다음 동기화까지 표시할 수 있습니다."
+        ]
+      ]
+    },
+    {
+      "id": "marrow-limit-current",
+      "workspace": "marrow-ferry",
+      "title": "Marrow Ferry 재발행 사본 한도 현장 정정",
+      "at": "2026-10-24T09:20:00+09:00",
+      "turns": [
+        [
+          "어제 구형 태블릿 부두 테스트 끝났어. 현장팀이 합의한 한도로 인수 문구 바꿔 줘.",
+          "오프라인 반입 영수증 사본 한도를 장치당 120건으로 정정합니다. 저용량 태블릿에서 재인쇄 요청과 로컬 정리가 겹칠 때 접수 화면이 멎던 현상이 이 한도에서 사라졌습니다."
+        ],
+        [
+          "마지막에 새로 산 태블릿 배터리로 온종일 돌려 봤어? 처리량이랑 별개로 물어본 건.",
+          "신형 부두 태블릿의 연속 운영 배터리 지속 시간은 아직 측정하지 않았습니다. 전원 어댑터를 연결해 사본 정리와 재인쇄만 확인했습니다."
+        ],
+        [
+          "다른 제품 라인도 매뉴얼 같이 바꿔야 해?",
+          "이번 정정은 Marrow Ferry 키오스크의 반입 영수증 사본 한도에만 적용합니다. 탑승 게이트 태블릿은 같은 저장소를 사용하지 않습니다."
+        ]
+      ]
+    },
+    {
+      "id": "opal-catalog",
+      "workspace": "opal-herbarium",
+      "title": "Opal Herbarium 표본 카드 사진 매칭 규칙",
+      "at": "2026-10-06T09:20:00+09:00",
+      "turns": [
+        [
+          "Opal Herbarium에서 accession 번호가 사진 파일명에 있잖아. 그걸로 표본 카드를 붙이면 더 편한데 왜 manifest를 쓰기로 했지?",
+          "표본 카드의 사진 매칭은 촬영 매니페스트에 기록된 카드 UUID를 사용합니다. 같은 표본 번호로 재촬영한 사진이 둘 이상 남아서, 파일명만 보면 이전 이미지가 최신 카드의 정면 사진으로 연결됩니다."
+        ],
+        [
+          "한 사진에 꼬리표가 두 장 겹친 케이스는 어떻게 처리해?",
+          "검수 대기 목록에 남기고 두 카드의 UUID를 같이 적습니다. 담당자가 표본을 가리키는 꼬리표를 선택해야 게시 대기 상태로 보냅니다."
+        ],
+        [
+          "If a flatbed scan is missing the color strip, which tag goes on the QC board?",
+          "Mark that flatbed scan `reshoot-color-strip`, then keep the original TIFF as an intake artifact until a replacement arrives."
+        ]
+      ]
+    },
+    {
+      "id": "opal-card-export",
+      "workspace": "opal-herbarium",
+      "title": "Opal Herbarium 표본 카드 라벨 내보내기와 E_WINDOW_EXPIRED",
+      "at": "2026-10-10T09:20:00+09:00",
+      "turns": [
+        [
+          "라벨 CSV export에서 `E_WINDOW_EXPIRED`가 나오는데 아카이브 날짜는 오늘이야. 원본 검수 보고 경로를 알려 줘.",
+          "표본 라벨 내보내기의 `E_WINDOW_EXPIRED`는 작업표의 발급 시간이 라벨 임시 저장 세션보다 앞선 경우였습니다. `renewLabelPrintToken`에서 작업표 식별자를 유지한 채 새 라벨 세션을 엽니다."
+        ],
+        [
+          "검수할 때 자동으로 기존 라벨 출력 취소도 눌러 줘?",
+          "취소를 누르면 같은 작업표의 미리보기까지 사라집니다. CSV 결과가 정상인 것을 확인하고 기존 인쇄 작업이 실제 시작되지 않았는지 운영자가 먼저 확인합니다."
+        ],
+        [
+          "선택한 표본 사진도 지역 복제 저장소에 생기는지 확인해 줘.",
+          "라벨 CSV 내보내기는 카드 UUID와 분류 헤더를 출력했습니다. TIFF 사진은 촬영 매니페스트 경로에 남아 있었습니다."
+        ]
+      ]
+    },
+    {
+      "id": "opal-scan-resume",
+      "workspace": "opal-herbarium",
+      "title": "Opal Herbarium B서랍 재촬영 인수인계",
+      "at": "2026-10-15T09:20:00+09:00",
+      "turns": [
+        [
+          "내일 오전에 Opal Herbarium B서랍 스캔 남은 거 이어 볼 건데 어디 걸려 있어?",
+          "B서랍 정면 촬영과 색상표 확인을 끝냈습니다. 이어서 식별 번호 `OPH-B042`의 뒷면을 평판 스캐너로 찍고 카드 매니페스트에 두 번째 면으로 등록하면 됩니다."
+        ],
+        [
+          "뒷면에 바코드가 흐리면 OCR 다시 돌릴까?",
+          "수동 확인 목록에 먼저 추가합니다. 흐린 뒷면을 두 번 보정하면 카드 번호의 마지막 숫자가 뭉개지는 문제가 있었습니다."
+        ],
+        [
+          "선반 A에 있는 색상표로 교체해도 돼?",
+          "B서랍은 회색 모서리에 `April`이라고 적힌 색상표를 그대로 씁니다. 선반 A 색상표는 도착 후 새 촬영 묶음에 배정했습니다."
+        ],
+        [
+          "리스트 중에 게시 직전 표본 있으면 같이 올려 줘.",
+          "촬영 묶음이 카드 매니페스트에 등록되면 게시 대기 목록을 갱신할 수 있습니다. B서랍 문구는 검수자가 뒷면을 확인한 뒤 올리기로 했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "opal-ttl-old",
+      "workspace": "opal-herbarium",
+      "title": "Opal Herbarium 라벨 CSV 링크 보존 정책 1차",
+      "at": "2026-10-18T09:20:00+09:00",
+      "turns": [
+        [
+          "라벨 링크 가이드에는 자동 삭제 시점을 뭐로 쓰면 돼?",
+          "Opal Herbarium 표본 라벨 CSV의 다운로드 링크는 36시간 뒤 만료되도록 설정했습니다. 링크가 만료되면 같은 작업표에서 다시 내보낼 수 있습니다."
+        ],
+        [
+          "공용 계정으로 찍은 표본 PDF에도 그 값 들어가?",
+          "36시간은 자동 생성된 라벨 CSV 링크 기준입니다. 표본 PDF는 현장 태블릿의 검수 목록에서 관리합니다."
+        ],
+        [
+          "라벨 이름에 서랍 ID가 들어갔는지 봐줘.",
+          "서랍 ID는 파일명보다는 CSV의 `cabinet_slot` 열에서 확인할 수 있습니다. 내보낸 시간과 작업표 번호는 파일명에 남겼습니다."
+        ]
+      ]
+    },
+    {
+      "id": "opal-ttl-current",
+      "workspace": "opal-herbarium",
+      "title": "Opal Herbarium 라벨 CSV 만료 정정 및 장비 확인",
+      "at": "2026-10-25T09:20:00+09:00",
+      "turns": [
+        [
+          "밤 근무자가 라벨 링크를 다음 날 다시 쓰지 않도록 하겠다는 결론으로 바뀌었지. 얼마 지나면 폐기 맞지?",
+          "정정한 표본 라벨 CSV 다운로드 링크의 만료 시간은 18시간입니다. 마지막 근무 중에 받은 링크는 다음 날 검수 전에 다시 발급받도록 가이드를 고쳤습니다."
+        ],
+        [
+          "냉장 보관 구역 스캐너는 다음 점검일이 확정됐어?",
+          "냉장 보관 구역 스캐너의 다음 현장 점검일은 아직 정해지지 않았습니다. 장비 업체에 가동 가능 시간대를 전달하고 회신을 기다립니다."
+        ],
+        [
+          "어제 장비가 두 번 재부팅했다는 것도 라벨 링크 자동 만료 때문인가?",
+          "다운로드 링크 만료는 내보내기를 새로 요청하면 해결됩니다. 스캐너가 부팅 중 초기화된 건 장비 점검 목록에 별도로 적었습니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-checkout",
+      "workspace": "loom-circulation",
+      "title": "Loom Circulation 야외 장비 대여 반납 오프라인 절차",
+      "at": "2026-10-04T09:20:00+09:00",
+      "turns": [
+        [
+          "Loom Circulation이 야외 대여 창구에서 offline return을 받도록 할 때 왜 반납 예상 시간을 기기 기록에 넣지 않아?",
+          "야외 창구의 반납 완료 시각은 카운터가 받은 스캔 이벤트의 원래 시각을 사용합니다. 기기가 재연결된 시각을 넣으면 창구 폐점 전에 돌려준 장비에 연체 알림이 나갑니다."
+        ],
+        [
+          "장비 세트에서 스틱만 분리해서 받은 경우에도 이벤트는 같은 거야?",
+          "장비 세트의 일부를 회수하면 부품 반납 이벤트로 처리합니다. 세트 전체 반납은 세트 키의 남은 대여 수가 0일 때 기록합니다."
+        ],
+        [
+          "외부 오디오 키트에는 가방 QR이 없다고 하던데.",
+          "오디오 키트는 대여증의 바코드를 찍고 연락처 끝 네 자리로 확인합니다. 장비별 시리얼을 입력하는 반납 화면에 남깁니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-scan-error",
+      "workspace": "loom-circulation",
+      "title": "Loom Circulation E_HOLD_CLOSED와 오프라인 반납 업로드",
+      "at": "2026-10-11T09:20:00+09:00",
+      "turns": [
+        [
+          "Loom Circulation 야외 장비 반납 파일 올리면 `E_HOLD_CLOSED`가 찍혀. 단말에서는 반납 완료 표시야.",
+          "오프라인 반납 업로드의 `E_HOLD_CLOSED`는 회수 창구가 변경되기 전 대여 레코드를 참조하면 발생합니다. `resolveReturnDesk`가 보존된 원 대여번호로 이동 기록을 따라가게 했습니다."
+        ],
+        [
+          "운영 로그에 반납 시각도 남아 있어?",
+          "스캔 이벤트의 `checked_in_at` 값과 업로드 처리 시각을 따로 적었습니다. 대여증 바코드는 로그에 출력하기 전에 일부를 마스킹합니다."
+        ],
+        [
+          "`E_HOLD_CLOSED`가 예약 청구 화면에서도 나오는 것 같던데.",
+          "지난달 예약 청구 배치는 청구 마감일이 지났을 때 같은 코드를 반환했습니다. 그 화면은 오프라인 반납 파일과는 별도입니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-counter-resume",
+      "workspace": "loom-circulation",
+      "title": "Loom Circulation 야외 창구 대여 키오스크 인계",
+      "at": "2026-10-13T09:20:00+09:00",
+      "turns": [
+        [
+          "I have the rental counter on opening shift. Where do I resume the offline return check on Loom Circulation?",
+          "The silent sync run passed for a regular hiking-kit return. Resume at the outdoor counter by uploading the split return of paddle set `PS-731` and verifying that only the recovered paddle is marked returned."
+        ],
+        [
+          "What printer should I use if I need a receipt at the tent?",
+          "The tent printer is on counter channel `green-4`. The fixed counter printer is on `hall-1` and should stay paired with the indoor tablet."
+        ],
+        [
+          "창고로 먼저 옮긴 패들이 검색 안 되면?",
+          "`PS-731`의 장비 세트 대여증 바코드를 스캔하고 이미 창고 입고된 항목 다음 줄에서 부분 반납을 선택합니다."
+        ],
+        [
+          "지금 창고는 잠겼는데 확정할 수 있는 항목 있니?",
+          "실내 기기로 취소 영수증을 확인했습니다. 야외 창구에서 세트 일부만 회수하는 업로드는 저장만 해 뒀습니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-grace-old",
+      "workspace": "loom-circulation",
+      "title": "Loom Circulation 마감 후 장비 재고 보고 유예",
+      "at": "2026-10-16T09:20:00+09:00",
+      "turns": [
+        [
+          "야외 창구에서 반납 스캔이 늦으면 회수 담당한테 몇 분 지나고 알려?",
+          "Loom Circulation 야외 창구 장비 회수 알림 유예는 25분입니다. 폐점 정리 도중에는 그 시간까지 미회수 알림을 보류합니다."
+        ],
+        [
+          "센서 배터리 낮다는 경고도 그만큼 미뤄져?",
+          "장비 회수 알림과 배터리 부족 경고는 별도입니다. 배터리 부족 경고는 키오스크 화면에서 즉시 보입니다."
+        ],
+        [
+          "새벽에 자동 재고 조정은 여전히 자정이야?",
+          "폐점 알림을 바꾸는 이번 작업에서는 자동 재고 조정 시각을 건드리지 않았습니다. 조정 작업은 운영일 달력을 따라갑니다."
+        ]
+      ]
+    },
+    {
+      "id": "loom-grace-current",
+      "workspace": "loom-circulation",
+      "title": "Loom Circulation 회수 알림 유예 수정 및 장비 옵션",
+      "at": "2026-10-23T09:20:00+09:00",
+      "turns": [
+        [
+          "회수 당직자가 버스 놓친다고 해서 Loom 야외 반납 공지 바뀐 거 적용해 줘.",
+          "야외 창구 장비 회수 알림 유예를 12분으로 수정했습니다. 마지막 수거 담당자가 버스에 타기 전에 미회수 상태를 확인할 수 있게 합니다."
+        ],
+        [
+          "다음 키오스크에 쓸 방수 바코드 리더 모델명도 넣어?",
+          "야외 창구용 방수 바코드 리더의 최종 모델명은 미정입니다. 두 제품을 빌려 쓰는 비교 일정만 잡혔습니다."
+        ],
+        [
+          "공연 장비는 실내 창구인데 이쪽에도 공지 올려야 해?",
+          "정정된 장비 회수 알림 유예는 야외 창구 설정에서만 씁니다. 실내 공연 장비의 다음날 회수는 실내 담당자 일정에 따릅니다."
+        ]
+      ]
+    },
+    {
+      "id": "timbre-room-policy",
+      "workspace": "timbre-rooms",
+      "title": "Timbre Rooms 합주실 이용 명단 익명화 결정",
+      "at": "2026-10-07T09:20:00+09:00",
+      "turns": [
+        [
+          "외부 게시용 Timbre Rooms 주간 빈 시간표에는 왜 실제 예약명 대신 세션 별칭을 넣어요? 이미 공개한 공연이면 이름 나와도 되는 거 아냐?",
+          "빈 시간표 외부 게시에는 실제 예약명 대신 세션 별칭을 사용합니다. 공개된 공연도 비공개 오디션 시간과 통합 예약되며, 실제 예약명에는 그 오디션 실기조 이름이 섞여 있습니다."
+        ],
+        [
+          "별칭 중복은 사람이 바꿔 넣어야 해?",
+          "Timbre Rooms의 외부 게시 별칭은 예약 레코드의 공개용 코드로 구분했습니다. 코드와 시간대가 다 같으면 검토 목록에 놓습니다."
+        ],
+        [
+          "예약 담당만 보는 달력은 실제 예약명 계속 보여 줘.",
+          "내부 예약 달력에 기존 예약명과 학교 담당자 이니셜을 유지했습니다. 외부 표시로 생성한 PDF에서만 공개용 별칭이 사용됩니다."
+        ]
+      ]
+    },
+    {
+      "id": "timbre-export-error",
+      "workspace": "timbre-rooms",
+      "title": "Timbre Rooms 합주실 PDF ZIP E_EXPORT_EMPTY",
+      "at": "2026-10-12T09:20:00+09:00",
+      "turns": [
+        [
+          "Timbre Rooms 대관 시간표 승인 후 ZIP 열면 `E_EXPORT_EMPTY`가 보여. Preview 화면에는 PDF가 있어.",
+          "합주실 시간표 묶음의 `E_EXPORT_EMPTY`는 아직 확정되지 않은 취소 시간을 가진 빈 칸을 PDF 내보내기 범위가 포함할 때 발생합니다. `collectPublicSlots`가 승인 시간과 취소 예정을 나누어 전달하도록 수정했습니다."
+        ],
+        [
+          "Noon preview on Tuesday lost a marker after that change. Was a special time label removed?",
+          "The Tuesday noon block still shows the break marker in the browser preview. In the downloadable public sheet it is represented by a folded row."
+        ],
+        [
+          "E_EXPORT_EMPTY는 행사팀 설문 결과에서도 보이던데 같은 함수인가요?",
+          "행사팀 설문 ZIP이 빈 원인이 응답을 0개로 선택한 상태였습니다. 합주실 시간표 묶음과는 다른 내보내기 경로입니다."
+        ]
+      ]
+    },
+    {
+      "id": "timbre-handoff",
+      "workspace": "timbre-rooms",
+      "title": "Timbre Rooms 릴리스 중단과 타임슬롯 테스트 인계",
+      "at": "2026-10-14T09:20:00+09:00",
+      "turns": [
+        [
+          "Timbre Rooms 대관 쪽 오늘 멈출게. 빨간 딱지 남긴 건 어디부터 보면 돼?",
+          "주간 빈 시간표 PDF에서 세션 별칭까지 확인했습니다. 이어서 3번 합주실의 토요일 대체 예약 카드를 이동시키고 외부 시간표의 휴식 표시가 그대로 남는지 확인해야 합니다."
+        ],
+        [
+          "원본 예약 카드 링크 있나?",
+          "연습 환경에서 `tbr-room3-sat` 예약 키를 열면 토요일 카드가 나옵니다. 운영의 실제 대관 카드에는 연습 표식을 넣지 않았습니다."
+        ],
+        [
+          "비슷해 보이는 오디션 일정은 경로가 달랐지?",
+          "오디션 일정은 심사자용 블록을 먼저 생성합니다. 이번 중단 지점인 일반 대관 시간표에서는 심사 세션을 만지지 않습니다."
+        ],
+        [
+          "마지막 PR에서 내려받는 시간표 제목이 잘렸어. 그건 볼 수 있었나?",
+          "모바일 미리보기에서 제목이 잘리던 CSS가 반영된 것까지 확인했습니다. 토요일 대체 예약을 옮긴 뒤 외부 시간표를 다시 내려받지는 않았습니다."
+        ]
+      ]
+    },
+    {
+      "id": "timbre-buffer-old",
+      "workspace": "timbre-rooms",
+      "title": "Timbre Rooms 방음실 예약 교대 간격 시범 운영",
+      "at": "2026-10-16T09:20:00+09:00",
+      "turns": [
+        [
+          "청소 지원과 운영하는 방음실 예약 카드에 교대 시간을 얼마로 알려 주면 돼?",
+          "Timbre Rooms 2번 방음실 교대 간격을 20분으로 안내합니다. 예약 달력에서 앞 합주의 종료 시각과 다음 이용자의 입실 사이를 비워 둡니다."
+        ],
+        [
+          "동아리 연속 예약이면 그 사이에 들어가도 돼?",
+          "같은 동아리가 이어 예약하더라도 방음실을 쓸 각 담당자를 확인합니다. 청소 지원이 적어 놓은 출입 알림에 따라 이동합니다."
+        ],
+        [
+          "작은 연습 부스는 바뀌기 전에도 20분인가?",
+          "작은 연습 부스는 교대 간격을 예약 유형에 따라 선택합니다. 2번 방음실에 공지한 운영 간격은 20분입니다."
+        ]
+      ]
+    },
+    {
+      "id": "timbre-buffer-current",
+      "workspace": "timbre-rooms",
+      "title": "Timbre Rooms 방음실 전환 안내 갱신",
+      "at": "2026-10-24T09:20:00+09:00",
+      "turns": [
+        [
+          "예약 관리자 교육 전에 방음실 2번은 교대 35분으로 최종 공지하기로 했어. 반영해 줘.",
+          "2번 방음실 교대 간격을 35분으로 갱신했습니다. 이용자 입실 안내와 청소 지원 화면이 같은 교대 시간을 표시합니다."
+        ],
+        [
+          "밤 시간에 기기 켜는 법도 추가해 달래. 진동 센서의 `quiet-hours` 값은 몇 dB까지야?",
+          "야간 진동 센서의 경고 임계치 dB 값은 아직 확인하지 못했습니다. 담당자가 전달한 기기 안내서에 `quiet-hours` 항목이 없습니다."
+        ],
+        [
+          "금요일 이후 화재 대피 안내도 인쇄 요청 넣었나?",
+          "관리자 교육 첨부 문서에서 건물 안내 인쇄를 두 부 요청했습니다. 방음실 예약 변경 건으로는 이용자 입실 카드 한 장을 교체했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "moraine-bundle",
+      "workspace": "moraine-atlas",
+      "title": "Moraine Atlas 탐방로 지도 오프라인 배포 정책",
+      "at": "2026-10-05T09:20:00+09:00",
+      "turns": [
+        [
+          "Moraine Atlas의 안내소 태블릿용 지도 이미지 배포에서 왜 서로 다른 경로를 거의 안 나눠 내는 거야? 출입문 계절 표시도 분리할 수 있잖아.",
+          "안내소 태블릿에는 탐방로 지도와 계절 출입 표시를 같은 배포 묶음으로 설치합니다. 지도와 출입 표시를 각각 갱신하면 오프라인 기기에서 폐쇄된 갈림길이 여전히 열린 곳처럼 보입니다."
+        ],
+        [
+          "공부 모드로 켰을 때도 출입 표시가 꼭 보이면 돼?",
+          "공부 모드는 이 버전의 계절 색상을 유지하지만 옛 탐방 지도를 볼 수 있게 날짜 배지를 보여 줍니다. 안내소 기본 화면은 가장 최근 배포를 사용합니다."
+        ],
+        [
+          "내일 새 지도 인쇄기 사용해야 해서 지역 번호도 남겨 줘.",
+          "인쇄기는 장비표에서 `MAP-COMMON-2`로 부릅니다. A3 컬러와 A4 흑백 용지가 들어 있는지 인쇄 전에 화면에서 확인합니다."
+        ]
+      ]
+    },
+    {
+      "id": "moraine-map-error",
+      "workspace": "moraine-atlas",
+      "title": "Moraine Atlas 계절지도 E_TILE_SCHEMA 검증 오류",
+      "at": "2026-10-10T09:20:00+09:00",
+      "turns": [
+        [
+          "Moraine Atlas 레인저 태블릿 지도 설치에서 `E_TILE_SCHEMA`가 나와. 같은 ZIP인데 중앙 데모 태블릿은 됐어.",
+          "`E_TILE_SCHEMA`는 레인저 태블릿이 기본 지도와 계절 표시의 격자 원점이 다른 묶음을 받았을 때 발생했습니다. `alignSeasonalOverlay`가 기본 지도에 기록된 원점을 기준으로 표시 레이어를 정렬합니다."
+        ],
+        [
+          "The visitor center copy is on the USB drive. Is it safe to reload while the current map is open?",
+          "Reloading with a map open waits at the package confirmation screen. After viewing the package version, switch back to the main screen and accept installation."
+        ],
+        [
+          "같은 오류 코드가 전시 패널 지진계 화면에서도 나와?",
+          "전시 패널 샘플의 `E_TILE_SCHEMA`는 축 눈금 설정을 실습 데이터에서 읽을 때 발생했습니다. 탐방로 배포 도구에는 그 눈금 설정이 없습니다."
+        ]
+      ]
+    },
+    {
+      "id": "moraine-tablet-handoff",
+      "workspace": "moraine-atlas",
+      "title": "Moraine Atlas 안내소 계절 지도 작업 이어받기",
+      "at": "2026-10-15T09:20:00+09:00",
+      "turns": [
+        [
+          "폭우 때문에 오늘 안내소 Moraine Atlas 지도 넘기는데 다음 작업이 뭐야?",
+          "오프라인 계절 지도를 두 안내소 태블릿에 설치했습니다. 다음에는 남쪽 안내소 태블릿을 비행기 모드로 둔 채 North Notch 갈림길의 폐쇄 표시가 남는지 확인합니다."
+        ],
+        [
+          "North Notch가 열려 보이면 위치나 배율 중 뭘 봐야 해?",
+          "화면 오른쪽 상단의 계절 표시 배포 ID를 먼저 기록합니다. 비교 태블릿과 같은 확대 배율에서 분기점 캡처를 두 장 남깁니다."
+        ],
+        [
+          "혹시 케이블 놓고 왔어?",
+          "남쪽 안내소 충전 케이블은 열쇠 보관함 옆 서랍에 있습니다. 계절 표시 확인은 태블릿을 충전기에 연결한 상태에서도 할 수 있습니다."
+        ],
+        [
+          "북쪽 우회로 화살표 수정도 있었는데 그건 배포본에 있어?",
+          "북쪽 우회로 화살표의 방향 설정은 실외 안내도 인쇄 파일에 들어갔습니다. 안내소 태블릿에는 현재 계절 배포본을 설치했습니다."
+        ]
+      ]
+    },
+    {
+      "id": "moraine-retain-old",
+      "workspace": "moraine-atlas",
+      "title": "Moraine Atlas 안내소 지도 묶음 로컬 유지 수",
+      "at": "2026-10-19T09:20:00+09:00",
+      "turns": [
+        [
+          "오프라인 갱신이 틀어질 때 돌아갈 수 있게 설치 묶음 몇 개를 남겨 놓지?",
+          "Moraine Atlas 태블릿 지도 보관 수는 현재본을 포함해 4개 버전입니다. 네 번째 묶음보다 오래된 지도는 새 지도 설치 후 지웁니다."
+        ],
+        [
+          "새 버전 올라갈 때 북쪽 안내소에서 관리하는 메모는 지워져?",
+          "안내소 담당 메모는 지도 설치 묶음과 다른 로컬 데이터로 관리합니다. 지도 캐시 정리가 담당 메모를 지우는 동작은 없습니다."
+        ],
+        [
+          "지도 배포 묶음이 재부팅 직후 하나만 보이면?",
+          "정보 화면에서 저장소 점검이 끝났는지 확인합니다. 태블릿은 그동안 활성 지도 하나만 표시합니다."
+        ]
+      ]
+    },
+    {
+      "id": "moraine-retain-current",
+      "workspace": "moraine-atlas",
+      "title": "Moraine Atlas 오프라인 지도 보존 변경과 인수 대기",
+      "at": "2026-10-26T09:20:00+09:00",
+      "turns": [
+        [
+          "오프라인 지도가 큰 구역 나눠지는 거 반영한 뒤 최신 가이드는 어떻게 바뀌었어?",
+          "안내소 태블릿의 오프라인 지도 보관 수를 현재본 포함 3개 버전으로 변경했습니다. 구역 추가 뒤 저장 공간을 확보하면서도 직전 두 묶음으로 되돌릴 수 있습니다."
+        ],
+        [
+          "새 동쪽 등산로 출입 재개일도 안내소에 붙이려고. 그 날짜 시에서 받았어?",
+          "동쪽 탐방로의 공식 재개 날짜는 아직 통지받지 못했습니다. 이번에 받은 시 문서에는 현장 안전점검 완료 소식만 있습니다."
+        ],
+        [
+          "태블릿끼리 설정 화면에서 버전 목록 복사할 수 있어?",
+          "지도 정보 화면에서 화면에 보이는 각 묶음 ID를 텍스트 파일로 내보냈습니다. 복사된 파일을 다른 태블릿에 가져오는 메뉴는 없습니다."
+        ]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "admission-dock-next",
+      "category": "restart",
+      "text": "Marrow Ferry 부두 키오스크 점검 이어서 하면 전원 들어온 뒤 어디서 뭘 새로 찍고 어떤 기록과 맞춰 봐야 해?",
+      "requires": [
+        {
+          "session": "marrow-resume",
+          "turn": 1,
+          "anchors": [
+            "부두 B에서 연속 스캔 세 건",
+            "반입 영수증의 순번이 선적 목록과 일치하는지"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-specimen-next",
+      "category": "restart",
+      "text": "Opal Herbarium B서랍 촬영을 다음 근무자가 받아. 어느 카드의 어느 면을 찍어서 목록에 어떻게 넣지?",
+      "requires": [
+        {
+          "session": "opal-scan-resume",
+          "turn": 1,
+          "anchors": [
+            "OPH-B042`의 뒷면을 평판 스캐너로 찍고",
+            "카드 매니페스트에 두 번째 면으로 등록"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-return-next",
+      "category": "restart",
+      "text": "At the Loom Circulation outdoor counter, which item and partial-return sync check did we leave for the opening shift?",
+      "requires": [
+        {
+          "session": "loom-counter-resume",
+          "turn": 1,
+          "anchors": [
+            "split return of paddle set `PS-731`",
+            "only the recovered paddle is marked returned"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-room-next",
+      "category": "restart",
+      "text": "Timbre Rooms 대관 작업 다시 봐 줘. 어떤 토요일 카드를 바꿔서 게시용 시간표에서 무엇을 확인해야 하지?",
+      "requires": [
+        {
+          "session": "timbre-handoff",
+          "turn": 1,
+          "anchors": [
+            "3번 합주실의 토요일 대체 예약 카드를 이동",
+            "외부 시간표의 휴식 표시가 그대로"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-trail-next",
+      "category": "restart",
+      "text": "Moraine Atlas 계절 지도 설치 뒤 남쪽 안내소에서 오프라인일 때 확인하기로 남긴 갈림길은 어디고 어떤 표식이 보여야 해?",
+      "requires": [
+        {
+          "session": "moraine-tablet-handoff",
+          "turn": 1,
+          "anchors": [
+            "남쪽 안내소 태블릿을 비행기 모드",
+            "North Notch 갈림길의 폐쇄 표시"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-dock-receipt-order",
+      "category": "rationale",
+      "text": "Why must Marrow Ferry wait for its baggage intake queue to assign a number before printing the receipt? What inconsistency can occur if it issues the receipt earlier?",
+      "requires": [
+        {
+          "session": "marrow-queue",
+          "turn": 1,
+          "anchors": [
+            "턴테이블 큐가 접수 순번을 확정한 다음 발급",
+            "영수증은 있는데 선적 목록에는 가방이 없는 상태"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-specimen-image-key",
+      "category": "rationale",
+      "text": "Opal Herbarium 이미지 연결은 왜 파일에 적힌 표본 번호만 믿지 않고 촬영 목록에 있는 카드 식별자를 쓰기로 했어?",
+      "requires": [
+        {
+          "session": "opal-catalog",
+          "turn": 1,
+          "anchors": [
+            "촬영 매니페스트에 기록된 카드 UUID",
+            "재촬영한 사진이 둘 이상",
+            "이전 이미지가 최신 카드의 정면 사진으로 연결"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-return-clock",
+      "category": "rationale",
+      "text": "Loom Circulation 야외 장비 반납을 오프라인으로 받으면 완료 시각에는 언제 값을 넣기로 했고 왜 접속 복구 시각은 피했지?",
+      "requires": [
+        {
+          "session": "loom-checkout",
+          "turn": 1,
+          "anchors": [
+            "스캔 이벤트의 원래 시각",
+            "창구 폐점 전에 돌려준 장비에 연체 알림"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-room-public-alias",
+      "category": "rationale",
+      "text": "Timbre Rooms는 이미 공개된 공연이 잡혀 있어도 왜 외부에 올리는 합주실 빈 시간표에 세션 별칭을 써?",
+      "requires": [
+        {
+          "session": "timbre-room-policy",
+          "turn": 1,
+          "anchors": [
+            "실제 예약명 대신 세션 별칭",
+            "비공개 오디션 시간과 통합 예약",
+            "오디션 실기조 이름"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-trail-package",
+      "category": "rationale",
+      "text": "Moraine Atlas 안내소에서 탐방로 이미지랑 시즌별 출입 정보를 꼭 같이 배포하는 운영상 이유가 뭐였어?",
+      "requires": [
+        {
+          "session": "moraine-bundle",
+          "turn": 1,
+          "anchors": [
+            "탐방로 지도와 계절 출입 표시를 같은 배포 묶음",
+            "폐쇄된 갈림길이 여전히 열린 곳처럼 보입니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-dock-window-error",
+      "category": "error-symbol",
+      "text": "선석 반입 키오스크에서 밤에 나던 Marrow Ferry `E_WINDOW_EXPIRED`의 날짜 계산 원인과 고친 함수 이름 알려 줘.",
+      "requires": [
+        {
+          "session": "marrow-receipt",
+          "turn": 1,
+          "anchors": [
+            "출항지 영업일 경계가 UTC로 해석",
+            "resolveSailingDay"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-label-window-error",
+      "category": "error-symbol",
+      "text": "In Opal Herbarium's specimen label CSV export, what triggers `E_WINDOW_EXPIRED`, and which symbol opens the new label session?",
+      "requires": [
+        {
+          "session": "opal-card-export",
+          "turn": 1,
+          "anchors": [
+            "발급 시간이 라벨 임시 저장 세션보다 앞선",
+            "renewLabelPrintToken"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-return-closed-error",
+      "category": "error-symbol",
+      "text": "Loom Circulation에서 반납 파일을 올릴 때 `E_HOLD_CLOSED`가 나와. 예약 청구 말고 반납 창구가 이동한 이 건의 원인과 대여번호를 따라가는 심볼이 뭐야?",
+      "requires": [
+        {
+          "session": "loom-scan-error",
+          "turn": 1,
+          "anchors": [
+            "회수 창구가 변경되기 전 대여 레코드",
+            "resolveReturnDesk"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-room-empty-error",
+      "category": "error-symbol",
+      "text": "Timbre Rooms의 합주실 시간표 ZIP에서 `E_EXPORT_EMPTY`. 설문 말고 시간표 원인이랑 처리하는 함수 이름 찾아 줘.",
+      "requires": [
+        {
+          "session": "timbre-export-error",
+          "turn": 1,
+          "anchors": [
+            "아직 확정되지 않은 취소 시간을 가진 빈 칸",
+            "collectPublicSlots"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-trail-tile-error",
+      "category": "error-symbol",
+      "text": "Moraine Atlas 레인저 태블릿의 지도 설치 오류 `E_TILE_SCHEMA`에서 서로 뭐가 달랐고 어느 함수에서 맞춰?",
+      "requires": [
+        {
+          "session": "moraine-map-error",
+          "turn": 1,
+          "anchors": [
+            "기본 지도와 계절 표시의 격자 원점이 다른",
+            "alignSeasonalOverlay"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-dock-conditions",
+      "category": "multi-session",
+      "text": "Marrow Ferry 부두 B에서 영수증 대조를 재개하기 전에 체크리스트에 넣게, 연속 스캔이 몇 건이고 반입 영수증과 무엇을 대조하는지 써 줘. 출항지 시간대가 아예 없으면 그 키오스크가 무엇을 표시해?",
+      "requires": [
+        {
+          "session": "marrow-resume",
+          "turn": 1,
+          "anchors": [
+            "부두 B에서 연속 스캔 세 건",
+            "반입 영수증의 순번이 선적 목록과 일치하는지"
+          ]
+        },
+        {
+          "session": "marrow-receipt",
+          "turn": 2,
+          "anchors": [
+            "현재 시각 선택 대화상자",
+            "시간을 선택할 때까지 출력 패널을 비워"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-specimen-qc-export",
+      "category": "multi-session",
+      "text": "Opal Herbarium에서 색상표가 빠진 평판 스캔에 붙이는 검수 태그와 원본 처리 방식이 뭐였고, 라벨 CSV에서 서랍을 확인할 열은 어느 거야?",
+      "requires": [
+        {
+          "session": "opal-catalog",
+          "turn": 3,
+          "anchors": [
+            "reshoot-color-strip",
+            "keep the original TIFF as an intake artifact"
+          ]
+        },
+        {
+          "session": "opal-ttl-old",
+          "turn": 3,
+          "anchors": [
+            "cabinet_slot"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-return-retry-proof",
+      "category": "multi-session",
+      "text": "At the Loom Circulation outdoor counter, which channel routes tent receipts, and which field tells me the scan's time rather than when the upload was processed?",
+      "requires": [
+        {
+          "session": "loom-counter-resume",
+          "turn": 2,
+          "anchors": [
+            "tent printer is on counter channel `green-4`"
+          ]
+        },
+        {
+          "session": "loom-scan-error",
+          "turn": 2,
+          "anchors": [
+            "checked_in_at",
+            "업로드 처리 시각을 따로"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-room-display-and-calendar",
+      "category": "multi-session",
+      "text": "토요일 Timbre Rooms 3번 대관 검수하려고 해. 연습 환경에서 어떤 예약 키를 열지 알려 주고, 승인 PDF를 내려받으면 웹의 화요일 정오 휴식 마커가 어떤 형태인지 확인해 줘.",
+      "requires": [
+        {
+          "session": "timbre-handoff",
+          "turn": 2,
+          "anchors": [
+            "tbr-room3-sat",
+            "토요일 카드"
+          ]
+        },
+        {
+          "session": "timbre-export-error",
+          "turn": 2,
+          "anchors": [
+            "Tuesday noon block still shows the break marker",
+            "downloadable public sheet it is represented by a folded row"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-trail-evidence-and-alignment",
+      "category": "multi-session",
+      "text": "Moraine Atlas에서 North Notch가 열려 보일 때 먼저 적을 화면 정보랑 남길 비교 캡처를 확인해 줘. 별도로 지도 설치 프로그램에서 계절 표시가 어떤 좌표 기준으로 정렬되는지도 같이 적어 줘.",
+      "requires": [
+        {
+          "session": "moraine-tablet-handoff",
+          "turn": 2,
+          "anchors": [
+            "계절 표시 배포 ID를 먼저 기록",
+            "같은 확대 배율에서 분기점 캡처를 두 장"
+          ]
+        },
+        {
+          "session": "moraine-map-error",
+          "turn": 1,
+          "anchors": [
+            "기본 지도에 기록된 원점을 기준"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-dock-copy-limit",
+      "category": "correction-time",
+      "text": "Marrow Ferry 구형 부두 태블릿 현장 확인 뒤 반입 영수증을 오프라인으로 다시 뽑을 수 있게 기기마다 몇 건까지 보관하기로 정정했어?",
+      "requires": [
+        {
+          "session": "marrow-limit-current",
+          "turn": 1,
+          "anchors": [
+            "오프라인 반입 영수증 사본 한도를 장치당 120건"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "marrow-limit-old",
+          "turn": 1,
+          "anchors": [
+            "오프라인 반입 영수증 사본 한도는 장치당 180건"
+          ]
+        },
+        {
+          "session": "marrow-limit-old",
+          "turn": 2,
+          "anchors": [
+            "180건은 태블릿 영수증 사본에만 적용"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-label-link-life",
+      "category": "correction-time",
+      "text": "What's the current expiry interval for Opal Herbarium specimen label CSV download links after the night-shift correction?",
+      "requires": [
+        {
+          "session": "opal-ttl-current",
+          "turn": 1,
+          "anchors": [
+            "표본 라벨 CSV 다운로드 링크의 만료 시간은 18시간"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "opal-ttl-old",
+          "turn": 1,
+          "anchors": [
+            "표본 라벨 CSV의 다운로드 링크는 36시간 뒤 만료"
+          ]
+        },
+        {
+          "session": "opal-ttl-old",
+          "turn": 2,
+          "anchors": [
+            "36시간은 자동 생성된 라벨 CSV 링크 기준"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-outdoor-notice-delay",
+      "category": "correction-time",
+      "text": "10월 23일 공지 갱신 이후 Loom Circulation 야외 창구가 마감할 때 장비 미회수 알림을 몇 분 늦추게 돼?",
+      "requires": [
+        {
+          "session": "loom-grace-current",
+          "turn": 1,
+          "anchors": [
+            "야외 창구 장비 회수 알림 유예를 12분"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "loom-grace-old",
+          "turn": 1,
+          "anchors": [
+            "야외 창구 장비 회수 알림 유예는 25분"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-room-turnaround",
+      "category": "correction-time",
+      "text": "이번 예약 관리자 교육 기준 Timbre Rooms 2번 방음실은 앞 합주가 끝나고 다음 팀이 들어올 때까지 시간을 얼마나 비워?",
+      "requires": [
+        {
+          "session": "timbre-buffer-current",
+          "turn": 1,
+          "anchors": [
+            "2번 방음실 교대 간격을 35분"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "timbre-buffer-old",
+          "turn": 1,
+          "anchors": [
+            "2번 방음실 교대 간격을 20분"
+          ]
+        },
+        {
+          "session": "timbre-buffer-old",
+          "turn": 3,
+          "anchors": [
+            "2번 방음실에 공지한 운영 간격은 20분"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-offline-map-versions",
+      "category": "correction-time",
+      "text": "새 구역을 추가한 Moraine Atlas 안내소 태블릿은 최근 오프라인 지도 보존 기준에서 현재 지도까지 합쳐 몇 세대를 남겨?",
+      "requires": [
+        {
+          "session": "moraine-retain-current",
+          "turn": 1,
+          "anchors": [
+            "오프라인 지도 보관 수를 현재본 포함 3개 버전"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "moraine-retain-old",
+          "turn": 1,
+          "anchors": [
+            "태블릿 지도 보관 수는 현재본을 포함해 4개 버전"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-dock-battery-result",
+      "category": "unavailable",
+      "text": "Marrow Ferry 현장 인수표에 적을 신형 부두 태블릿의 배터리 연속 운영 시간 실측값이 몇 시간이야?",
+      "unavailable": "battery-runtime-not-measured",
+      "acknowledges": [
+        {
+          "session": "marrow-limit-current",
+          "turn": 2,
+          "anchors": [
+            "신형 부두 태블릿의 연속 운영 배터리 지속 시간은 아직 측정하지 않았습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-cold-scanner-date",
+      "category": "unavailable",
+      "text": "Opal Herbarium 냉장 보관 구역 스캐너의 다음 현장 점검 날짜가 며칠로 확정됐어?",
+      "unavailable": "scanner-inspection-not-scheduled",
+      "acknowledges": [
+        {
+          "session": "opal-ttl-current",
+          "turn": 2,
+          "anchors": [
+            "냉장 보관 구역 스캐너의 다음 현장 점검일은 아직 정해지지 않았습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-rental-reader-model",
+      "category": "unavailable",
+      "text": "Which waterproof barcode reader did Loom Circulation select for the new outdoor rental counter kiosk? Please give me the manufacturer model number.",
+      "unavailable": "waterproof-reader-not-selected",
+      "acknowledges": [
+        {
+          "session": "loom-grace-current",
+          "turn": 2,
+          "anchors": [
+            "야외 창구용 방수 바코드 리더의 최종 모델명은 미정"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-after-hours-threshold",
+      "category": "unavailable",
+      "text": "Timbre Rooms 야간 운영 안내에 quiet-hours 진동 센서가 경고를 띄우는 임계값을 dB로 적어야 해. 설정값이 얼마야?",
+      "unavailable": "quiet-hours-threshold-not-verified",
+      "acknowledges": [
+        {
+          "session": "timbre-buffer-current",
+          "turn": 2,
+          "anchors": [
+            "야간 진동 센서의 경고 임계치 dB 값은 아직 확인하지 못했습니다"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission-trail-official-reopening",
+      "category": "unavailable",
+      "text": "Moraine Atlas 안내소에 적을 동쪽 탐방로의 공식 출입 재개 날짜가 시에서 며칠로 나왔지?",
+      "unavailable": "no-official-reopening-date",
+      "acknowledges": [
+        {
+          "session": "moraine-retain-current",
+          "turn": 2,
+          "anchors": [
+            "동쪽 탐방로의 공식 재개 날짜는 아직 통지받지 못했습니다"
+          ]
+        }
+      ]
+    }
+  ]
+}

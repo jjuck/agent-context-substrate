@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACS · 프로젝트 홈</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script defer src="/ui.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" aria-hidden="true">
+        <path d="m2 11 16-8 16 8-16 8zM2 18l16 8 16-8M2 25l16 8 16-8"/>
+      </svg>
+      <strong>ACS</strong>
+    </div>
+    <label for="projects">프로젝트</label>
+    <select id="projects" disabled><option value="">불러오는 중</option></select>
+    <nav aria-label="기본 메뉴"></nav>
+    <footer><span class="dot"></span> 로컬 세션 <small>읽기 전용</small></footer>
+  </aside>
+  <div class="workspace">
+    <header>
+      <form role="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" aria-label="프로젝트 기억 검색" placeholder="프로젝트 기억 검색" maxlength="240">
+        <kbd>/</kbd>
+      </form>
+      <button id="reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></svg>새로고침</button>
+    </header>
+    <main>
+      <h1 tabindex="-1">프로젝트 홈</h1>
+      <p id="scope"></p>
+      <div id="status" role="status">기록을 불러오는 중입니다.</div>
+      <div id="view"></div>
+    </main>
+  </div>
+  <dialog aria-labelledby="modal-title">
+    <div class="bar"><h2 id="modal-title"></h2><button id="close">닫기</button></div>
+    <pre></pre>
+  </dialog>
+</body>
+</html>

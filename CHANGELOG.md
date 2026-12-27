@@ -4,6 +4,29 @@ All notable changes to Agent Context Substrate are summarized here.
 
 ## Unreleased
 
+### Local console and migration
+
+- Inspect project tasks, evidence, wiki proposals and usage in the [read-only console](docs/LOCAL_UI.ko.md). Only loopback sessions can open masked sources, on explicit request.
+- Add [per-project migration and rollback](docs/MIGRATION.ko.md) with resumable private snapshots, query checks, ledger replay and fingerprint checks before restoring Markdown. Exclude backups from live wiki search. Global routing stays unchanged.
+
+### Evidence and session recovery
+
+- Rank each statement against the requested subject, environment, time, unit and status. Preserve each part of a comparison and distinguish observations from proposals, examples and missing results. Prefer the latest applicable source, including when exports arrive out of order.
+- Add bounded per-request extracts to new context packets. Keep repeated answers tied to the matching request and label nearby requests separately. Existing packets and numeric passage links stay readable. The derived conversation index rebuilds to v17 on first use.
+- Use `--workspace` to restrict retrieval and opening to the recorded folder. Check full directories when comparing revisions. Match verified project names and abbreviations without letting a folder hint override explicit evidence elsewhere.
+- Recheck saved links, titles, graph paths, proposals and recovery packets against the current evidence and approved corrections. Use `recall --include-history` to inspect earlier readings and `--per-session` to adjust the conversation limit.
+- Preserve confirmed decisions, conditions, identifiers and unfinished work in local summaries. Require supporting evidence for completion, skip duplicate progress at session start and mask local paths and network shares. Re-exporting may change evidence fingerprints.
+
+### Collection and verification
+
+- Add optional Codex SessionStart recovery and [ordered Stop auditing](docs/MEASUREMENTS.ko.md). Preserve existing collection restrictions on reinstall. Check workspace and session identity before export and omit excluded identifiers from new receipts.
+- Handle compressed and rotated Codex transcripts, distinguish missing threads from retryable failures and include zstd support in the Windows installation for Python 3.11–3.13.
+- Compare retrieval builds with interleaved timings and separate human review for answers, summaries, wiki and interface tasks. Detect changed inputs, attribution errors, unstable rankings and incomplete reports. See [quality checks](docs/QUALITY_VALIDATION.ko.md) and [live validation](docs/LIVE_VALIDATION.ko.md).
+- Add `scripts/benchmark_wiki.py --sweep` for partial and full rewrites. Keep optional input estimates separate from measured usage. Cost comparisons require matching tasks, verified quality, complete metering and comparable charges.
+- Include synthetic fixtures and verification tools in the source archive. Check installed metadata, entry points, hook assets and package bytes. Use `scripts/verify_install.py --pytest` to verify module locations before and after the test run.
+
+### Earlier changes in this development cycle
+
 - Reserve compiled wiki topics, trace corrections to quoted sections, block stale or conflicting drafts, and recover interrupted publication. Use `wiki-review` for local review history and paired human scoring.
 - Add optional input reservations, context profiles, resumable wiki checks and section rewrites. [Configuration and measurement](docs/WIKI_COST_REVIEW.ko.md).
 

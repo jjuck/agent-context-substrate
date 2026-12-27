@@ -22,7 +22,7 @@ def register_session_context_command(
         "session-context",
         help="Show the recovery brief a new session in a workspace would receive (read-only)",
         description=(
-            "Preview what the Claude Code SessionStart hook injects: the newest finalized recovery brief "
+            "Preview the recovery brief for Claude Code or opt-in Codex SessionStart. Select the latest work "
             "from a session whose working directory is --cwd or a folder inside it."
         ),
     )
@@ -31,7 +31,7 @@ def register_session_context_command(
     parser.add_argument("--exclude-session-id", default="", help="Skip this session id (the new session itself)")
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="Character budget for the context")
     parser.add_argument(
-        "--max-age-days", type=float, default=DEFAULT_MAX_AGE_DAYS, help="Ignore briefs finalized longer ago"
+        "--max-age-days", type=float, default=DEFAULT_MAX_AGE_DAYS, help="Ignore older sessions (finalization time for legacy exports)"
     )
     parser.add_argument("--json", action="store_true", help="Print the match and the rendered text as JSON")
 

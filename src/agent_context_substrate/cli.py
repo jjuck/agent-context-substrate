@@ -239,6 +239,21 @@ def _add_registration_argument(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-context-substrate")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    from .commands.migration import register as register_migration
+
+    register_migration(subparsers.add_parser("migration", help="Stage, review and switch a project's search route"))
+    ui = subparsers.add_parser("ui", help="Inspect local ACS records in a read-only browser console")
+    ui.set_defaults(uses_installed_paths=True)
+    ui.add_argument("--project-root")
+    ui.add_argument("--wiki-root")
+    ui.add_argument("--memory-project", help="Limit task navigation to one indexed project")
+    ui.add_argument("--port", type=int, default=0, help="Loopback port (default: automatic)")
+    ui.add_argument("--no-browser", action="store_true")
+    ui.add_argument("--json", nargs="?", const="overview",
+                    choices=["overview", "memory", "evidence", "reviews", "review", "review-evidence", "operations"],
+                    help="Print a console query and exit (default: overview)")
+    ui.add_argument("--item", default="", help="Record ID for a JSON detail query")
+    ui.add_argument("--query", default="", help="Filter memory metadata in a JSON query")
 
     register_artifact_commands(subparsers, add_project_root_argument=_add_project_root_argument)
     register_atom_revision_commands(subparsers, add_project_root_argument=_add_project_root_argument)
@@ -876,19 +891,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     recall_parser.add_argument("query", nargs="*", help="Question or key words")
     recall_parser.add_argument("--open", metavar="REF", help="Show a found passage with the text around it")
+    recall_parser.add_argument(
+        "--workspace", metavar="DIR",
+        help="Limit to this exact recorded absolute directory. Repeat when opening a passage.",
+    )
     recall_parser.add_argument("--limit", type=int, default=5, help="Conversation passages to show")
+    recall_parser.add_argument(
+        "--per-session", type=int, help="Maximum passages from one conversation within --limit (default: 2)",
+    )
+    recall_parser.add_argument(
+        "--include-history", action="store_true", help="Include older measurements and corrected or withdrawn passages",
+    )
     recall_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     _add_installed_path_arguments(recall_parser)
 
     search_parser = subparsers.add_parser("search-knowledge", help="Search wiki, packets, recovery, graph, and optional raw messages")
     search_parser.add_argument("--query", required=True, help="Search query")
+    search_parser.add_argument(
+        "--workspace", metavar="DIR",
+        help="Search conversations and verified request summaries from this exact recorded absolute directory. "
+        "Repeat on expand-hit.",
+    )
     search_parser.add_argument("--context-profile", choices=("standard", "deep"), help="Estimate 1500 or 4000 tokens for local search results")
     search_parser.add_argument("--memory-project", help="Opt in to project-scoped task and evidence retrieval")
+    search_parser.add_argument("--rollout-project", help="Follow a reviewed project migration or its guarded fallback")
     search_parser.add_argument("--memory-stage", choices=["tree", "relations", "episodes"])
     search_parser.add_argument("--context-chars", type=int, help="Shared title and snippet budget for scoped search")
     search_parser.add_argument("--context-tokens", type=int, help="Conservative UTF-8 byte bound on scoped JSON output")
     search_parser.add_argument("--mode", choices=["knowledge", "recovery", "graph", "conversation"], default="knowledge")
     search_parser.add_argument("--limit", type=int, default=5)
+    search_parser.add_argument(
+        "--per-session", type=int, help="Maximum passages per session in conversation mode (default: 2)",
+    )
     search_parser.add_argument("--include-raw", action="store_true", help="Include raw Hermes state.db messages")
     search_parser.add_argument("--graph-depth", type=int, default=0)
     search_parser.add_argument(
@@ -903,7 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument(
         "--include-history",
         action="store_true",
-        help="Also return atoms that approved revisions superseded, retracted or tombstoned",
+        help="Keep earlier measurements and include atoms superseded, retracted or tombstoned by approved revisions",
     )
     search_parser.add_argument(
         "--backend",
@@ -933,9 +967,13 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--as-of", help="Read a historical project graph at this ISO time")
 
     expand_parser = subparsers.add_parser("expand-hit", help="Expand a retrieval hit id into full content")
+    expand_parser.add_argument(
+        "--workspace", metavar="DIR", help="Repeat the exact recorded absolute directory used for scoped search",
+    )
     expand_parser.add_argument("--memory-project", help="Resolve scoped episode pointers or linked legacy atom IDs")
     expand_parser.add_argument("--as-of", help="ISO time for project and Atom history")
     expand_parser.add_argument("--revision", type=int, help="Project mapping revision")
+    expand_parser.add_argument("--include-history", action="store_true", help="Open corrected or withdrawn evidence")
     expand_parser.add_argument("--hit-id", required=True, help="Retrieval hit id from search-knowledge")
     expand_parser.add_argument("--json", action="store_true", help="Print JSON detail instead of content")
     _add_installed_path_arguments(expand_parser)
@@ -948,8 +986,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "uses_installed_paths", False):
         root = resolve_project_root(args.project_root)
-        args.wiki_root = str(resolve_wiki_root(args.wiki_root, project_root=root, default=default_wiki_root()))
+        if getattr(args, "workspace", None) is None:
+            args.wiki_root = str(resolve_wiki_root(args.wiki_root, project_root=root, default=default_wiki_root()))
+        else:
+            args.wiki_root = args.wiki_root or default_wiki_root()
         args.project_root = str(root)
+
+    if args.command == "ui":
+        from .ui import run
+        return run(args)
 
     if args.command == "init-wiki":
         return handle_init_wiki_command(args=args)
@@ -1055,6 +1100,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "search-knowledge":
         return handle_search_knowledge_command(args=args)
+
+    if args.command == "migration":
+        from .commands.migration import handle_migration
+
+        return handle_migration(args)
 
     if args.command == "memory-index":
         from .commands.memory import handle_memory_index

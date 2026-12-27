@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .local_path_redaction import redact_local_paths
 from .token_telemetry import TokenAttempt
 
 
@@ -22,13 +23,6 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}")
 _COMMON_KEY_RE = re.compile(r"\b(?:sk|pk|ghp|gho|github_pat|xoxb|xoxp)-[A-Za-z0-9_\-]{8,}\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_WINDOWS_ABSOLUTE_PATH_RE = re.compile(
-    r"\b[A-Za-z]:[\\/](?:[^\\/\s,;:'\"<>|]+[\\/])*[^\\/\s,;:'\"<>|]+(?: [^\\/\s,;:'\"<>|]+)*"
-)
-_UNIX_ABSOLUTE_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9+.:/\-])/(?:[^/\s,;:'\"<>|]+(?: [^/\s,;:'\"<>|]+)*\/)*[^/\s,;:'\"<>|]+(?: [^/\s,;:'\"<>|]+)*"
-)
-_LOCAL_PATH_REDACTION = "<REDACTED_LOCAL_PATH>"
 
 _SYSTEM_PROMPT = """You are the Agent Context Substrate summarizer.
 Return strict JSON only. Do not include markdown fences or explanations.
@@ -237,15 +231,9 @@ def _redact_secret_like_values(value: object, *, path_policy: str = "redact") ->
 
 
 def _redact_secret_string(text: str, *, path_policy: str = "redact") -> str:
+    if path_policy == "redact":
+        text = redact_local_paths(text)
     redacted = _SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=<REDACTED_SECRET>", text)
     redacted = _BEARER_RE.sub("Bearer <REDACTED_SECRET>", redacted)
     redacted = _COMMON_KEY_RE.sub("<REDACTED_SECRET>", redacted)
-    redacted = _EMAIL_RE.sub("<REDACTED_EMAIL>", redacted)
-    if path_policy == "redact":
-        redacted = _redact_local_paths(redacted)
-    return redacted
-
-
-def _redact_local_paths(text: str) -> str:
-    redacted = _WINDOWS_ABSOLUTE_PATH_RE.sub(_LOCAL_PATH_REDACTION, text)
-    return _UNIX_ABSOLUTE_PATH_RE.sub(_LOCAL_PATH_REDACTION, redacted)
+    return _EMAIL_RE.sub("<REDACTED_EMAIL>", redacted)

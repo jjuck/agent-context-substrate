@@ -3,27 +3,29 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from .artifact_archive import ARCHIVE_READ_ERRORS, archive_path_for, artifact_exists, read_artifact_text
-from .atom_lifecycle import inactive_atom_refs
-from .atoms import atom_content_key
+from .artifact_archive import ARCHIVE_READ_ERRORS, archive_path_for, artifact_exists, read_resolved_artifact_text
 from .derived_indexes import _atomic_write
 from .paths import HarnessPaths
 from .process_lock import InterProcessFileLock
-from .retrieval_atoms import find_atom_rows
+from .retrieval_atoms import find_atom_rows, verified_atom_key
 from .retrieval_ids import decode_hit_id, encode_hit_id
 from .retrieval_types import RetrievalHit, RetrievalHitDetail
 from .safe_paths import is_safe_project_artifact_path, safe_artifact_stem, safe_child_path
 from .session_start import _normalized_parts, _is_same_or_inside
 from .topic_map import TOPIC_MAP_SCHEMA_VERSION, TopicMap, TopicMapEdge, TopicMapNode
+from .withdrawals import WithdrawnSession, reviewed_evidence
 
 SOURCES = {"codex": "raw/codex", "claude-code": "raw/claude", "hermes": ""}
 REF_PREFIX = {"codex": "codex-thread", "claude-code": "claude-session", "hermes": "hermes-session"}
+MESSAGE_FIELDS = ("id", "role", "content", "timestamp")
+RECOVERY_FIELDS = ("tool_name", "is_error", "phase")
 Json = dict[str, Any]
 
 
@@ -66,21 +68,30 @@ def _history(root: Path, project: str) -> list[Json]:
     return document["versions"]
 
 
-def _session_rows(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
+def _session_rows(
+    root: Path, episode: Json, aliases: list[str], *, directories: dict[str, Path] | None = None,
+    workspace_parts: Callable[[str], tuple[str, ...]] = _parts,
+) -> tuple[str, list[Json]]:
     source = episode["source"]
     if source not in SOURCES:
         raise ValueError("unsupported source")
-    directory = root / "data/exports" / SOURCES[source]
-    path = safe_child_path(directory, _id(episode["session_id"]), ".json")
+    # The approved export directory is stable within one lookup. Resolve
+    # every individual file and open only the form that passed the check.
+    directory = directories.get(source) if directories is not None else None
+    if directory is None:
+        directory = (root / "data/exports" / SOURCES[source]).resolve()
+        if not is_safe_project_artifact_path(directory, root, "data", "exports"):
+            raise PermissionError("unsafe export directory")
+        if directories is not None:
+            directories[source] = directory
+    path = directory / (_id(episode["session_id"]) + ".json")
     actual = path if path.is_file() else archive_path_for(path)
-    if (
-        not is_safe_project_artifact_path(actual, root, "data", "exports")
-        or actual.resolve().parent != directory.resolve()
-    ):
+    resolved = actual.resolve()
+    if resolved.parent != directory or resolved.name != actual.name:
         raise PermissionError("unsafe export")
-    if not actual.is_file():
+    if not resolved.is_file():
         return "missing", []
-    raw = json.loads(read_artifact_text(path))
+    raw = json.loads(read_resolved_artifact_text(resolved))
     header = raw["session"]
     # Hermes stores the channel (e.g. telegram) as the session source.
     adapter = header["source"] if header["source"] in {"codex", "claude-code"} else "hermes"
@@ -89,18 +100,27 @@ def _session_rows(root: Path, episode: Json, aliases: list[str]) -> tuple[str, l
     if not header.get("cwd") and source != "hermes":
         return "restricted", []
     if header.get("cwd"):
-        cwd = _parts(header.get("cwd"))
-        if not any(_is_same_or_inside(cwd, _parts(alias)) for alias in aliases):
+        cwd = workspace_parts(header["cwd"])
+        if not any(_is_same_or_inside(cwd, workspace_parts(alias)) for alias in aliases):
             return "restricted", []
     messages = raw["messages"]
     ids = [m["id"] for m in messages]
-    if len(ids) != len(set(ids)):
+    if any(type(mid) is not int for mid in ids) or len(ids) != len(set(ids)):
         return "ambiguous", []
     return ("archived" if actual != path else "ok"), messages
 
 
-def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Json]]:
-    status, messages = _session_rows(root, episode, aliases)
+def _range(
+    root: Path,
+    episode: Json,
+    aliases: list[str],
+    *,
+    recovery_fields: bool = False,
+    withdrawal: WithdrawnSession | None = None,
+    directories: dict[str, Path] | None = None,
+    workspace_parts: Callable[[str], tuple[str, ...]] = _parts,
+) -> tuple[str, list[Json]]:
+    status, messages = _session_rows(root, episode, aliases, directories=directories, workspace_parts=workspace_parts)
     if not messages:
         return status, []
     ids = [m["id"] for m in messages]
@@ -109,12 +129,18 @@ def _range(root: Path, episode: Json, aliases: list[str]) -> tuple[str, list[Jso
     rows = messages[ids.index(episode["start"]) : ids.index(episode["end"]) + 1]
     if not rows:
         return "missing", []
-    selected = [{k: row.get(k) for k in ("id", "role", "content", "timestamp")} for row in rows]
+    if withdrawal:
+        hidden = withdrawal.hidden_ids((row["id"], str(row.get("content") or "")) for row in messages)
+        if any(row["id"] in hidden for row in rows):
+            return "withdrawn", []
+    fields = (*MESSAGE_FIELDS, *RECOVERY_FIELDS) if recovery_fields else MESSAGE_FIELDS
+    selected = [{k: row.get(k) for k in fields} for row in rows]
     return status, selected
 
 
 def _fingerprint(episode: Json, rows: list[Json]) -> str:
-    data = [episode["source"], episode["session_id"], rows]
+    # Recovery metadata is optional and outside the original sealed schema.
+    data = [episode["source"], episode["session_id"], [{k: row[k] for k in MESSAGE_FIELDS} for row in rows]]
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -150,7 +176,10 @@ def _atom_key(root: Path, ref: str, episode: Json, rows: list[Json], *, catalog=
         or not evidence.issubset({m["id"] for m in rows})
     ):
         raise ValueError("atom must have matching session and message evidence")
-    return atom.get("content_key") or atom_content_key(kind, atom.get("text") or atom["name"])
+    key = verified_atom_key(kind, atom)
+    if not key:
+        raise ValueError("atom statement missing or inconsistent with content key")
+    return key
 
 
 def _entries(items: list[Json]) -> dict[str, Json]:
@@ -369,6 +398,16 @@ def _hit(project: str, key: str, revision: int | None = None) -> str:
     return encode_hit_id({"source_type": "episode", "project_id": project, "episode_id": key, "revision": revision})
 
 
+def _task_title(version: Json, key: str, withdrawals: dict[str, WithdrawnSession]) -> str:
+    task = version["tasks"][key]
+    title = task["title"]
+    for episode_id in task["episodes"]:
+        source = withdrawals.get(version["episodes"][episode_id]["session_id"])
+        if source and source.matches_text(title):
+            return key
+    return title
+
+
 def memory_index(root: Path, project: str, *, rebuild: bool = False, as_of: str | None = None) -> Json:
     """Build a scoped TopicMap view, kept separate from the unscoped search graph."""
     if rebuild:
@@ -382,7 +421,22 @@ def _build_index(root: Path, project: str, *, rebuild: bool, as_of: str | None =
     if version is None:
         raise ValueError("no project revision at this time")
     reverse = _reverse(version)
-    inactive = inactive_atom_refs(HarnessPaths(project_root=root), as_of=as_of)
+    paths = HarnessPaths(project_root=root)
+    withdrawals, inactive = reviewed_evidence(paths, as_of=as_of)
+    historical = set()
+    for key, episode in version["episodes"].items():
+        if inactive.intersection(episode["atoms"]):
+            historical.add(key)
+            continue
+        withdrawal = withdrawals.get(episode["session_id"])
+        if withdrawal is None:
+            continue
+        try:
+            _, rows = _range(root, episode, version["aliases"], withdrawal=withdrawal)
+            if not rows or _fingerprint(episode, rows) != episode["fingerprint"]:
+                historical.add(key)
+        except (ValueError, KeyError, TypeError, *ARCHIVE_READ_ERRORS):
+            historical.add(key)
     nodes, edges = {}, []
 
     def node(key, title, **metadata):
@@ -398,22 +452,23 @@ def _build_index(root: Path, project: str, *, rebuild: bool, as_of: str | None =
         if topic and "topic:" + topic not in nodes:
             node("topic:" + topic, topic)
             edge(parent, "topic:" + topic, "contains_topic")
-        node("task:" + task, data["title"])
+        node("task:" + task, _task_title(version, task, withdrawals))
         edge("topic:" + topic if topic else parent, "task:" + task, "contains_task")
         for key in data["episodes"]:
-            edge("task:" + task, "episode:" + key, "references")
+            edge("task:" + task, "episode:" + key, "references", "historical" if key in historical else "active")
     for key, episode in version["episodes"].items():
+        status = "historical" if key in historical else "active"
         session = f"session:{episode['source']}:{episode['session_id']}"
         node(session, episode["session_id"])
         node("episode:" + key, key, hit_id=_hit(project, key, version["revision"]), **episode)
-        edge(session, "episode:" + key, "contains_episode")
+        edge(session, "episode:" + key, "contains_episode", status)
         for ref in episode["atoms"]:
             node(ref, ref)
-            edge(ref, "episode:" + key, "supported_by", "historical" if ref in inactive else "active")
+            edge(ref, "episode:" + key, "supported_by", status)
     for relation in version.get("relations", []):
         meta = dict(relation["metadata"])
-        proof = version["episodes"].get(meta["evidence"])
-        if proof and inactive.intersection(proof["atoms"]):
+        target = relation["target"]
+        if meta["evidence"] in historical or (target.startswith("episode:") and target[8:] in historical):
             meta["status"] = "historical"
         edges.append(TopicMapEdge(relation["source"], relation["target"], relation["type"], meta))
     graph = TopicMap(TOPIC_MAP_SCHEMA_VERSION, list(nodes.values()), edges)
@@ -432,7 +487,13 @@ def _build_index(root: Path, project: str, *, rebuild: bool, as_of: str | None =
 
 
 def expand_memory(
-    root: Path, project: str, hit_id: str, *, as_of: str | None = None, revision: int | None = None
+    root: Path,
+    project: str,
+    hit_id: str,
+    *,
+    as_of: str | None = None,
+    revision: int | None = None,
+    recovery_fields: bool = False,
 ) -> RetrievalHitDetail:
     """Resolve exclusively through this project's sealed records. Never trust paths in a hit."""
     version = _version(root, project, revision, as_of)
@@ -514,10 +575,14 @@ def expand_memory(
         "provenance": sorted(episode["atoms"]),
     }
     try:
-        inactive = inactive_atom_refs(HarnessPaths(project_root=root), as_of=as_of)
+        paths = HarnessPaths(project_root=root)
+        withdrawals, inactive = reviewed_evidence(paths, as_of=as_of)
         if inactive.intersection(episode["atoms"]):
             return result("withdrawn", **details)
-        status, rows = _range(root, episode, version["aliases"])
+        withdrawal = withdrawals.get(episode["session_id"])
+        status, rows = _range(
+            root, episode, version["aliases"], recovery_fields=recovery_fields, withdrawal=withdrawal
+        )
         if not rows:
             return result(status, **details)
         if _fingerprint(episode, rows) != episode["fingerprint"]:

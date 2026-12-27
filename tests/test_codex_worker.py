@@ -155,6 +155,40 @@ def test_worker_completes_a_durable_job_with_captured_fingerprint_args(tmp_path:
     assert watcher_state["thread-1"]["rollout_path"].endswith("rollout-thread-1.jsonl")
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_worker_drops_a_restricted_source_without_retry_or_receipt(tmp_path: Path, replaced):
+    from agent_context_substrate.codex_source import CodexWorkspaceMismatch
+
+    root, plugin, home = tmp_path / "approved", tmp_path / "plugin", tmp_path / "codex"
+    config = _write_config(plugin, project_root=root, wiki_root=tmp_path / "wiki",
+                           codex_home=home, workspace_scope="restricted")
+    path = _write_rollout(home, "thread-one")
+    header = {"type": "session_meta", "payload": {"id": "thread-one", "cwd": str(root)}}
+    path.write_text(json.dumps(header) + "\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    queue = CodexJobQueue(default_codex_jobs_path(root))
+    job_id = _enqueue(queue, config=config, codex_home=home, thread_id="thread-one")
+    if replaced:
+        header["payload"]["cwd"] = str(tmp_path / "excluded")
+        path.write_text(json.dumps(header) + "\n", encoding="utf-8")
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        return CodexHookCommandRunnerResult(
+            returncode=CodexWorkspaceMismatch.exit_code, stderr=CodexWorkspaceMismatch.marker + "\n",
+        )
+
+    result = run_codex_worker(plugin_root=plugin, command_runner=runner)
+    assert len(calls) == (0 if replaced else 1)
+    assert result.retried_count == result.refreshed_count == result.dead_letter_count == 0
+    assert queue.get(job_id).status == "completed"
+    assert not (root / "data/index/codex_watcher_state.json").exists()
+    log = (root / "data/index/codex_hook_events.jsonl").read_text(encoding="utf-8")
+    events = [json.loads(line) for line in log.splitlines()]
+    assert events[-1]["status"] == "skipped" and events[-1]["workspace_excluded"]
+    assert not any(event["status"] == "finalized" for event in events)
+
+
 def test_worker_exits_cleanly_when_another_singleton_owns_the_lock(tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     project_root = tmp_path / "project"

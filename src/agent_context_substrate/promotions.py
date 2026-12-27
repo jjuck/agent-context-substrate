@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from .atoms import ClaimAtom
+from .atoms import ClaimAtom, atom_content_key
 from .wiki_intent import WikiPageIntent
 
 
@@ -23,6 +23,7 @@ class PromotionCandidate:
     language: str | None = None
     page_type: str | None = None
     placement_reason: str | None = None
+    evidence_atom_keys: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def page_intent(self) -> WikiPageIntent:
@@ -55,6 +56,8 @@ class PromotionCandidate:
             payload["page_type"] = self.page_type
         if self.placement_reason is not None:
             payload["placement_reason"] = self.placement_reason
+        if self.evidence_atom_keys:
+            payload["evidence_atom_keys"] = self.evidence_atom_keys
         return payload
 
     @classmethod
@@ -74,6 +77,7 @@ class PromotionCandidate:
             language=_optional_string(payload.get("language")),
             page_type=_optional_string(payload.get("page_type")),
             placement_reason=_optional_string(payload.get("placement_reason")),
+            evidence_atom_keys=read_evidence_atom_keys(payload),
         )
 
 
@@ -98,9 +102,20 @@ def propose_promotion_candidates(*, packet_id: str, claims: list[ClaimAtom]) -> 
                 language=intent.language,
                 page_type=intent.page_type,
                 placement_reason=intent.placement_reason,
+                evidence_atom_keys={f"claim:{claim.atom_id}": [atom_content_key("claim", claim.text)]},
             )
         )
     return candidates
+
+
+def read_evidence_atom_keys(payload: dict) -> dict[str, list[str]]:
+    raw = payload.get("evidence_atom_keys")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        ref: [key for key in keys if isinstance(key, str) and key]
+        for ref, keys in raw.items() if isinstance(ref, str) and isinstance(keys, list)
+    }
 
 
 def render_promotion_candidates_markdown(*, packet_id: str, candidates: list[PromotionCandidate]) -> str:

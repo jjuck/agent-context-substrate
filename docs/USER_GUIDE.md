@@ -177,6 +177,8 @@ Claude Code도 같은 Stop hook, durable queue, worker 흐름을 따릅니다(`d
 
 ## 5. 맥락 검색·복구
 
+Codex 새 세션에 복구 요약을 선택적으로 추가할 수 있습니다. 적용 중인 ACS `local_config.json`에 JSON 불리언 값 `"codex_session_start_enabled": true`를 설정하세요. ACS가 설치된 전용 Python으로 `"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"`를 실행하는 `SessionStart` 훅을 `startup` 조건으로 등록하세요. 설치 과정에서 이 훅을 자동 등록하거나 신뢰하지 않습니다. 제한 범위에서는 새 세션의 작업 폴더나 하위 폴더에서 가장 최근의 적격 복구 요약을 읽으며, 현재 세션과 기본 14일보다 오래된 작업은 제외합니다. 요약은 모델 문맥에 추가되며 원장과 위키는 그대로 유지됩니다. [Windows 설정 상세 절차](./WINDOWS_CODEX_APP_SETUP.ko.md#선택적-codex-sessionstart-복구) · [격리 CLI 검증 절차](./CODEX_CLI_SMOKE.ko.md)
+
 설치된 CLI를 각 shell에서 사용하세요. 아래 예시는 POSIX 줄 이어쓰기 기준입니다.
 
 ```bash
@@ -190,6 +192,19 @@ agent-context-substrate expand-hit \
 검색 결과의 `hit_id`를 복사하세요. 복구 브리프에는 `--mode recovery`, 관계 탐색에는 `--mode graph`를 사용합니다. `--limit`, `--json`으로 결과를 조정합니다. `--include-raw`는 Hermes 원본 메시지를 포함하는 옵션이며 Codex home을 임의로 스캔하는 옵션이 아닙니다. Raw-message hit는 snippet/provenance를 제공하며 전체 확장은 비활성화되어 있습니다.
 
 검색은 wiki 페이지, export된 packet, recovery 및 지원되는 artifact를 읽습니다. Codex 근거는 export를 통해 사용할 수 있습니다. 검색과 확장은 Obsidian을 수정하지 않습니다. 기본 제외 wiki 폴더는 `.obsidian/`, `_system/`, `90 보관/`입니다.
+
+작업을 이어갈 때는 프로젝트명과 필요한 항목을 함께 적으세요. 예를 들어 “Zephyr에서 남은 점검은 어디부터야?”처럼 물을 수 있습니다. 영문 약칭과 반복된 한글 제목은 원문에서 작업 폴더를 하나로 확인할 수 있을 때만 보조 단서로 씁니다. 과거의 철회된 판단도 확인하려면 `--include-history`를 사용하세요.
+
+같은 이름의 프로젝트가 여러 개라면 기록 당시의 작업 폴더를 `--workspace`로 지정하세요. 폴더와 하위 폴더는 별개입니다. 대화 원문이나 원문과 대조한 요청별 요약만 사용하고, 폴더가 불분명한 자료와 위키는 제외합니다. 훅 수집 범위는 유지됩니다.
+
+```powershell
+$workspace = (Get-Location).Path
+agent-context-substrate recall "최근 결정" --workspace $workspace
+agent-context-substrate search-knowledge --workspace $workspace --query "수집 상태" --json
+agent-context-substrate expand-hit --workspace $workspace --hit-id "<HIT_ID>"
+```
+
+이력은 `--include-history`로 확인합니다. `recall --open`과 `expand-hit`에도 같은 폴더를 지정하세요. [범위와 검증 방법](PIPELINE.md#같은-이름의-작업-폴더-구분)
 
 ## 6. 선택적 V2 summary → claim → 검토한 wiki patch
 

@@ -266,7 +266,7 @@ def test_restricted_and_ambiguous_ranges_do_not_disclose_content(tmp_path, proje
     def deny(_):
         raise PermissionError("denied")
 
-    monkeypatch.setattr("agent_context_substrate.memory_pointers.read_artifact_text", deny)
+    monkeypatch.setattr("agent_context_substrate.memory_pointers.read_resolved_artifact_text", deny)
     restricted = resolve(tmp_path, "episode:test")
     assert restricted.metadata["status"] == "restricted" and not restricted.content
 

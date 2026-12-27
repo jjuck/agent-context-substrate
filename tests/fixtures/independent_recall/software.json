@@ -1,0 +1,929 @@
+{
+  "sessions": [
+    {
+      "id": "aq-stage",
+      "workspace": "alderqueue",
+      "at": "2026-11-02T09:35:00+09:00",
+      "title": "Investigate duplicate delivery before Tuesday deployment",
+      "turns": [
+        [
+          "어제 처리된 작업이 대기열에 또 떴어. 재실행 전 staging 쪽 로그부터 보자.",
+          "The staging worker `wrk-stg-19` committed the invoice row and exited before it acknowledged the receipt. The broker redelivered the same job after the visibility window expired. The second execution did not create another invoice because the database rejected the duplicate."
+        ],
+        [
+          "배포 설정 검토에 남길 값 있어?",
+          "My first pass kept `renew_every_ms: 45000` in `charts/alderqueue/values-staging.yaml`. I copied it from the previous chart before checking the lease length on the new broker profile."
+        ]
+      ]
+    },
+    {
+      "id": "bf-field",
+      "workspace": "basinforms",
+      "at": "2026-11-02T15:25:00+09:00",
+      "title": "Offline handover tablet rehearsal",
+      "turns": [
+        [
+          "현장 점검 담당자랑 구내망 없는 구간 테스트한 거 정리해 줘.",
+          "The crew used tablet profile `field-demo-07` and filled out a six-photo inspection in airplane mode. The draft stayed on the tablet after a force close. They used the same profile throughout the rehearsal."
+        ],
+        [
+          "첫 시연 때 연결 돌아오면 전송을 자동으로 하던데 이대로 보여 줘도 돼?",
+          "For the first rehearsal the prototype submitted queued forms automatically on reconnect. I documented that as the expected demo flow before the compliance walkthrough."
+        ]
+      ]
+    },
+    {
+      "id": "sg-midnight",
+      "workspace": "shoregrid",
+      "at": "2026-11-02T17:20:00+09:00",
+      "title": "Investigate counts jumping at local midnight",
+      "turns": [
+        [
+          "서부 센터에서 센서 건수 보고서가 하루 어긋난다는데 재현했어?",
+          "The site `dune-yard` uses `America/Los_Angeles`. Its `2026-11-01T06:12:00Z` event landed under November 1 in Daily overview, even though it was still October 31 at the site. The stored event time was correct; the report used UTC day boundaries."
+        ],
+        [
+          "UI 숫자만 틀려? CSV도 고객이 써.",
+          "I saw it in the Daily overview first. The export runs in a separate worker, so I opened a CSV follow-up before claiming that path had the same cause."
+        ]
+      ]
+    },
+    {
+      "id": "fr-pixel",
+      "workspace": "fernrender",
+      "at": "2026-11-03T08:55:00+09:00",
+      "title": "Baseline Korean glyph drift on macOS",
+      "turns": [
+        [
+          "릴리스 스크린샷에서 한글 문구 왼쪽이 살짝 밀렸던데 재현 조건 남겨 줘.",
+          "The drift appeared in the Korean fixture `settings-clock-ko.json` on the macOS runner at 28 px. The change moved the first visible mark by one pixel with the system fallback font. The Linux PNG from the same input did not move."
+        ],
+        [
+          "Snapshot 갈아끼우기 전에 같은 환경에서 비교할 수 있게 명령도 적어 줘.",
+          "I used `fern snapshot --scene settings-clock-ko --size 28 --text-hinting=light` against the current golden PNG. The old snapshot stays in the review attachment for comparison."
+        ]
+      ]
+    },
+    {
+      "id": "ed-watcher",
+      "workspace": "emberdesk",
+      "at": "2026-11-03T10:20:00+09:00",
+      "title": "Windows workspace moves with existing recent entries",
+      "turns": [
+        [
+          "D에서 E로 작업 폴더 옮겼더니 최근 목록에서 열리는데 새 파일은 못 따라와. 왜 그래?",
+          "The recent entry reopened via the moved folder picker, but the watcher retained the cached path from `workspace.toml`. I reproduced it by moving `E:\\Examples\\NovaDesk` back to `D:\\Examples\\NovaDesk` while Emberdesk was closed."
+        ],
+        [
+          "그 상태에서 실제 파일 저장은 어디로 가?",
+          "Manual saves follow the reopened folder path. The stale list came from file notifications only; I did not see manual saves go to the old directory."
+        ]
+      ]
+    },
+    {
+      "id": "aq-token",
+      "workspace": "alderqueue",
+      "at": "2026-11-03T13:05:00+09:00",
+      "title": "Keep invoice retries idempotent",
+      "turns": [
+        [
+          "새 consumer에서도 중복 방지 키 포맷을 그대로 쓰는 이유가 뭐야?",
+          "An invoice resend can get a new broker receipt without changing the work. If the receipt goes into the token, the replay bypasses the database guard. The identity should stay tied to the task ID and invoice revision."
+        ],
+        [
+          "코드 보는 중인데 조립하는 쪽을 못 찾겠네.",
+          "Start at `dedupe_token_for` in `alderqueue/worker/redelivery_key.py`. It joins the task ID to the invoice revision; the receipt stays in the acknowledgment path."
+        ]
+      ]
+    },
+    {
+      "id": "sg-tz",
+      "workspace": "shoregrid",
+      "at": "2026-11-03T16:05:00+09:00",
+      "title": "Choose time zone storage and aggregation behavior",
+      "turns": [
+        [
+          "시간대 바꾸는 거면 적재 시각도 현지 날짜로 넣어 두는 게 빠르지 않나?",
+          "We store UTC timestamps once and group at query time using the reporting site's IANA zone. On the autumn clock change, 01:30 occurs twice locally; storing the wall-clock string alone would discard which occurrence an event belongs to."
+        ],
+        [
+          "장비 site 옮기면 어느 기준으로 보여 줘?",
+          "Apply the site chosen in the report filter. Asset assignments are a separate ledger and do not rewrite historical event timestamps."
+        ]
+      ]
+    },
+    {
+      "id": "bf-merge",
+      "workspace": "basinforms",
+      "at": "2026-11-04T09:50:00+09:00",
+      "title": "Review local draft restore",
+      "turns": [
+        [
+          "After reopening the form I see an old note under the current attachment. 어디부터 보면 될까?",
+          "Check `mergeDraftFromDevice` in `src/drafts/rehydrate.ts`. It chooses the note whose draft revision matches the attachment record; the mismatch I found came from a pre-migration fixture with revision 0."
+        ],
+        [
+          "이미 서명된 PDF도 같은 방식으로 새 메모를 합치면 되잖아?",
+          "Keep the signed PDF byte-for-byte. The inspection signature refers to that archived revision, so a changed note belongs to a new unsigned draft followed by another sign-off."
+        ]
+      ]
+    },
+    {
+      "id": "ed-save",
+      "workspace": "emberdesk",
+      "at": "2026-11-04T14:45:00+09:00",
+      "title": "Settle the atomic save behavior",
+      "turns": [
+        [
+          "앱 강제 종료 대응한다고 임시파일을 AppData 한 군데로 모으면 안 되나?",
+          "Keep the temporary save file beside the document. The final rename can replace the document atomically within the same volume, whereas a central AppData temp directory may put the two files on different volumes."
+        ],
+        [
+          "Got it. recovery에 남는 파일 이름은 어떻게 구분해?",
+          "An interrupted atomic save leaves a sibling named `.emberdesk-write-<id>.tmp`. Recovery only lists it after comparing timestamps against the document."
+        ]
+      ]
+    },
+    {
+      "id": "fr-cluster",
+      "workspace": "fernrender",
+      "at": "2026-11-04T16:15:00+09:00",
+      "title": "Shape combining marks as a single fallback cluster",
+      "turns": [
+        [
+          "분리된 모음만 폰트가 바뀌는 건 어디서 디버깅하지?",
+          "Break in `shapeFallbackRun` in `engine/text/fallback_shape.cc`. It selects a fallback face for the whole grapheme cluster, including combining marks, before calling the shaper."
+        ],
+        [
+          "네가 추가한 회귀 케이스도 한글이야?",
+          "The automated case is `fallback_cluster_joins_marks.spec.cc`, fixture `viet-tones`, which uses decomposed Vietnamese vowels. Korean snapshots stay in the visual test jobs."
+        ]
+      ]
+    },
+    {
+      "id": "aq-ci",
+      "workspace": "alderqueue",
+      "at": "2026-11-05T10:25:00+09:00",
+      "title": "Force a worker exit in CI",
+      "turns": [
+        [
+          "리뷰어가 일반 retry 말고 kill 타이밍을 놓치고 있다고 해. CI에서 그 구간을 재현할 수 있나?",
+          "I added `test_exit_after_commit_before_ack` to `.github/workflows/worker-faults.yml`. The fault hook kills the worker after commit and leaves the broker receipt unacknowledged. The restarted worker sees the same invoice ID, and the database still contains one row."
+        ],
+        [
+          "Build 184에서 그거 돌아간 거 맞아? Badge가 한동안 그대로였는데.",
+          "Build 184 only ran the lint workflow. Build 187 ran the worker fault job on the broker container and the new test passed."
+        ]
+      ]
+    },
+    {
+      "id": "fr-pack",
+      "workspace": "fernrender",
+      "at": "2026-11-05T11:35:00+09:00",
+      "title": "Decide what goes into the desktop bundle",
+      "turns": [
+        [
+          "Why did you include `font-map.json` instead of copying the system families into the distribution?",
+          "The desktop bundle already ships a compact fallback subset. Keeping family aliases in `font-map.json` avoids adding 19 MB of duplicate font data to every installer, and the subset covers the app's built-in icon labels."
+        ],
+        [
+          "Labels 입력 못 하는 문자 나오면 사라지는 거야?",
+          "The render path can still ask the host for an installed family on demand. The packaged subset only has to cover bundled strings before that lookup runs."
+        ]
+      ]
+    },
+    {
+      "id": "ed-anchor",
+      "workspace": "emberdesk",
+      "at": "2026-11-05T11:40:00+09:00",
+      "title": "Move the watcher lookup to the reopened root",
+      "turns": [
+        [
+          "옛 경로를 놓고 새 폴더를 따라가게 바꾼 커밋, 고친 함수 어디야?",
+          "The fix is in `resolve_workspace_anchor` in `src/workspaces/paths.rs`. It takes the reopened root from the chooser before installing a fresh watcher. The fallback path remains for launching from a pinned recent entry without a chooser."
+        ],
+        [
+          "Fix가 여러 볼륨에서 먹는지 어떻게 확인했어?",
+          "I added `reopen_moved_workspace_rearms_watch` to `tests/workspace_move.rs`. The test creates `after-reopen.txt` in the selected root and asserts a create event comes from that root. It was green in Windows CI 621."
+        ]
+      ]
+    },
+    {
+      "id": "sg-null",
+      "workspace": "shoregrid",
+      "at": "2026-11-05T15:35:00+09:00",
+      "title": "Do not draw missing uploads as measured zero",
+      "turns": [
+        [
+          "차트에 0이 찍힌 시간대가 실제 센서 0인지 수신이 안 된 건지 웹에서 표시 구분 가능?",
+          "Yes. `fillEmptyBuckets` in `server/reports/bucket_fill.ts` now produces a null value for hours with no received data. An hour with a real zero-valued measurement keeps 0. The chart can render null as a gap."
+        ],
+        [
+          "대시보드 이미지만 보면 비슷하니까 test file 같이 적어 줘.",
+          "The relevant check is `daily-buckets.no-reading.spec.ts`. I asserted that noon remains null between two reported samples, then ran the overview snapshot tests."
+        ]
+      ]
+    },
+    {
+      "id": "bf-review",
+      "workspace": "basinforms",
+      "at": "2026-11-05T16:40:00+09:00",
+      "title": "Compliance walkthrough changes the tablet flow",
+      "turns": [
+        [
+          "현장 담당자가 LTE 살아나자마자 제출되는 것 막아 달라고 했어. 실제로 어디까지 바뀌었어?",
+          "We replaced the rehearsal flow: reconnect now opens `Review pending` and leaves the form unsent. The signed submission only goes out when the operator taps `Send inspection`. The old automatic reconnect submission was removed from the demo build."
+        ],
+        [
+          "연결 끊겼다는 상태는 처음 들어갔을 때도 뜨지?",
+          "Yes. When there is no connectivity at startup the draft toolbar shows `Offline`, and sending stays disabled until the tablet reconnects."
+        ]
+      ]
+    },
+    {
+      "id": "sg-export",
+      "workspace": "shoregrid",
+      "at": "2026-11-06T10:05:00+09:00",
+      "title": "Correct the Daily CSV time zone record",
+      "turns": [
+        [
+          "CSV는 worker timezone 쓴다고 운영 위키에 초안 썼어. 샘플 덤프 보면 코드가 뭐 써?",
+          "The worker-time-zone explanation in that draft is incorrect. Before the fix the Daily CSV grouped in `UTC` regardless of the worker's TZ. After the patch it uses the report's `site_time_zone`, the same input as Daily overview."
+        ],
+        [
+          "수정 전후 같은 입력으로 비교 하나만 남겨 줘.",
+          "For `dune-yard`, replay `sg-replay-663` puts the 06:12Z row in October 31 in the patched CSV and matches the Daily overview column using Los Angeles local boundaries."
+        ]
+      ]
+    },
+    {
+      "id": "bf-kiosk",
+      "workspace": "basinforms",
+      "at": "2026-11-06T13:45:00+09:00",
+      "title": "Verify checklist display on the field tablet",
+      "turns": [
+        [
+          "가로 키오스크에서 서명 영역 보이는지 봐 줘. 지난 시연 기기를 그대로 쓰면 돼.",
+          "Using profile `field-demo-07` in landscape, I found the signature box was clipped at 125% display scaling. The responsive panel change restored the full box, and the operator could finish the six-photo form."
+        ],
+        [
+          "이거 검수표에는 무슨 이름으로 넣어?",
+          "I logged it as `BF-318` under Landscape tablet layout. The portrait screenshot remains attached to the older ticket."
+        ]
+      ]
+    },
+    {
+      "id": "ed-qa",
+      "workspace": "emberdesk",
+      "at": "2026-11-06T14:35:00+09:00",
+      "title": "Friday QA ring rerun",
+      "turns": [
+        [
+          "금요일 QA 재현 환경을 회귀 이슈에 적어야 해. 일단 눈앞에 돌린 빌드만.",
+          "On November 6 the rerun used `release/1.12` at installer build `1.12.0-rc4` on the Windows 11 `23H2` QA image. I checked the recent list and explorer watcher after relocating a workspace within the local machine."
+        ],
+        [
+          "Sounds good. UNC는 그다음에 볼게.",
+          "The next image on the lab booking is 24H2. The controller had a mounted network path, but we did not use it for the November 6 rerun."
+        ]
+      ]
+    },
+    {
+      "id": "aq-lease",
+      "workspace": "alderqueue",
+      "at": "2026-11-06T15:10:00+09:00",
+      "title": "Check the lease against the deployment chart",
+      "turns": [
+        [
+          "브로커 담당자가 staging lease를 30초로 설정했다고 하네. 월요일에 넘긴 값 정정해.",
+          "I corrected the staging chart to `renew_every_ms: 12000` and rendered it with the worker release overrides. The 45-second value from Monday's note was wrong for the 30-second staging lease. The rendered deployment now emits a heartbeat every 12 seconds."
+        ],
+        [
+          "worker 오래 도는 것도 확인했어?",
+          "A 70-second invoice job crossed two original lease boundaries with no broker redelivery in staging. That run exercised a single worker and the in-cluster broker."
+        ]
+      ]
+    },
+    {
+      "id": "fr-freeze",
+      "workspace": "fernrender",
+      "at": "2026-11-06T17:15:00+09:00",
+      "title": "Tag the screenshot canary before the weekend",
+      "turns": [
+        [
+          "금요일 기록에 올린 스냅샷 확인용 빌드랑 실행 시간 기억나?",
+          "Friday's screenshot canary was `fr-canary-208`, run at 16:20 KST on November 6. It used the `nov-label-spacing` branch and wrote its output into the candidate comparison job."
+        ],
+        [
+          "버전에 올리는 build는 그거랑 같은 거야?",
+          "The release candidate is still build `fr-rc-209`. It was queued for the Monday package run and had no screenshots yet when I logged the Friday canary."
+        ]
+      ]
+    },
+    {
+      "id": "bf-handoff",
+      "workspace": "basinforms",
+      "at": "2026-11-10T10:55:00+09:00",
+      "title": "Checklist for the offline field handoff",
+      "turns": [
+        [
+          "월요일에 다시 보니까 현장 전달 전 테스트 목록이 남아 있네. 뭐가 남은 거야?",
+          "The only field-handoff item still open is to attach a photo while offline, reboot the Android tablet, and confirm its thumbnail returns from the draft. The airplane mode form rehearsal did not reboot the device."
+        ],
+        [
+          "JB-Rugged T11도 사내 위키에 합격으로 넣으려는 것 같던데 직접 확인했어?",
+          "No `JB-Rugged T11` was available to test. The field team only supplied the older `T8` loaner for this sprint, so there is no T11 compatibility result."
+        ]
+      ]
+    },
+    {
+      "id": "sg-close",
+      "workspace": "shoregrid",
+      "at": "2026-11-10T16:50:00+09:00",
+      "title": "Close the Daily overview release checklist",
+      "turns": [
+        [
+          "Shoregrid 보고서 다음 배포 창에 껴 넣으려면 잔여 확인 뭔지 알려 줘.",
+          "The release checklist has one open item: run the Daily CSV export against a `Europe/Berlin` site with a 25-hour fall-back day and confirm the repeated 02:00 hour labels have different offsets. Los Angeles staging replay is complete."
+        ],
+        [
+          "설정 놓고 production 검증은 이미 끝난 걸로 보면 돼?",
+          "There is no production validation result for the time-zone patch. `sg-replay-663` was staging only, and the production deployment is still waiting on its change window."
+        ]
+      ]
+    },
+    {
+      "id": "aq-handoff",
+      "workspace": "alderqueue",
+      "at": "2026-11-10T17:00:00+09:00",
+      "title": "Alderqueue worker handoff",
+      "turns": [
+        [
+          "내일 청구 배치 전에 뭐부터 확인하면 돼?",
+          "The remaining pre-batch check is to restart the canary with two worker replicas and watch `alderqueue_lease_renew_failures_total` for five minutes. The single-replica run has already passed."
+        ],
+        [
+          "두 리전 사이로 broker 옮기는 실험도 끝났으면 결과표에 적어 줘.",
+          "We have no cross-region renewal latency measurement. All data in the results table came from the in-cluster broker, and the second-region credentials were never used."
+        ]
+      ]
+    },
+    {
+      "id": "fr-close",
+      "workspace": "fernrender",
+      "at": "2026-11-11T13:25:00+09:00",
+      "title": "Prepare the render golden update for review",
+      "turns": [
+        [
+          "렌더 PR 리뷰 넘기기 전에 비교 이미지 쪽에 남은 일?",
+          "The last item is to regenerate the high-DPI title bar golden at 2x and attach the before-and-after pair to FER-184. The 1x and Korean settings comparison images are already attached."
+        ],
+        [
+          "Debian 13에 넣을 package 실제 설치까지 확인됐어?",
+          "There is no clean Debian 13 install result. CI produced a tarball on Debian 12; the new Debian 13 VM never ran the package smoke test."
+        ]
+      ]
+    },
+    {
+      "id": "ed-rollout",
+      "workspace": "emberdesk",
+      "at": "2026-11-11T17:25:00+09:00",
+      "title": "Emberdesk installer release gate",
+      "turns": [
+        [
+          "rc4 넘긴 다음 배포 전에 체크 한 개 남겼지? 어느 경로로 실행해야 하는 건데?",
+          "The installer gate still needs a move-and-reopen test from the UNC share `\\\\lab-storage\\qa-drafts`. Local-disk relocate passed. Use a newly created note on the share and check that the explorer entry appears without refreshing."
+        ],
+        [
+          "이번 결과에 ARM64 설치도 포함되어 있어? 지원 여부 문구를 적어야 해.",
+          "No native Windows ARM64 installation result is recorded. The package was only installed on x64 QA images, and the ARM64 lab device was not checked out."
+        ]
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "q01",
+      "category": "resume",
+      "text": "Alderqueue 내일 청구 잡 돌리기 직전에 canary에서 어떤 조건으로 뭘 관찰하면 돼?",
+      "requires": [
+        {
+          "session": "aq-handoff",
+          "turn": 1,
+          "anchors": [
+            "two worker replicas",
+            "alderqueue_lease_renew_failures_total",
+            "five minutes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q02",
+      "category": "correction_time",
+      "text": "Which Fernrender build actually generated the comparison PNGs on Friday, Nov 6, and when did it run?",
+      "requires": [
+        {
+          "session": "fr-freeze",
+          "turn": 1,
+          "anchors": [
+            "fr-canary-208",
+            "16:20 KST",
+            "November 6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q03",
+      "category": "symbol",
+      "text": "Shoregrid 수신 없는 시간대를 빈칸으로 채우는 로직 파일이랑 함수 이름 뭐였지?",
+      "requires": [
+        {
+          "session": "sg-null",
+          "turn": 1,
+          "anchors": [
+            "fillEmptyBuckets",
+            "server/reports/bucket_fill.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q04",
+      "category": "multi_session",
+      "text": "Emberdesk 폴더 옮겼을 때 감시 깨지는 것 재현한 원래 이동 경로랑, 새 위치의 알림을 검사하는 테스트 이름을 알려 줘.",
+      "requires": [
+        {
+          "session": "ed-watcher",
+          "turn": 1,
+          "anchors": [
+            "moving `E:\\Examples\\NovaDesk` back to `D:\\Examples\\NovaDesk`"
+          ]
+        },
+        {
+          "session": "ed-anchor",
+          "turn": 2,
+          "anchors": [
+            "reopen_moved_workspace_rearms_watch",
+            "after-reopen.txt",
+            "a create event comes from that root"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q05",
+      "category": "unavailable",
+      "text": "Basinforms에서 JB-Rugged T11 대상으로 적어 둘 호환성 판정이 있어?",
+      "unavailable": "The available device was a T8 loaner. No T11 device was tested.",
+      "acknowledges": [
+        {
+          "session": "bf-handoff",
+          "turn": 2,
+          "anchors": [
+            "JB-Rugged T11",
+            "no T11 compatibility result"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q06",
+      "category": "rationale",
+      "text": "Alderqueue retry용 토큰 만들 때 broker receipt가 키 재료에 못 들어가는 이유 기억나?",
+      "requires": [
+        {
+          "session": "aq-token",
+          "turn": 1,
+          "anchors": [
+            "get a new broker receipt",
+            "the replay bypasses the database guard"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q07",
+      "category": "resume",
+      "text": "Before I send FER-184 for review, what image work still needs doing?",
+      "requires": [
+        {
+          "session": "fr-close",
+          "turn": 1,
+          "anchors": [
+            "high-DPI title bar golden at 2x",
+            "before-and-after pair"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q08",
+      "category": "correction_time",
+      "text": "Basinforms 현장용 최신 빌드에서 데이터 연결이 돌아오면 폼이 바로 넘어가, 아니면 작업자 조작이 필요해?",
+      "requires": [
+        {
+          "session": "bf-review",
+          "turn": 1,
+          "anchors": [
+            "Review pending",
+            "leaves the form unsent",
+            "Send inspection"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "bf-field",
+          "turn": 2,
+          "anchors": [
+            "submitted queued forms automatically on reconnect"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q09",
+      "category": "rationale",
+      "text": "Emberdesk 저장 도중 생기는 파일을 공통 임시 폴더에 두지 않고 문서 옆에 놓기로 한 이유가 뭐였더라?",
+      "requires": [
+        {
+          "session": "ed-save",
+          "turn": 1,
+          "anchors": [
+            "beside the document",
+            "atomically within the same volume",
+            "different volumes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q10",
+      "category": "multi_session",
+      "text": "Shoregrid 서부 센터 날짜 오류를 재현한 이벤트의 UTC 시각이랑, 수정된 CSV에서 그 행이 잡힌 날짜와 재생 작업 번호가 필요해.",
+      "requires": [
+        {
+          "session": "sg-midnight",
+          "turn": 1,
+          "anchors": [
+            "dune-yard",
+            "2026-11-01T06:12:00Z"
+          ]
+        },
+        {
+          "session": "sg-export",
+          "turn": 2,
+          "anchors": [
+            "sg-replay-663",
+            "in October 31 in the patched CSV"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q11",
+      "category": "symbol",
+      "text": "Where in Alderqueue do I put a breakpoint to see the task and invoice revision turned into the retry key?",
+      "requires": [
+        {
+          "session": "aq-token",
+          "turn": 2,
+          "anchors": [
+            "dedupe_token_for",
+            "alderqueue/worker/redelivery_key.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q12",
+      "category": "resume",
+      "text": "Basinforms 오프라인 전달 건 이번에 다시 이어서 볼 때 태블릿으로 어떤 테스트가 남아 있어?",
+      "requires": [
+        {
+          "session": "bf-handoff",
+          "turn": 1,
+          "anchors": [
+            "attach a photo while offline",
+            "reboot the Android tablet",
+            "thumbnail returns"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q13",
+      "category": "unavailable",
+      "text": "Debian 13 새 VM에 Fernrender 패키지를 설치한 결과를 릴리스 체크에 적을 수 있어?",
+      "unavailable": "The package smoke test on the Debian 13 VM did not execute.",
+      "acknowledges": [
+        {
+          "session": "fr-close",
+          "turn": 2,
+          "anchors": [
+            "no clean Debian 13 install result",
+            "never ran the package smoke test"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q14",
+      "category": "correction_time",
+      "text": "What installer and Windows image did the Emberdesk team use for the November 6 rerun?",
+      "requires": [
+        {
+          "session": "ed-qa",
+          "turn": 1,
+          "anchors": [
+            "November 6",
+            "1.12.0-rc4",
+            "23H2"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q15",
+      "category": "rationale",
+      "text": "Shoregrid에서 장비 보고 시각을 현지 시간 문자열로 바로 저장하면 가을 시간 변경 때 어떤 정보가 사라져?",
+      "requires": [
+        {
+          "session": "sg-tz",
+          "turn": 1,
+          "anchors": [
+            "01:30 occurs twice locally",
+            "which occurrence an event belongs to"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q16",
+      "category": "multi_session",
+      "text": "Alderqueue에서 invoice 중복 delivery를 처음 본 staging worker ID랑 같은 실패 타이밍을 커버하는 CI 테스트 이름이 필요해.",
+      "requires": [
+        {
+          "session": "aq-stage",
+          "turn": 1,
+          "anchors": [
+            "wrk-stg-19"
+          ]
+        },
+        {
+          "session": "aq-ci",
+          "turn": 1,
+          "anchors": [
+            "test_exit_after_commit_before_ack"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q17",
+      "category": "symbol",
+      "text": "Which Basinforms function reads the device draft and reconciles the existing note with its attachment? I need the file too.",
+      "requires": [
+        {
+          "session": "bf-merge",
+          "turn": 1,
+          "anchors": [
+            "mergeDraftFromDevice",
+            "src/drafts/rehydrate.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q18",
+      "category": "rationale",
+      "text": "Fernrender 설치 파일을 만들 때 시스템 폰트를 통째로 넣지 않고 별칭 맵을 쓰는 이유를 리뷰에 적어야 해.",
+      "requires": [
+        {
+          "session": "fr-pack",
+          "turn": 1,
+          "anchors": [
+            "font-map.json",
+            "19 MB of duplicate font data",
+            "subset covers the app's built-in icon labels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q19",
+      "category": "unavailable",
+      "text": "Do we have a native Windows ARM64 install verdict for Emberdesk yet?",
+      "unavailable": "All completed installer checks ran on x64 QA images.",
+      "acknowledges": [
+        {
+          "session": "ed-rollout",
+          "turn": 2,
+          "anchors": [
+            "No native Windows ARM64 installation result",
+            "x64 QA images"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q20",
+      "category": "resume",
+      "text": "Shoregrid 일정 잡으려는데 Daily CSV 남은 출시 확인은 어느 사이트 조건에서 무엇을 비교하는 거였지?",
+      "requires": [
+        {
+          "session": "sg-close",
+          "turn": 1,
+          "anchors": [
+            "Europe/Berlin",
+            "25-hour fall-back day",
+            "02:00 hour labels have different offsets"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q21",
+      "category": "correction_time",
+      "text": "Alderqueue 30초 임대 만료 설정 반영하고 최종 staging 차트의 갱신 간격을 몇 ms로 찍었더라?",
+      "requires": [
+        {
+          "session": "aq-lease",
+          "turn": 1,
+          "anchors": [
+            "renew_every_ms: 12000",
+            "30-second staging lease"
+          ]
+        }
+      ],
+      "conflicts": [
+        {
+          "session": "aq-stage",
+          "turn": 2,
+          "anchors": [
+            "renew_every_ms: 45000"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q22",
+      "category": "multi_session",
+      "text": "Basinforms 연결 끊은 채 했던 첫 현장 시연에서 폼에 뭘 채웠고, 같은 프로필로 한 가로 화면 테스트에서 발견한 증상은 뭐였지?",
+      "requires": [
+        {
+          "session": "bf-field",
+          "turn": 1,
+          "anchors": [
+            "field-demo-07",
+            "six-photo inspection in airplane mode"
+          ]
+        },
+        {
+          "session": "bf-kiosk",
+          "turn": 1,
+          "anchors": [
+            "field-demo-07",
+            "signature box was clipped at 125% display scaling"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q23",
+      "category": "symbol",
+      "text": "Fernrender 폴백 폰트 고를 때 결합 부호까지 한 묶음으로 처리하는 C++ 엔트리랑 소스 파일이 뭐야?",
+      "requires": [
+        {
+          "session": "fr-cluster",
+          "turn": 1,
+          "anchors": [
+            "shapeFallbackRun",
+            "engine/text/fallback_shape.cc"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q24",
+      "category": "resume",
+      "text": "What's the outstanding Emberdesk installer check after the local disk pass, and where should I run it?",
+      "requires": [
+        {
+          "session": "ed-rollout",
+          "turn": 1,
+          "anchors": [
+            "move-and-reopen test",
+            "\\\\lab-storage\\qa-drafts",
+            "explorer entry appears without refreshing"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q25",
+      "category": "correction_time",
+      "text": "Shoregrid Daily CSV가 11월 6일 패치 전에는 무슨 기준으로 날을 잘랐고 패치 후에는 어느 필드를 쓰지?",
+      "requires": [
+        {
+          "session": "sg-export",
+          "turn": 1,
+          "anchors": [
+            "in `UTC` regardless of the worker's TZ",
+            "uses the report's `site_time_zone`"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q26",
+      "category": "unavailable",
+      "text": "Alderqueue 두 리전 사이 broker 구성에서 lease 갱신에 걸린 시간은 얼마였어?",
+      "unavailable": "Only the in-cluster broker was exercised. No cross-region measurement was collected.",
+      "acknowledges": [
+        {
+          "session": "aq-handoff",
+          "turn": 2,
+          "anchors": [
+            "no cross-region renewal latency measurement",
+            "in-cluster broker"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q27",
+      "category": "rationale",
+      "text": "Why does Basinforms create a fresh unsigned draft when a note changes after someone signed the inspection?",
+      "requires": [
+        {
+          "session": "bf-merge",
+          "turn": 2,
+          "anchors": [
+            "signature refers to that archived revision",
+            "new unsigned draft",
+            "another sign-off"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q28",
+      "category": "multi_session",
+      "text": "Fernrender 스냅샷이 밀렸던 장면하고 runner, 그리고 별도로 추가한 결합 부호 단위 테스트에서 쓴 입력 형식을 같이 정리해 줘.",
+      "requires": [
+        {
+          "session": "fr-pixel",
+          "turn": 1,
+          "anchors": [
+            "settings-clock-ko.json",
+            "macOS runner",
+            "28 px"
+          ]
+        },
+        {
+          "session": "fr-cluster",
+          "turn": 2,
+          "anchors": [
+            "viet-tones",
+            "decomposed Vietnamese vowels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q29",
+      "category": "symbol",
+      "text": "Emberdesk에서 폴더 선택기가 돌려준 경로를 기반으로 watcher를 다시 붙이는 Rust 함수하고 파일 알려 줘.",
+      "requires": [
+        {
+          "session": "ed-anchor",
+          "turn": 1,
+          "anchors": [
+            "resolve_workspace_anchor",
+            "src/workspaces/paths.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "q30",
+      "category": "unavailable",
+      "text": "Shoregrid 시간대 수정한 거 고객 production 데이터에서 실제로 맞는지 확인한 결과 있어?",
+      "unavailable": "The only replay ran in staging. Production had not received the patch.",
+      "acknowledges": [
+        {
+          "session": "sg-close",
+          "turn": 2,
+          "anchors": [
+            "no production validation result",
+            "staging only",
+            "waiting on its change window"
+          ]
+        }
+      ]
+    }
+  ]
+}
