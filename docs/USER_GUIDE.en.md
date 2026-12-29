@@ -177,6 +177,14 @@ Claude Code follows the same Stop hook, durable queue, and worker flow (`data/in
 
 ## 5. Search and recover context
 
+To preview a recovery brief from your working directory, point `--project-root` at the parent of the collected `data/` folder.
+
+```bash
+agent-context-substrate session-context --project-root '<PROJECT_ROOT>' --cwd . --json
+```
+
+The defaults are 14 days and 4,000 characters. The preview includes subdirectories of `--cwd`, so running it from a shared parent may select a different project. To search one folder, use its exact recorded absolute path with `--workspace` below. A preview does not confirm that a hook ran in the app.
+
 Codex can optionally read a brief at session start. Set `"codex_session_start_enabled": true` as a JSON boolean in the effective ACS `local_config.json`. Register a `SessionStart` hook for `startup` with `"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"`, using the dedicated Python with ACS installed. ACS setup leaves registration and trust to you. In restricted scope the hook reads the newest eligible finalized brief from the new session’s working directory or a subfolder, skipping the current session and work older than 14 days by default. The brief is added to the model context and the ledger and wiki stay intact. [Windows setup details](./WINDOWS_CODEX_APP_SETUP.md#optional-codex-sessionstart-recovery) · [Isolated CLI verification (Korean)](./CODEX_CLI_SMOKE.ko.md)
 
 Use the installed CLI in either shell (these examples use POSIX continuation):

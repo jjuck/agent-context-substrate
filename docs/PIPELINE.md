@@ -1,10 +1,10 @@
 # Agent Context Substrate 파이프라인 / Runtime architecture
 
-이 문서는 소스 스냅샷 `ea83152`의 실행 경로, 기본값, 산출물과 provenance를 설명합니다. 설계 목표와 현재 구현을 구분하며 라이브 설치나 테스트 성공을 보증하지 않습니다. 사용 절차는 [한국어 가이드](USER_GUIDE.md)와 [English guide](USER_GUIDE.en.md)를 참고하세요.
+이 문서는 실행 경로, 기본값, 산출물과 각 자료의 출처를 설명합니다. 기존 다이어그램 이후에 추가된 세션 복구, 검색과 프로젝트 전환 경로는 아래 모듈 표에서 확인하세요. 설계 목표와 현재 구현을 구분하며 라이브 설치나 테스트 성공을 보증하지 않습니다. 사용 절차는 [한국어 가이드](USER_GUIDE.md)와 [English guide](USER_GUIDE.en.md)를 참고하세요.
 
 ## 1. 아키텍처와 게시 다이어그램
 
-기본 경로는 heuristic 요약으로 세션을 복구 가능한 packet으로 만드는 것입니다. 생성 데이터는 artifact project root의 `data/`에 저장합니다. 기본 finalize는 human-facing wiki page를 만들지 않습니다.
+기본 경로는 heuristic 요약으로 세션을 복구 가능한 packet으로 만드는 것입니다. 생성 데이터는 artifact project root의 `data/`에 저장합니다. Hermes와 독립 실행의 기본 설정은 위키에 직접 쓰지 않습니다. [새 Codex 설치](../src/agent_context_substrate/codex_setup.py)는 자동 요약과 위키 쓰기를 사용하며, 쓰기 승인과 안전 검사를 통과해야 게시합니다.
 
 ```text
 Hermes state.db -> SessionStore -> SessionBundle ─┐
@@ -46,6 +46,10 @@ Request time: knowledge / recovery / graph search -> expand-hit -> provenance
 | finalize | [`integration.py`](../src/agent_context_substrate/integration.py), [`codex_integration.py`](../src/agent_context_substrate/codex_integration.py) | host별 orchestration; 기능 범위는 서로 다름 |
 | 복구/기록 | [`recovery.py`](../src/agent_context_substrate/recovery.py), [`ledger.py`](../src/agent_context_substrate/ledger.py) | compact brief, 품질 이슈, completed/failed 기록 |
 | 검색 | [`retrieval.py`](../src/agent_context_substrate/retrieval.py), `retrieval_*.py`, [`topic_map.py`](../src/agent_context_substrate/topic_map.py) | lexical ranking, source loading, hit ID/확장, graph |
+| 세션 시작 | [`session_start.py`](../src/agent_context_substrate/session_start.py), [`session_context.py`](../src/agent_context_substrate/commands/session_context.py) | 작업 폴더와 하위 폴더의 최근 복구 요약 선택 및 미리보기 |
+| 대화 근거 | [`conversation_index.py`](../src/agent_context_substrate/conversation_index.py), [`evidence_scope.py`](../src/agent_context_substrate/evidence_scope.py), [`workspace_evidence.py`](../src/agent_context_substrate/workspace_evidence.py) | 요청별 근거와 시점 확인, `--workspace`로 기록된 작업 폴더 한 곳에 한정 |
+| 프로젝트 전환 | [`migration_route.py`](../src/agent_context_substrate/migration_route.py), [검색 처리](../src/agent_context_substrate/commands/codex.py) | [검토한 전환](MIGRATION.ko.md)을 `search-knowledge --rollout-project`에서 선택 |
+| 로컬 조회 | [`ui.py`](../src/agent_context_substrate/ui.py), [`ui_safe.py`](../src/agent_context_substrate/ui_safe.py) | [읽기 전용 화면](LOCAL_UI.ko.md)과 원문 접근 제한 |
 | 검사 | [`lint.py`](../src/agent_context_substrate/lint.py), [`summary_lint.py`](../src/agent_context_substrate/summary_lint.py), [`semantic_lint.py`](../src/agent_context_substrate/semantic_lint.py), [`summary_judge.py`](../src/agent_context_substrate/summary_judge.py) | wiki/artifact lint, V2 acceptance, promotion consistency, 선택적 평가 |
 
 ## 3. Hermes, Codex, Claude Code finalize
@@ -117,7 +121,7 @@ V2 micro summary는 `recovery_summary`, `knowledge_summary`, `retrieval_summary`
 
 ## 5. Atoms → 검토 → wiki patch
 
-`extract-atoms`는 V2 micro summary에서 **claim, decision, entity, concept, question**을 각각 JSONL로 export합니다. `ea83152`의 [`export_atoms(...)`](../src/agent_context_substrate/artifact_pipeline.py)와 CLI help가 다섯 종류를 구현합니다. 그러나 `propose-promotions`가 읽는 것은 **claim atoms만**입니다. 다른 atom 유형이 바로 promotion/patch 입력이 되는 것은 아닙니다.
+`extract-atoms`는 V2 micro summary에서 **claim, decision, entity, concept, question**을 각각 JSONL로 export합니다. [`export_atoms(...)`](../src/agent_context_substrate/artifact_pipeline.py)와 CLI help가 다섯 종류를 구현합니다. 그러나 `propose-promotions`가 읽는 것은 **claim atoms만**입니다. 다른 atom 유형이 바로 promotion/patch 입력이 되는 것은 아닙니다.
 
 모든 atom에는 식별·출처 필드가 붙습니다. `atom_id`는 packet 안의 순번이라 재요약하면 바뀌므로, 같은 의미를 가리키는 안정적 키로 `content_key`(atom 종류 + NFKC·소문자·공백 정규화 본문의 해시)를 씁니다. 정확히 일치할 때만 같은 키이며, 표현이 다른 문장은 유사도로 합치지 않습니다. `evidence_message_ids`는 항목 단위 근거 메시지(없으면 micro 범위)이고, `source_kind`는 그 메시지의 role 중 가장 강한 출처(`user` > `tool` > `assistant`, 원본을 못 찾으면 `unknown`)입니다. role은 Codex/Claude raw export(`data/exports/raw/`) 또는 Hermes `state.db`에서 읽습니다. 이 필드가 없는 기존 JSONL도 그대로 읽힙니다.
 

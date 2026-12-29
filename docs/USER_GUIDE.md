@@ -177,6 +177,14 @@ Claude Code도 같은 Stop hook, durable queue, worker 흐름을 따릅니다(`d
 
 ## 5. 맥락 검색·복구
 
+새 세션에 전달할 복구 요약을 미리 보려면 작업 폴더에서 다음 명령을 실행합니다. `--project-root`는 수집된 `data/`를 담고 있는 상위 폴더입니다.
+
+```bash
+agent-context-substrate session-context --project-root '<PROJECT_ROOT>' --cwd . --json
+```
+
+기본값은 최근 14일, 최대 4,000자입니다. `--cwd`는 하위 폴더까지 포함하므로 여러 프로젝트를 담은 상위 폴더에서 실행하면 다른 프로젝트의 요약이 선택될 수 있습니다. 특정 폴더의 대화만 찾으려면 아래 검색 예제에서 `--workspace`에 기록 당시의 정확한 절대 경로를 지정하세요. 미리보기만으로 실제 앱에서 훅이 실행됐는지는 알 수 없습니다.
+
 Codex 새 세션에 복구 요약을 선택적으로 추가할 수 있습니다. 적용 중인 ACS `local_config.json`에 JSON 불리언 값 `"codex_session_start_enabled": true`를 설정하세요. ACS가 설치된 전용 Python으로 `"<ACS_PYTHON_EXE>" -I -m agent_context_substrate.codex_start --plugin-root "<INSTALLED_PLUGIN_ROOT>"`를 실행하는 `SessionStart` 훅을 `startup` 조건으로 등록하세요. 설치 과정에서 이 훅을 자동 등록하거나 신뢰하지 않습니다. 제한 범위에서는 새 세션의 작업 폴더나 하위 폴더에서 가장 최근의 적격 복구 요약을 읽으며, 현재 세션과 기본 14일보다 오래된 작업은 제외합니다. 요약은 모델 문맥에 추가되며 원장과 위키는 그대로 유지됩니다. [Windows 설정 상세 절차](./WINDOWS_CODEX_APP_SETUP.ko.md#선택적-codex-sessionstart-복구) · [격리 CLI 검증 절차](./CODEX_CLI_SMOKE.ko.md)
 
 설치된 CLI를 각 shell에서 사용하세요. 아래 예시는 POSIX 줄 이어쓰기 기준입니다.

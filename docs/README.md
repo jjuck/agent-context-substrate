@@ -14,7 +14,7 @@ Agent Context Substrate documentation is organized by audience. When documents d
 
 ## Maintainer References
 
-Start with the [redesign status and remaining work (Korean)](./REDESIGN_STATUS.ko.md) for implementation evidence, open acceptance checks, and the next two milestones.
+Start with the [redesign status and remaining work (Korean)](./REDESIGN_STATUS.ko.md) for implementation evidence and open acceptance checks.
 
 See [Wiki review and usage budgets (Korean)](./WIKI_COST_REVIEW.ko.md) for selective rewriting, recovery, review sheets and cost comparisons.
 
@@ -33,7 +33,28 @@ The [ACS redesign proposal (Korean)](./plans/ACS_REDESIGN.ko.md) describes propo
 | [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md) | Release, live-install, privacy, and regression gates |
 | [CHANGELOG.md](../CHANGELOG.md) | User-visible changes by release |
 
+## Inspection and Migration
+
+- Use the [read-only console](./LOCAL_UI.ko.md) to inspect tasks, evidence, proposals and usage.
+- Follow [migration and rollback](./MIGRATION.ko.md) to compare a copy, review changes and switch search for one project.
+
+## Validation Records
+
+Read results with their stated builds, datasets and environments.
+
+- [Quality evaluation](./QUALITY_VALIDATION.ko.md) identifies candidate wheels and retrieval benchmarks.
+- [Isolated Codex CLI test](./CODEX_CLI_SMOKE.ko.md) follows a synthetic exchange into the next session.
+- [Live validation](./LIVE_VALIDATION.ko.md) records desktop coverage and exclusions.
+
+## Repository Layout
+
+Keep both READMEs, the changelog, license, packaging files and lockfile at the root. [pyproject.toml](../pyproject.toml) defines the CLI and package metadata. [MANIFEST.in](../MANIFEST.in) lists source distribution inputs, including guides, scripts and test fixtures. Runtime code and bundled plugins live in [src](../src/agent_context_substrate/), setup and evaluation tools in [scripts](../scripts/), and regression cases in [tests](../tests/).
+
+Keep the local environment (`.venv/`), build outputs (`build/`, `dist/`) and captured project data (`data/`) separate from disposable caches. Preserve candidate wheels referenced by validation records and keep private data out of version control.
+
 ## Design History
+
+See the [architecture viewer notes](./site/README.md) for the published snapshot.
 
 The former `spec.md`, portability notes, and implementation plans were removed in the documentation consolidation and remain in Git history. The [`plans` note](./plans/README.md) explains where to look. Current behavior is defined by code, tests, CLI help, and the maintainer references above.
 

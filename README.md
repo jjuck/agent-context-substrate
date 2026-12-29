@@ -106,6 +106,8 @@ Use `<command> --help` for the current flags. The [user guide](docs/USER_GUIDE.e
 
 ## Documentation
 
+The [documentation map](docs/README.md) groups setup, operations, validation records and design history.
+
 | Need | Document |
 | --- | --- |
 | Install, capture, retrieve, and review wiki updates | [English user guide](docs/USER_GUIDE.en.md) / [한국어](docs/USER_GUIDE.md) |

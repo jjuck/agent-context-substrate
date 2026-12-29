@@ -106,6 +106,8 @@ agent-context-substrate search-knowledge \
 
 ## 문서 안내
 
+[전체 문서 색인](docs/README.md)에서 설치·운영 절차, 검증 기록과 설계 이력을 찾을 수 있습니다.
+
 | 목적 | 문서 |
 | --- | --- |
 | 설치·수집·검색·위키 검토 | [한국어 사용자 가이드](docs/USER_GUIDE.md) / [English](docs/USER_GUIDE.en.md) |
